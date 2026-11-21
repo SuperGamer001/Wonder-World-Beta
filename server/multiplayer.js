@@ -56,7 +56,7 @@ const cleanName = (name, n) => (typeof name === 'string' && name.trim() ? name.t
 function cleanSkin(skin) {
     const out = {};
     if (skin && typeof skin === 'object') {
-        for (const [k, v] of Object.entries(skin).slice(0, 24)) {
+        for (const [k, v] of Object.entries(skin).slice(0, 64)) {   // a look has 54 choices (QuiddleLooks)
             if (/^[a-zA-Z]{1,16}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 64) out[k] = v;
         }
     }

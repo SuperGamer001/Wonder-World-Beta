@@ -30,6 +30,7 @@
     "bench:render": "node test/renderbench.mjs",
     "map": "node test/worldmap.mjs",
     "mobtex": "node tools/gen_mob_textures.mjs",
+    "quiddleicons": "node tools/gen_quiddle_icons.mjs",
     "sounds": "node tools/gen_sounds.mjs",
     "menuscene": "node tools/gen_menu_scene.mjs",
     "decor": "node tools/gen_decor.mjs",

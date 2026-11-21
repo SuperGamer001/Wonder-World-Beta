@@ -536,6 +536,7 @@ export class EntityManager {
         a.graze = ease(a.graze, alive && mob.grazing ? 1 : 0, 4);
         a.panic = ease(a.panic, alive && mob.panic ? 1 : 0, 6);
         a.attack = alive ? mob.swing : 0;
+        a.angry = ease(a.angry, alive && mob.state === 'ATTACK' ? 1 : 0, 4);
         a.hurt = mob.hurt;
 
         // Where the head turns: toward what it is looking at, as far as a neck goes.

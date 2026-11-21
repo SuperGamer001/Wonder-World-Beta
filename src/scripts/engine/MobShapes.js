@@ -29,7 +29,7 @@
  *         the shin. One loft therefore runs unbroken through a joint, and
  *         bends there like skin — nothing is hinged on, and no gap opens.
  *   box   A block, its edges rounded off as far as asked (`round`) and
- *         narrowed toward one end (`taper`): ears, fins, hat brims, eyelids.
+ *         narrowed toward one end (`taper`): ears, fins, hat brims, a backpack.
  *         It follows the one bone it is on.
  *
  * Texels: a model has `density` texels to the pixel (2: twice the ground's 16
@@ -37,8 +37,8 @@
  * **patches**, rectangles of the model's atlas: a loft's side as one sheet
  * wrapped round it (across = round the section, starting under or behind it;
  * down = along the path) plus one for each closed end, seen end on; a box one
- * per face. Patches are packed with a texel of space between them, which the
- * painter fills with the colour beside it, so nothing bleeds at an edge.
+ * per face, each with a border of its own colour round it (`gutter`; the
+ * painter fills it), so nothing bleeds at an edge.
  *
  * Variants: a model may come in several looks (`variants`: name → count). A
  * part with `show: { hair: 2 }` (or `{ hair: [0, 2] }`) is drawn only for that choice, and
@@ -62,7 +62,11 @@ const spow = (c, e) => c < 0 ? -Math.pow(-c, e) : Math.pow(c, e);
 export class Builder {
     /**
      * @param {string} name
-     * @param {object} [opts]  variants, layers (see above); density: texels per px (default 2)
+     * @param {object} [opts]  variants, layers (see above); density: texels per px (default 2);
+     *                         gutter: texels clear round every patch (default 1; 2 for a texture
+     *                         that is filtered, so that each patch has a ring of its own colour
+     *                         round it, where it is sampled at its edge, not one shared with its
+     *                         neighbour)
      */
     constructor(name, opts = {}) {
         this.model = {
@@ -74,6 +78,7 @@ export class Builder {
             variants: opts.variants ?? {},
             layers: opts.layers ?? (() => [name]),
             density: opts.density ?? 2,
+            gutter: opts.gutter ?? GUTTER,
             atlas: { width: 0, height: 0 },
         };
         this.part('root', null, [0, 0, 0]);
@@ -165,6 +170,13 @@ export class Builder {
      *   along   sections all face this way instead of following the path's
      *           turns: slices of a head stay level
      *   smooth  false joins the stations with straight lines
+     *   sculpt  (p) => px: pushes the side out (+) or in (−) from the middle of
+     *           its section at the point p (where it is laid out, px), for what a
+     *           section cannot say — a brow, the hollow of an eye, a groove
+     *           between locks of hair. It must be smooth: normals are taken
+     *           from the surface it makes. Detail finer than the rings and the
+     *           edges round them (`step`, `seg`) is lost. Caps are not
+     *           sculpted: leave the ring at a capped end as it is.
      *   tag     names it for the texture painter (default: the part's name)
      *   density texels per px here
      */
@@ -188,6 +200,7 @@ export class Builder {
             caps: [opts.caps?.[0] ?? false, opts.caps?.[1] ?? false],
             crease: !!opts.crease,
             smooth: opts.smooth !== false,
+            sculpt: opts.sculpt ?? null,
             bind: null,
             L: null,
         }, opts);
@@ -242,8 +255,46 @@ export class Builder {
             sh.patches = sh.kind === 'loft' ? loftPatches(sh) : boxPatches(sh);
         }
         packAtlas(m);
+        // Every patch by a number of its own, in the order of the definition: the painter's index
+        // says by it where in a layer's file each patch is (tools/gen_mob_textures.mjs).
+        m.patchList = [];
+        for (const sh of m.shapes) for (const p of sh.patches) { p.id = m.patchList.length; m.patchList.push(p); }
         return m;
     }
+}
+
+/**
+ * Lay rectangles (`sizes`: [w, h] each) out on as small a sheet as shelves
+ * allow, tallest first, each with `G` texels round it for a border of its own
+ * and at multiples of `align`: where each one's inside goes ([x0, y0, x1, y1,
+ * …]) and the sheet's size. Used for a layer's file (the painter) and for a
+ * look's own texture (MobModels), which holds only the patches the look wears.
+ */
+export function packCells(sizes, G = 1, align = 1) {
+    const up = (v) => Math.ceil(v / align) * align;
+    const cells = sizes.map(([w, h], i) => ({ i, cw: up(w + 2 * G), ch: up(h + 2 * G) }));
+    const order = [...cells].sort((a, b) => (b.ch - a.ch) || (b.cw - a.cw) || (a.i - b.i));
+    let area = 0, widest = align;
+    for (const c of cells) { area += c.cw * c.ch; widest = Math.max(widest, c.cw); }
+    const xy = new Int32Array(sizes.length * 2);
+    let best = null;
+    // A few widths, from a little narrower than a square to twice as wide: whichever wastes least.
+    for (let width = Math.max(widest, up(Math.ceil(Math.sqrt(area) * 0.8))), last = Math.max(widest, up(Math.ceil(Math.sqrt(area) * 2))); ; width = up(Math.ceil(width * 1.08 + 1))) {
+        let x = 0, y = 0, shelf = 0;
+        for (const c of order) {
+            if (x + c.cw > width) { x = 0; y += shelf; shelf = 0; }
+            c.x = x; c.y = y;
+            x += c.cw;
+            if (c.ch > shelf) shelf = c.ch;
+        }
+        const height = up(y + shelf);
+        if (!best || width * height < best.width * best.height || (width * height === best.width * best.height && Math.abs(width - height) < Math.abs(best.width - best.height))) {
+            best = { width, height };
+            for (const c of cells) { xy[c.i * 2] = c.x + G; xy[c.i * 2 + 1] = c.y + G; }
+        }
+        if (width >= last) break;
+    }
+    return { width: best?.width ?? align, height: best?.height ?? align, xy };
 }
 
 // ── The rest pose ────────────────────────────────────────────────────────────
@@ -316,15 +367,16 @@ function packAtlas(model) {
     for (const sh of model.shapes) for (const p of sh.patches) all.push(p);
     const order = new Map(all.map((p, i) => [p, i]));
     const sorted = [...all].sort((a, b) => (b.h - a.h) || (b.w - a.w) || (order.get(a) - order.get(b)));
+    const G = model.gutter;
     let width = 32;
-    for (const p of all) while (p.w + 2 * GUTTER > width) width *= 2;
+    for (const p of all) while (p.w + 2 * G > width) width *= 2;
     for (;; width *= 2) {
-        let x = GUTTER, y = GUTTER, shelf = 0;
+        let x = G, y = G, shelf = 0;
         for (const p of sorted) {
-            if (x + p.w + GUTTER > width) { x = GUTTER; y += shelf; shelf = 0; }
+            if (x + p.w + G > width) { x = G; y += shelf; shelf = 0; }
             p.x = x; p.y = y;
-            x += p.w + GUTTER;
-            if (p.h + GUTTER > shelf) shelf = p.h + GUTTER;
+            x += p.w + G;
+            if (p.h + G > shelf) shelf = p.h + G;
         }
         if (y + shelf <= width || width >= 2048) {
             model.atlas.width = width;
@@ -420,6 +472,7 @@ function loftOf(shape) {
     const L = shape.L = {
         n, val, knot, slope, arc, perimeter, total, rings,
         smooth: shape.smooth,
+        sculpt: shape.sculpt,
         seg: shape.seg ?? (perimeter > 30 ? 16 : perimeter > 11 ? 12 : perimeter > 4.5 ? 8 : 6),
         side: [side[0] / sl, side[1] / sl, side[2] / sl],
         along: along ? [along[0] / al, along[1] / al, along[2] / al] : null,
@@ -505,10 +558,21 @@ function sectionUnit(L, a, sq, out) {
 function sidePos(L, a, tau, out) {
     const F = loftFrame(L, tau, _F), v = F.v;
     sectionUnit(L, a, v[6], _uv);
-    const pu = _uv[0] * v[3], pv = _uv[1] * (_uv[1] > 0 ? v[4] : v[5]);
+    let pu = _uv[0] * v[3], pv = _uv[1] * (_uv[1] > 0 ? v[4] : v[5]);
     out[0] = v[0] + F.U[0] * pu + F.V[0] * pv;
     out[1] = v[1] + F.U[1] * pu + F.V[1] * pv;
     out[2] = v[2] + F.U[2] * pu + F.V[2] * pv;
+    if (L.sculpt) {
+        // Pushed out or in, straight away from the middle of the section.
+        const d = L.sculpt(out), r = Math.hypot(pu, pv);
+        if (d && r > 1e-6) {
+            const k = d / r;
+            pu *= k; pv *= k;
+            out[0] += F.U[0] * pu + F.V[0] * pv;
+            out[1] += F.U[1] * pu + F.V[1] * pv;
+            out[2] += F.U[2] * pu + F.V[2] * pv;
+        }
+    }
     return out;
 }
 
@@ -854,6 +918,23 @@ export function surfacePoint(model, shape, patch, a, b, out = []) {
     return bake(model.parts[shape.part], out);
 }
 
+/** Where a loft's stations are along it (`knot`, px of its profile) and how long it is (`total`). */
+export function loftKnots(shape) {
+    const L = loftOf(shape);
+    return { knot: L.knot, total: L.total };
+}
+
+/**
+ * The point of a loft's side `a` of the way round it and `tau` px along it,
+ * and its normal: out = [x, y, z, nx, ny, nz], where it stands at rest. With
+ * loftKnots, a shape that is drawn on another's texels (a Quiddle's one hair
+ * mass, which takes the shape of each style's own) finds where a texel goes.
+ */
+export function loftSidePoint(model, shape, a, tau, out = []) {
+    sidePoint(loftOf(shape), a, tau, out);
+    return bake(model.parts[shape.part], out);
+}
+
 /**
  * A shape as triangles, in the rest pose: `pos` and `nrm` three numbers a
  * vertex (px), `uv` two (texels of the atlas, from its top-left), `idx` three
@@ -889,9 +970,11 @@ export function choiceAllowed(model, name, i, variant) {
 /**
  * A random look for a model: one choice for each of its variants, in the
  * order they are listed, each from those its `only` allows given the ones
- * before it.
+ * before it — or the model's own way of choosing (`random`: a Quiddle's
+ * clothes come in colours a village would dye).
  */
 export function randomVariant(model, rnd = Math.random) {
+    if (model.random) return model.random(rnd);
     const v = {};
     for (const [name, count] of Object.entries(model.variants)) {
         const open = [];

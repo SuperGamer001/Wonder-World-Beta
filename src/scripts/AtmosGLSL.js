@@ -71,6 +71,7 @@ export function makeAtmosUniforms() {
         uCloudRT:     { value: null },
         uCloudPx:     { value: new THREE.Vector2(1, 1) },
         uAmbient:     { value: new THREE.Vector3(1, 1, 1) },    // sky-light colour
+        uSkyZenith:   { value: new THREE.Vector3(0.27, 0.51, 0.9) }, // the sky straight up, as the pretty sky draws it (water reflects it)
         uDirect:      { value: new THREE.Vector3(1, 1, 1) },    // direct light colour × strength
         uFlash:       { value: 0 },                              // lightning on open ground
         uWet:         { value: 0 },
@@ -106,6 +107,7 @@ uniform float uRainBase;
 uniform float uCloudBase;
 uniform float uCloudTop;
 uniform vec3  uAmbient;
+uniform vec3  uSkyZenith;
 uniform vec3  uDirect;
 uniform float uFlash;
 uniform float uWet;

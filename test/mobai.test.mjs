@@ -6,8 +6,11 @@
 import { BlockRegistry } from '../src/scripts/engine/BlockRegistry.js';
 import { MobNav, NONE } from '../src/scripts/engine/MobNav.js';
 import { MobAI } from '../src/scripts/engine/MobAI.js';
-import { MODELS } from '../src/scripts/engine/MobModelDefs.js';
-import { shapeMesh, surfacePoint } from '../src/scripts/engine/MobShapes.js';
+import fs from 'node:fs';
+import { MODELS, HAIRLINE, HAIR_MASS, hairlineAt, skullPhi, onSkull, QUIDDLE_LOOKS, QUIDDLE_FACE, QUIDDLE_COLOURS, QUIDDLE_ONLY, upgradeQuiddleLook } from '../src/scripts/engine/MobModelDefs.js';
+import { EDITOR, DRAWN_TILES, QUIDDLE_NAMES, COLOUR_OF, SLIDERS, SLIDER_STEPS, ICONS, ICON_COLS, ICON_CELL, HAIR_STYLES, DEFAULT_LOOK, randomQuiddleLook } from '../src/scripts/engine/QuiddleLooks.js';
+import { EYES, BROWS, MOUTHS, faceSetup, faceLayout, shadeFace, drawPart, faceKey, EXPRESSIONS, EXPR, expressionBoxes } from '../src/scripts/engine/QuiddleFace.js';
+import { shapeMesh, surfacePoint, partShown, choiceAllowed, randomVariant } from '../src/scripts/engine/MobShapes.js';
 import { ANIMATORS, GAITS, FEET, makePose, resetPose, makeAnimState, poseMatrices } from '../src/scripts/engine/MobAnim.js';
 
 let failures = 0;
@@ -344,6 +347,295 @@ function go(ai, mob, tx, ty, tz, seconds = 30) {
         }
     }
     check('model geometry: finite, facing out, every vertex on its bones and where its texel is painted', ok, why || `${verts} vertices, ${shared} of them shared between two bones`);
+}
+
+{
+    // A Quiddle's hair: one mass over the skull for every style but bald (it takes each style's shape: the
+    // build), and the pieces of the style's own; bald is none. A beard and a moustache are the shapes they say.
+    // With everything a look can wear, the largest look fits the vertex budget (MobModels poses every vertex
+    // of every mob in view on the CPU).
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const m = MODELS.quiddle, V = QUIDDLE_LOOKS;
+    const verts = new Map(m.shapes.map(sh => [sh, shapeMesh(m, sh).pos.length / 3]));
+    for (let hair = 0; hair < V.hair; hair++) for (const hat of [0, 1, 6, 13]) {
+        const shown = m.shapes.filter(sh => partShown(m.parts[sh.part], { hair, hat }));
+        const masses = shown.filter(sh => sh.tag === 'hairShell');
+        if (masses.length !== (hair === 8 ? 0 : 1)) fail(`hair ${hair}, hat ${hat}: ${masses.length} masses of hair over the skull`);
+        if (shown.some(sh => sh.tag === 'lock' && sh.stations.length < 3)) fail(`hair ${hair}: a lock of fewer than three stations`);
+    }
+    const on = (name, v) => m.shapes.some(sh => m.parts[sh.part].name === name && partShown(m.parts[sh.part], v));
+    if (!on('beard', { beard: 2 }) || on('beard', { beard: 1 }) || !on('beardLong', { beard: 7 }) || !on('goatee', { beard: 4 }) || on('goatee', { beard: 2 })) fail('a beard is not shown for the beards it belongs to');
+    for (let n = 1; n < V.moustache; n++) if (!on(`tache${n}`, { moustache: n }) || on(`tache${n}`, { moustache: (n % (V.moustache - 1)) + 1 })) fail(`moustache ${n} is not its own shape`);
+    // Hair lies on the head it was made for: no lock, beard or hat strays from the skull by more than a hand's
+    // breadth (what hangs — long hair, braids, locs, a long beard — and the tallest hats apart).
+    const skull = m.shapes.find(sh => sh.tag === 'skull');
+    const [sx, sy, sz] = skull.stations.reduce((a, st) => [Math.max(a[0], Math.abs(st.at[0]) + st.r[0]), Math.max(a[1], st.at[1]), Math.max(a[2], Math.abs(st.at[2]) + Math.max(st.r[1], st.r[2]))], [0, 0, 0]);
+    const HANGS = new Set(['hairBackLong', 'hairBackMullet', 'curtains', 'pigtails', 'braid', 'locs', 'beardLong', 'forkL', 'forkR', 'manchuL', 'manchuR', 'wizardHat', 'chefHat', 'bunnyEars', 'partyHat', 'sunHat', 'vikingHelmet', 'topHat']);
+    for (const sh of m.shapes.filter(sh => ['lock', 'beard', 'tache', 'hat', 'hatBrim'].includes(sh.tag) && !HANGS.has(m.parts[sh.part].name))) {
+        const g = shapeMesh(m, sh), wide = sh.tag === 'hatBrim' ? 2.2 : 1.3;
+        for (let v = 0; v < g.pos.length / 3; v++) {
+            if (Math.abs(g.pos[v * 3]) > sx * wide + 1 || g.pos[v * 3 + 1] > sy + 2.5 || Math.abs(g.pos[v * 3 + 2]) > sz * wide + 1.5) { fail(`${sh.tag} on ${m.parts[sh.part].name}: a vertex is off the head`); break; }
+        }
+    }
+    // The budget: the most a look can cost, found by changing one choice at a time for as long as that adds
+    // vertices, from many starts.
+    const count = (v) => { let n = 0; for (const sh of m.shapes) if (partShown(m.parts[sh.part], v)) n += verts.get(sh); return n; };
+    let r = 5;
+    const rand = () => { r = (Math.imul(r, 1664525) + 1013904223) >>> 0; return r / 4294967296; };
+    let worst = 0, worstLook = null, sum = 0;
+    for (let i = 0; i < 400; i++) sum += count(randomQuiddleLook(rand));
+    for (let start = 0; start < 24; start++) {
+        let v = randomQuiddleLook(rand, true), best = count(v), better = true;
+        while (better) {
+            better = false;
+            for (const [k, n] of Object.entries(V)) for (let i = 0; i < n; i++) { const w = { ...v, [k]: i }, c = count(w); if (c > best) { best = c; v = w; better = true; } }
+        }
+        if (best > worst) { worst = best; worstLook = v; }
+    }
+    // A villager averages about 3,550; a player wearing everything at once, about twice that.
+    const BUDGET = 6400, MEAN = 3900;
+    if (sum / 400 > MEAN) fail(`a villager averages ${Math.round(sum / 400)} vertices, more than ${MEAN}`);
+    check('Quiddle hair: one mass over the skull for every style, beards and moustaches are shapes, and every look fits the budget',
+        ok && worst <= BUDGET, why || `largest look ${worst} vertices (${['hair', 'hat', 'beard', 'moustache', 'top', 'outer', 'bottom', 'glasses', 'neck', 'back'].map(k => `${k} ${worstLook[k]}`).join(', ')}), of ${BUDGET}; villagers ${Math.round(sum / 400)} on average`);
+}
+
+{
+    // The one mass takes each style's shape: built for every mass there is (and under a hat), it faces out
+    // everywhere and keeps clear of the skull.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const m = MODELS.quiddle, sh = m.shapes.find(s => s.tag === 'hairShell'), g = shapeMesh(m, sh);
+    const looks = HAIR_STYLES.map((st, hair) => st && { ...DEFAULT_LOOK, hair }).filter(Boolean);
+    for (const v of [...looks, ...looks.map(v => ({ ...v, hat: 3 }))]) {
+        const b = m.build(v), pos = [], nrm = [];
+        for (let i = 0; i < g.pos.length; i += 3) {
+            const p = [g.pos[i], g.pos[i + 1], g.pos[i + 2]], n = [g.nrm[i], g.nrm[i + 1], g.nrm[i + 2]];
+            b.point(p, sh.tag, sh, [g.uv[i / 3 * 2], g.uv[i / 3 * 2 + 1]], n);
+            if (![...p, ...n].every(Number.isFinite)) { fail(`hair ${v.hair}: a vertex is not a number`); break; }
+            pos.push(...p); nrm.push(...n);
+        }
+        let inward = 0, faces = 0;
+        for (let i = 0; i < g.idx.length; i += 3) {
+            const [a, bb, c] = [g.idx[i], g.idx[i + 1], g.idx[i + 2]];
+            const e1 = [0, 1, 2].map(k => pos[bb * 3 + k] - pos[a * 3 + k]), e2 = [0, 1, 2].map(k => pos[c * 3 + k] - pos[a * 3 + k]);
+            const fn = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+            if (Math.hypot(...fn) < 1e-6) continue;
+            const vn = [0, 1, 2].map(k => nrm[a * 3 + k] + nrm[bb * 3 + k] + nrm[c * 3 + k]);
+            faces++;
+            if (fn[0] * vn[0] + fn[1] * vn[1] + fn[2] * vn[2] <= 0) inward++;
+        }
+        if (inward > faces * 0.01) fail(`hair ${v.hair}${v.hat ? ' under a hat' : ''}: ${inward} of ${faces} triangles face inward`);
+    }
+    check('Quiddle hair: the one mass takes the shape of every style, under a hat too, and faces out', ok, why || `${looks.length} styles`);
+}
+
+{
+    // Where hair begins is said once (HAIRLINE), and the painter cuts every mass along it, so the table is what keeps
+    // a style off the face: no hair in the eyes, the ear left clear by every style that is not meant to cover it, and a
+    // nape that is covered down to the neck. In head units (QUIDDLE_HEAD: chin 0, crown 10); the ear is at phi 1.55 … 1.85.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const BROW = QUIDDLE_FACE.brow, EAR_TOP = QUIDDLE_FACE.ear.top, LOBE = QUIDDLE_FACE.ear.lobe;
+    const FRAMES = new Set(['long', 'longHat', 'bob', 'bobHat', 'wavy', 'curlyLong', 'canon', 'afro']);   // hair that falls past the face or stands out round it, over the ears
+    for (const [style, rows] of Object.entries(HAIRLINE)) {
+        if (rows[0][0] !== 0 || Math.abs(rows[rows.length - 1][0] - Math.PI) > 1e-9) fail(`${style}: the line does not run from the forehead (0) to the nape (π)`);
+        for (let i = 1; i < rows.length; i++) if (!(rows[i][0] > rows[i - 1][0])) fail(`${style}: rows are not in order round the head`);
+        const front = hairlineAt(rows, 0);
+        if (front < BROW + 1.5 || front > 8.9) fail(`${style}: the front hairline is at ${front.toFixed(2)} — it must be a forehead above the brow and not a bare crown`);
+        for (let phi = 0; phi < 0.6; phi += 0.05) if (hairlineAt(rows, phi) < BROW + 0.8) fail(`${style}: hair comes down into the eyes at ${phi.toFixed(2)}`);
+        if (!FRAMES.has(style)) {
+            for (let phi = 0.55; phi < 1.4; phi += 0.05) if (hairlineAt(rows, phi) < LOBE - 0.05) fail(`${style}: hair reaches the cheek at ${phi.toFixed(2)}`);
+            for (let phi = 1.55; phi <= 1.85; phi += 0.05) if (hairlineAt(rows, phi) < EAR_TOP) fail(`${style}: hair covers the top of the ear at ${phi.toFixed(2)}`);
+        }
+        if (hairlineAt(rows, Math.PI) > 3.3) fail(`${style}: the nape is bare to ${hairlineAt(rows, Math.PI).toFixed(2)}, well above the neck`);
+    }
+    // The painter finds its angle round the head with skullPhi; it must be the way back from where onSkull puts a point.
+    let worst = 0;
+    for (let phi = -3.1; phi <= 3.1; phi += 0.1) for (const y of [2.0, 3.5, 5.0, 6.5, 8.0, 9.2]) {
+        const [x, , z] = onSkull(phi, y), back = skullPhi(x, y, z);
+        worst = Math.max(worst, Math.abs(Math.atan2(Math.sin(back - phi), Math.cos(back - phi))));
+    }
+    if (worst > 0.06) fail(`skullPhi is ${worst.toFixed(3)} rad from onSkull`);
+    check('Quiddle hair: every style begins on its hairline — off the eyes and the ears, down to the nape — and the painter finds it on the skull', ok, why || `painter's angle within ${worst.toFixed(3)} rad of the skull's`);
+}
+
+{
+    // What is worn is cut its own way (each top, bottom and pair of shoes a build of its own), and however the body is
+    // built it stays finite and only moves as far as a build and a cut should; a bigger head grows about the neck.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const m = MODELS.quiddle, V = QUIDDLE_LOOKS, keys = new Set();
+    const body = m.shapes.filter(sh => !m.headParts.has(sh.part));
+    const meshes = new Map(m.shapes.map(sh => [sh, shapeMesh(m, sh)]));
+    for (let top = 0; top < V.top; top++) for (let bottom = 0; bottom < V.bottom; bottom++) for (let shoes = 0; shoes < V.shoes; shoes++) {
+        const build = m.build({ sex: 0, build: 1, arms: 0, legs: 0, head: 1, top, bottom, shoes });
+        keys.add(build.key);
+        if (bottom || shoes) continue;   // the trunk and the sleeves: once a top
+        for (const sh of body) {
+            const g = meshes.get(sh);
+            for (let v = 0; v < g.pos.length; v += 3) {
+                const p = [g.pos[v], g.pos[v + 1], g.pos[v + 2]];
+                build.point(p, sh.tag, sh);
+                if (!p.every(Number.isFinite)) { fail(`top ${top}: ${sh.tag} has a vertex that is not a number once built`); break; }
+                if (Math.hypot(p[0] - g.pos[v], p[1] - g.pos[v + 1], p[2] - g.pos[v + 2]) > 1.6) { fail(`top ${top}: ${sh.tag} is moved more than a build and a cut should move it`); break; }
+            }
+        }
+    }
+    if (keys.size !== V.top * V.bottom * V.shoes) fail(`garments share a build: ${keys.size} keys for ${V.top * V.bottom * V.shoes} combinations`);
+    // A bigger head: every part of it grown about the top of the neck, nothing of the body moved.
+    const big = m.build({ head: 2 }), neck = m.parts[m.index.head].pivot;
+    for (const sh of m.shapes) {
+        const g = meshes.get(sh), p = [g.pos[0], g.pos[1], g.pos[2]], q = [...p];
+        big.point(p, sh.tag, sh);
+        const grown = m.headParts.has(sh.part);
+        if (grown && Math.abs(Math.hypot(p[0] - neck[0], p[1] - neck[1], p[2] - neck[2]) - 1.09 * Math.hypot(q[0] - neck[0], q[1] - neck[1], q[2] - neck[2])) > 1e-6) fail(`a bigger head does not grow ${sh.tag} about the neck`);
+        if (!grown && ['neck', 'torso'].includes(sh.tag) && Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 0.5) fail(`a bigger head moves the ${sh.tag}`);
+    }
+    check('Quiddle clothes: each top, bottom and pair of shoes is cut its own way, a build keeps every vertex finite and near where it was, and a head grows about the neck', ok, why || `${keys.size} builds`);
+}
+
+{
+    // A look's layers: every file a look can ask for is one the model lists (MobModels loads those, and a missing one
+    // is a failed request in the game), every listed file was painted, and dyed layers name a colour of the palettes.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const m = MODELS.quiddle, V = QUIDDLE_LOOKS, listed = new Set(m.allLayers());
+    const DIR = new URL('../data/textures/entities/', import.meta.url);
+    for (const name of listed) if (!fs.existsSync(new URL(`${name}.png`, DIR))) fail(`${name}.png was not painted (npm run mobtex)`);
+    const colours = new Set(Object.values(QUIDDLE_COLOURS).flat());
+    const look = (v) => {
+        for (const l of m.layers(v)) {
+            const name = typeof l === 'string' ? l : l.name;
+            if (!listed.has(name)) fail(`${JSON.stringify(v)} asks for ${name}, which is not listed`);
+            if (typeof l !== 'string' && !colours.has(l.tint)) fail(`${name} is dyed ${l.tint}, which is no colour of the palettes`);
+        }
+    };
+    const base = Object.fromEntries(Object.keys(V).map(k => [k, 0]));
+    for (const [k, n] of Object.entries(V)) for (let i = 0; i < n; i++) look({ ...base, [k]: i });
+    let r = 11;
+    const rand = () => { r = (Math.imul(r, 1664525) + 1013904223) >>> 0; return r / 4294967296; };
+    for (let i = 0; i < 300; i++) look(m.random(rand, i % 2 === 0));
+    // The world's Quiddles keep to what goes with their gender, and so does the player's "Surprise me".
+    for (let i = 0; i < 600; i++) {
+        const v = i % 2 ? randomVariant(m, rand) : m.random(rand, true);
+        for (const [k, n] of Object.entries(V)) if (!(Number.isInteger(v[k]) && v[k] >= 0 && v[k] < n)) fail(`a random look has ${k} ${v[k]}`);
+        for (const k of Object.keys(QUIDDLE_ONLY)) if (!choiceAllowed(m, k, v[k], v)) fail(`a random Quiddle of gender ${v.sex} ${i % 2 ? '' : '(a surprise) '}wears ${k} ${v[k]}`);
+    }
+    check('Quiddle looks: every layer a look asks for is listed and painted, dyed a colour of the palettes, and random Quiddles and surprises keep to their gender', ok, why || `${listed.size} files`);
+}
+
+{
+    // A look saved before the Quiddle was remade (an `outfit`, no `top`) comes out as the choices there are now, in range,
+    // and a straw hat or a beard that was a head of hair is a hat or a beard.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const m = MODELS.quiddle, V = QUIDDLE_LOOKS;
+    for (let outfit = 0; outfit < 6; outfit++) for (let hair = 0; hair < 6; hair++) for (const [skin, eyes, hairColor] of [[0, 0, 0], [4, 2, 4], [2, 1, 3]]) {
+        const v = upgradeQuiddleLook({ sex: 0, build: 1, arms: 1, legs: 1, height: 2, skin, outfit, eyes, hair, hairColor });
+        if ('outfit' in v) fail('the old outfit is kept');
+        for (const [k, n] of Object.entries(V)) if (k in v && !(Number.isInteger(v[k]) && v[k] >= 0 && v[k] < n)) fail(`outfit ${outfit}, hair ${hair}: ${k} is ${v[k]}`);
+        for (const k of ['top', 'bottom', 'shoes', 'hat', 'beard', 'topColor', 'bottomColor', 'shoeColor']) if (!(k in v)) fail(`no ${k}`);
+        if (hair === 2 && v.hat !== 1) fail('the straw hat is lost');
+        if (hair === 5 && !(v.beard === 2 && v.moustache === 1)) fail('the beard is lost');
+        if ('eyes' in v || !('eyeColor' in v)) fail('the eye colour is not where it is now');
+    }
+    const now = { ...upgradeQuiddleLook({ outfit: 1, hair: 0 }) };
+    if (upgradeQuiddleLook(now) !== now) fail('a look already in the new choices is changed again');
+    // A look of the version before the full editor: its eye colour, its brows the hair's colour, a moustache.
+    const before = upgradeQuiddleLook({ sex: 0, skin: 3, eyes: 4, hair: 2, hairColor: 6, beard: 2, top: 1 });
+    if (before.eyeColor !== 4 || before.browColor !== 6 || before.beard !== 0 || before.moustache !== 1 || 'eyes' in before) fail(`a look from before the editor comes out ${JSON.stringify(before)}`);
+    check('Quiddle looks saved before it was remade come out as the choices there are now', ok, why);
+}
+
+{
+    // The Character screen (QuiddleLooks: EDITOR) offers every choice there is, each once, on one of its tabs; its
+    // colours are the model's palettes; and every choice that is a shape has its picture (data/textures/UI/quiddle,
+    // npm run quiddleicons), the face's own parts are drawn instead.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const seen = new Map();
+    for (const t of EDITOR) for (const g of t.groups) for (const k of g.keys ?? [g.key]) seen.set(k, (seen.get(k) ?? 0) + 1);
+    for (const k of Object.keys(QUIDDLE_LOOKS)) if (seen.get(k) !== 1) fail(`${k} is on the screen ${seen.get(k) ?? 0} times`);
+    for (const k of seen.keys()) if (!(k in QUIDDLE_LOOKS)) fail(`the screen offers ${k}, which is no choice`);
+    for (const t of EDITOR) for (const g of t.groups) {
+        if (g.kind === 'colour' && !QUIDDLE_COLOURS[COLOUR_OF[g.key]]) fail(`${g.key}: no palette`);
+        if (g.kind === 'sliders') for (const k of g.keys) if (!SLIDERS[k] || QUIDDLE_LOOKS[k] !== SLIDER_STEPS) fail(`${k} is no slider`);
+        if (!g.kind && !QUIDDLE_NAMES[g.key]) fail(`${g.key}: its choices have no names`);
+    }
+    for (const k of Object.keys(QUIDDLE_NAMES)) {
+        if (!QUIDDLE_NAMES[k] || SLIDERS[k] || DRAWN_TILES.has(k) || COLOUR_OF[k]) continue;
+        if (!ICONS[k]) { fail(`${k}: no picture is made of its choices`); continue; }
+        const file = new URL(`../data/textures/UI/quiddle/${k}.png`, import.meta.url);
+        if (!fs.existsSync(file)) { fail(`${k}.png was not rendered (npm run quiddleicons)`); continue; }
+        const png = fs.readFileSync(file), w = png.readUInt32BE(16), h = png.readUInt32BE(20);
+        if (w !== ICON_COLS * ICON_CELL || h !== Math.ceil(QUIDDLE_LOOKS[k] / ICON_COLS) * ICON_CELL) fail(`${k}.png is ${w} × ${h}: not a picture for each of ${QUIDDLE_LOOKS[k]} choices`);
+    }
+    const PARTS = { eyeType: EYES, browType: BROWS, mouthType: MOUTHS };
+    for (const [k, list] of Object.entries(PARTS)) if (list.length !== QUIDDLE_LOOKS[k]) fail(`${k}: ${list.length} drawn, ${QUIDDLE_LOOKS[k]} named`);
+    check('the Character screen offers every choice once, in the model\'s colours, each with its picture', ok, why || `${EDITOR.length} tabs, ${seen.size} choices`);
+}
+
+{
+    // The face drawn on the head (QuiddleFace): every eye, brow, mouth, mark and make-up draws something of its own;
+    // a blink shuts every kind of eye, at every size — no white is left; every expression changes the face, and only
+    // inside the boxes it says it does (all of the face that is drawn again for it); the sizes reach far; and the
+    // face's key says everything it is drawn from.
+    let ok = true, why = '';
+    const fail = (msg) => { if (ok) { ok = false; why = msg; } };
+    const base = { ...DEFAULT_LOOK, browType: 19 };
+    const sum = (px) => { let n = 0; for (let i = 0; i < px.length; i += 4) n += px[i] * 3 + px[i + 1] * 5 + px[i + 2] * 7; return n; };
+    for (const k of DRAWN_TILES) {
+        const bare = sum(drawPart(k, 0, { ...base, eyeType: 13, mouthType: 16 }, 40, 40)), drawn = new Set();
+        for (let i = 0; i < QUIDDLE_LOOKS[k]; i++) {
+            const px = drawPart(k, i, { ...base, mark: 0, makeup: 0 }, 40, 40);
+            if (!px.every(Number.isFinite)) fail(`${k} ${i}: not a number`);
+            drawn.add(sum(px));
+        }
+        if (drawn.size < QUIDDLE_LOOKS[k] - 1) fail(`${k}: only ${drawn.size} of its ${QUIDDLE_LOOKS[k]} choices look different`);
+        void bare;
+    }
+    // A blink: where the open eye's white was (above where the lids meet), skin.
+    const SKIN = [0.8, 0.6, 0.5], near = (c, d, k) => Math.abs(c[0] - d[0]) < k && Math.abs(c[1] - d[1]) < k && Math.abs(c[2] - d[2]) < k;
+    for (let e = 0; e < EYES.length; e++) for (const size of [0, 4, 8]) {
+        const P = EYES[e];
+        if (P.kind !== 'eye') continue;
+        const look = { ...base, eyeType: e, eyeSize: size }, open = faceSetup(look), shut = faceSetup(look, EXPR.BLINK);
+        let white = 0;
+        for (let u = -P.rx * 0.6; u <= P.rx * 0.6; u += P.rx / 5) {
+            const v = P.top * 0.62, x = open.eyeX + u * open.eyeS, y = open.eyeY + v * open.eyeS;
+            const o = shadeFace(open, x, y, 4, [...SKIN]), c = shadeFace(shut, x, y, 4, [...SKIN]);
+            if (!near(o, SKIN, 0.1)) white++;
+            if (!near(c, SKIN, 0.12)) { fail(`eyes ${e} (size ${size}): shut, it still shows the eye at ${u.toFixed(2)}, ${v.toFixed(2)}`); break; }
+        }
+        if (white === 0) fail(`eyes ${e} (size ${size}): open, nothing of it is where the test looks`);
+    }
+    // Every expression: a change, and only inside its boxes.
+    for (const look of [base, { ...base, eyeType: 18, mouthType: 2, eyeSize: 8, mouthSize: 0 }, { ...base, eyeType: 11, mouthType: 9, eyeSize: 0, mouthSize: 8, browType: 3 }]) {
+        const plain = faceSetup(look);
+        for (let e = 1; e < EXPRESSIONS.length; e++) {
+            const L = faceSetup(look, e), boxes = expressionBoxes(L, e);
+            let changed = 0;
+            for (let x = -4.4; x <= 4.4; x += 0.11) for (let y = -0.4; y <= 8.4; y += 0.11) {
+                const p = shadeFace(plain, x, y, 4, [...SKIN]), q = shadeFace(L, x, y, 4, [...SKIN]);
+                if (near(p, q, 1 / 255)) continue;
+                changed++;
+                if (!boxes.some(([x0, x1, y0, y1]) => x >= x0 && x <= x1 && y >= y0 && y <= y1)) { fail(`${EXPRESSIONS[e]}: changes the face outside its boxes, at ${x.toFixed(2)}, ${y.toFixed(2)}`); break; }
+            }
+            if (changed < 20) fail(`${EXPRESSIONS[e]}: changes nothing`);
+        }
+    }
+    // The sizes: the biggest eyes and mouth well over twice the smallest.
+    for (const k of ['eyeSize', 'mouthSize']) {
+        const S = k === 'eyeSize' ? 'eyeS' : 'mouthS', lo = faceLayout({ ...base, [k]: 0 })[S], hi = faceLayout({ ...base, [k]: 8 })[S];
+        if (!(hi / lo > 2.5)) fail(`${k}: from ${lo.toFixed(2)} to ${hi.toFixed(2)} only`);
+    }
+    const rgb = [0.8, 0.6, 0.5];
+    shadeFace(faceSetup(base), 1.6, 4.55, 4, rgb);
+    if (!rgb.every(c => c >= 0 && c <= 1)) fail('a colour of the face is out of range');
+    const k0 = faceKey(base);
+    for (const k of ['eyeType', 'eyeY', 'browColor', 'mouthType', 'lipColor', 'mark', 'makeup', 'skin', 'noseY']) if (faceKey({ ...base, [k]: (base[k] + 1) % QUIDDLE_LOOKS[k] }) === k0) fail(`the face's key misses ${k}`);
+    check('Quiddle face: every part draws something of its own, a blink shuts every eye, each expression changes only what it says, sizes reach far, and the key holds all it is drawn from', ok, why);
 }
 
 {

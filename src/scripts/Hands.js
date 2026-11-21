@@ -26,7 +26,7 @@ const FOV = 62;                          // degrees, the hands' own camera
 // How they are held, and seen: the camera's place in the model (px) and how far
 // it looks down (radians); the upper arm's lift forward and turn out (radians;
 // 0 hangs, −π/2 straight ahead), and the elbow's bend.
-const HOLD = { eye: [0, 24.2, -2.4], down: 0.02, lift: -1.33, out: 0.26, elbow: -0.5 };
+const HOLD = { eye: [0, 24.6, -2.4], down: 0.02, lift: -1.33, out: 0.26, elbow: -0.5 };
 const ARMS = ['armL', 'foreL', 'handL', 'fingersL', 'armR', 'foreR', 'handR', 'fingersR'];
 const SWING_TIME = 0.28;                 // seconds a swing of the right hand takes
 const ease = (from, to, rate, dt) => from + (to - from) * (1 - Math.exp(-rate * dt));

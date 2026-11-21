@@ -136,21 +136,39 @@ check('… and the player lies in it, until they get up', lying?.kind === 'lie',
 await tap(1); await frames(4);
 check('… beside it', !window.__wwRest() && Math.abs(window.me.position.y - (O.y + 1)) < 0.05, `y ${(window.me.position.y - O.y).toFixed(2)}`);
 
-// Slept in, at any hour: every few seconds the clock cuts forward an hour, and
-// the world with it (a sapling nearby grows meanwhile), until sunrise wakes the
-// sleeper — rested, healed, a little hungrier.
+// Slept in, at any hour: every second or two the eyes shut and, once they are
+// shut, the clock cuts forward an hour or so (by a different amount each
+// time), and the world with it (a sapling nearby grows meanwhile), until
+// sunrise wakes the sleeper — rested, healed, a little hungrier.
 S(20, 0, 20, 'STONE_BRICKS'); S(20, 1, 20, 'OAK_SAPLING');
 const A = window.__wwAtmos();
 A.setDaylightCycle(true); A.setHours(20);
 mode('SURVIVAL'); window.me.energy = 20; window.me.hunger = 80; window.me.health = 50;
+// Each cut: when, how far, and how dark the screen was as it was made.
+const cuts = [];
+let lastH = null;
+const onCut = () => {
+    const h = A.day.hours, fade = document.getElementById('sleepFade');
+    cuts.push({ t: performance.now(), dh: lastH === null ? NaN : ((h - lastH) % 24 + 24) % 24, dark: fade ? +getComputedStyle(fade).opacity : NaN });
+    lastH = h;
+};
+window.addEventListener('ww_sleepCut', onCut);
 stand(3.5, 1, 13.2); await frames(3); look(3.5, 1.45, 10.5); await frames(3); await use();
 const h0 = A.day.hours;
-await wait(3600);
+lastH = h0;
+await wait(2400);
 const h1 = A.day.hours;
 const woke = await until(() => !window.__wwRest(), 45000);
+window.removeEventListener('ww_sleepCut', onCut);
 const h2 = A.day.hours, rest = { energy: window.me.energy, hunger: window.me.hunger, health: window.me.health };
 mode('CREATIVE');
-check('a bed is slept in at night: the clock cuts forward an hour every few seconds', h0 > 19.9 && h0 < 20.2 && h1 > 20.9 && h1 < 21.5, `${h0.toFixed(2)} → ${h1.toFixed(2)}`);
+const steps = cuts.slice(1).map((c, i) => c.t - cuts[i].t);
+const sizes = cuts.slice(0, -1).map(c => c.dh);   // the last one stops at sunrise
+check('a bed is slept in at night: within a couple of seconds the clock has cut forward', h0 > 19.9 && h0 < 20.2 && h1 > h0 + 0.7 && h1 < h0 + 3.6, `${h0.toFixed(2)} → ${h1.toFixed(2)}`);
+check('… each time once the eyes are shut: the screen dark', cuts.length > 4 && cuts.every(c => c.dark > 0.99), cuts.map(c => c.dark.toFixed(2)).join(' '));
+check('… by different amounts, about an hour, every two seconds or less',
+      sizes.every(d => d >= 0.74 && d <= 1.76) && new Set(sizes.map(d => d.toFixed(2))).size > 2 && steps.every(s => s < 2600),
+      `hours ${sizes.map(d => d.toFixed(2)).join(' ')}; seconds apart ${steps.map(s => (s / 1000).toFixed(1)).join(' ')}`);
 check('… until sunrise wakes the sleeper', woke && Math.abs(h2 - 6) < 0.05, `woke ${woke} at ${h2.toFixed(2)}`);
 check('… rested, healed, and a little hungrier', rest.energy > 95 && rest.health > 90 && rest.hunger < 70 && rest.hunger > 55, JSON.stringify(rest));
 check('… and the world went on meanwhile: a sapling beside grew into a tree', at(20, 1, 20) !== 'OAK_SAPLING' && at(20, 1, 20) !== 'AIR', at(20, 1, 20));

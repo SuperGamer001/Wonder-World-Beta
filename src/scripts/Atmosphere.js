@@ -413,6 +413,9 @@ export class Atmosphere {
         s.uOvercast.value.set(ovc[0], ovc[1], ovc[2]);
         s.uOvercastAmt.value = overcast;
         s.uSkyLit.value = lit;
+        // The same sky overhead, for what reflects it (water: CHUNK_TRANSP_FRAG).
+        const zen = s.uZenith.value, clear = 1 - overcast;
+        u.uSkyZenith.value.set((zen.x * clear + ovc[0] * overcast) * lit, (zen.y * clear + ovc[1] * overcast) * lit, (zen.z * clear + ovc[2] * overcast) * lit);
         const red = tint > 0 ? 1 - tint * 0.4 : 1;    // dust and ash redden the sun
         s.uSunColor.value.set(st.sunColor[0], st.sunColor[1] * red, st.sunColor[2] * red * red);
         const vis = (1 - smoothstep(0.7, 1.08, cover)) * (1 - tint * 0.6) * lit;

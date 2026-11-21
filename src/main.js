@@ -256,15 +256,17 @@ function bindEvents() {
 
     document.getElementById('titleCharacterBtn')?.addEventListener('click', () => openCharacter('title'));
     document.getElementById('pauseCharacterBtn')?.addEventListener('click', () => openCharacter('pause'));
-    document.getElementById('characterDoneBtn')?.addEventListener('click', closeCharacter);
-    document.getElementById('characterRandomBtn')?.addEventListener('click', () => {
-        _showCharacter(window.__wwCharacter?.random() ?? {});
-        commitCharacter();
-    });
-    for (const sel of document.querySelectorAll('.charLook')) sel.addEventListener('change', commitCharacter);
-    // Drag across the figure to turn it.
+    document.getElementById('characterDoneBtn')?.addEventListener('click', () => closeCharacter());
+    document.getElementById('characterRandomBtn')?.addEventListener('click', () => window.__wwCharacter?.replace(window.__wwCharacter.random()));
+    // Drag across the figure to turn it; the buttons under it turn it too, and step back to see all of it.
     const stage = document.getElementById('characterCanvas');
     stage?.addEventListener('mousemove', (e) => { if (e.buttons & 1) window.__wwCharacter?.turn(e.movementX * 0.012); });
+    document.getElementById('charTurnLeftBtn')?.addEventListener('click', () => window.__wwCharacter?.turn(-0.6));
+    document.getElementById('charTurnRightBtn')?.addEventListener('click', () => window.__wwCharacter?.turn(0.6));
+    document.getElementById('charZoomBtn')?.addEventListener('click', (e) => {
+        const whole = window.__wwCharacter?.zoom();
+        e.currentTarget.textContent = whole ? 'Close up' : 'Whole figure';
+    });
     document.getElementById('titleHowToBtn')?.addEventListener('click', () => openHowToPlay('title'));
     document.getElementById('pauseHowToBtn')?.addEventListener('click', () => openHowToPlay('pause'));
     document.getElementById('howToBackBtn')?.addEventListener('click', closeHowToPlay);
@@ -327,12 +329,26 @@ function bindEvents() {
     document.getElementById('mapZoom')?.addEventListener('change', () => _mapDraw(true));
     // Lying in bed, the room dims while sleep comes (world.js) …
     window.addEventListener('ww_drowsy', (e) => document.getElementById('sleepFade')?.classList.toggle('drowsy', !!e.detail?.on));
-    // … and goes dark for a moment each time the clock cuts forward.
+    // … and the eyes shut each time the clock is about to cut forward, and open
+    // again a moment after it has: the jump happens in the dark (world.js:
+    // _shutEyes, _cut).
+    let sleepFadeT = 0;
+    window.addEventListener('ww_sleepShut', () => {
+        const el = document.getElementById('sleepFade');
+        if (!el) return;
+        clearTimeout(sleepFadeT);
+        el.classList.remove('opening');
+        el.classList.add('shut');
+    });
     window.addEventListener('ww_sleepCut', () => {
         const el = document.getElementById('sleepFade');
         if (!el) return;
-        el.classList.add('on');
-        setTimeout(() => el.classList.remove('on'), 700);
+        clearTimeout(sleepFadeT);
+        sleepFadeT = setTimeout(() => {
+            el.classList.remove('shut');
+            el.classList.add('opening');
+            sleepFadeT = setTimeout(() => el.classList.remove('opening'), 600);
+        }, 150);
     });
 
     // Screenshots (world.js: F2): a flash when one is taken; the pause menu takes one, and shows where they are kept.
@@ -1104,16 +1120,19 @@ window.addEventListener("beforeunload", (event) => {
 //               No 'off': the weather decides how much cloud there is,
 //               and Fully Clear weather is the cloudless sky.
 //   sky       - 'simple' (flat colour, flat round sun and moon) | 'pretty' (Sky.js)
+//   surfaces  - 'simple' (the original look) | 'detailed': texture relief and a sky
+//               that lights from above on the ground, water that reflects,
+//               ripples, flows and glints (the chunk shaders in world.js)
 //   particles - 'off' | 'low' | 'medium' | 'high'; also the density of rain,
 //               snow and other weather particles       (Particles.js, Precipitation.js)
 //   eyeAdaptation - 'off' | 'on': auto-exposure with a little bloom (PostFX.js)
 //   maxFps    - frame-rate cap; 0 = unlimited
 //   farTerrain - chunks of low-detail land beyond the render distance; 0 = off (FarTerrain.js)
 const GRAPHICS_PRESETS = {
-    simple:  { renderDistance: 5,  farTerrain: 0,  resolutionScale: 0.75, fogStart: 0.72, shadows: 'off',    clouds: 'fast',  sky: 'simple', particles: 'low',    eyeAdaptation: 'off', maxFps: 60 },
-    classic: { renderDistance: 8,  farTerrain: 0,  resolutionScale: 1.0,  fogStart: 0.82, shadows: 'off',    clouds: 'fast',  sky: 'simple', particles: 'medium', eyeAdaptation: 'off', maxFps: 0 },
-    normal:  { renderDistance: 10, farTerrain: 16, resolutionScale: 1.0,  fogStart: 0.86, shadows: 'medium', clouds: 'fast',  sky: 'pretty', particles: 'medium', eyeAdaptation: 'on',  maxFps: 0 },
-    pro:     { renderDistance: 14, farTerrain: 32, resolutionScale: 1.0,  fogStart: 0.90, shadows: 'high',   clouds: 'fancy', sky: 'pretty', particles: 'high',   eyeAdaptation: 'on',  maxFps: 0 },
+    simple:  { renderDistance: 5,  farTerrain: 0,  resolutionScale: 0.75, fogStart: 0.72, shadows: 'off',    clouds: 'fast',  sky: 'simple', surfaces: 'simple',   particles: 'low',    eyeAdaptation: 'off', maxFps: 60 },
+    classic: { renderDistance: 8,  farTerrain: 0,  resolutionScale: 1.0,  fogStart: 0.82, shadows: 'off',    clouds: 'fast',  sky: 'simple', surfaces: 'detailed', particles: 'medium', eyeAdaptation: 'off', maxFps: 0 },
+    normal:  { renderDistance: 10, farTerrain: 16, resolutionScale: 1.0,  fogStart: 0.86, shadows: 'medium', clouds: 'fast',  sky: 'pretty', surfaces: 'detailed', particles: 'medium', eyeAdaptation: 'on',  maxFps: 0 },
+    pro:     { renderDistance: 14, farTerrain: 32, resolutionScale: 1.0,  fogStart: 0.90, shadows: 'high',   clouds: 'fancy', sky: 'pretty', surfaces: 'detailed', particles: 'high',   eyeAdaptation: 'on',  maxFps: 0 },
 };
 // The form control for each graphics value, and how to read it. Touching any of
 // them selects Custom. Add a row here (plus its markup) to add an option.
@@ -1125,6 +1144,7 @@ const GRAPHICS_CONTROLS = {
     shadows:         { id: 'settingShadows',    type: 'text' },
     clouds:          { id: 'settingClouds',     type: 'text' },
     sky:             { id: 'settingSky',        type: 'text' },
+    surfaces:        { id: 'settingSurfaces',   type: 'text' },
     particles:       { id: 'settingParticles',  type: 'text' },
     eyeAdaptation:   { id: 'settingEyeAdapt',   type: 'text' },
     maxFps:          { id: 'settingMaxFps',     type: 'int' },
@@ -1148,6 +1168,7 @@ function resolveGraphics(s) {
     // Custom sets saved while clouds could be turned off.
     if (g.clouds !== 'fast' && g.clouds !== 'fancy') g.clouds = 'fast';
     if (g.eyeAdaptation !== 'on') g.eyeAdaptation = 'off';
+    if (g.surfaces !== 'simple') g.surfaces = 'detailed';
     return g;
 }
 
@@ -1421,40 +1442,32 @@ function closeSettings() {
 
 // ── Character ─────────────────────────────────────────────────────────────────
 // The player's own Quiddle (settings: `skin`, a choice for each of the model's
-// looks; `playerName`). Each control is one look; the figure beside them shows
-// the result (Character.js), and a change is kept and sent to the game at once.
+// looks; `playerName`). The editor and the figure beside it are Character.js;
+// a change is kept and sent to the game as it is made.
 let _characterOrigin = 'title';
-
-function _showCharacter(skin) {
-    const clean = window.__wwCharacter?.clean(skin) ?? skin ?? {};
-    for (const sel of document.querySelectorAll('.charLook')) sel.value = String(clean[sel.dataset.look] ?? 0);
-    syncSegments();
-    return clean;
-}
 
 function openCharacter(origin) {
     _characterOrigin = origin;
-    const s = getSettings();
-    const skin = _showCharacter(s.skin ?? window.__wwCharacter?.defaultSkin());
+    const s = getSettings(), screen = document.getElementById('CharacterScreen');
+    const skin = window.__wwCharacter?.edit(screen, s.skin ?? window.__wwCharacter?.defaultSkin(), commitCharacter) ?? s.skin;
     _showPlayerName();
     if (origin === 'title') DOM.titleScreen.classList.add("hidden");
     else                    DOM.pauseScreen.classList.add("hidden");
-    document.getElementById('CharacterScreen')?.classList.remove("hidden");
+    screen?.classList.remove("hidden");
     window.__wwCharacter?.show(document.getElementById('characterCanvas'), skin);
 }
 
-function commitCharacter() {
-    const skin = {};
-    for (const sel of document.querySelectorAll('.charLook')) skin[sel.dataset.look] = parseInt(sel.value) || 0;
+function commitCharacter(look) {
+    const skin = look ?? window.__wwCharacter?.look();
+    if (!skin) return;
     const s = { ...getSettings(), skin };
     saveSettings(s);
     if (s.playerName) saveProfile(s.playerName, skin);       // the look is kept with the name
-    window.__wwCharacter?.set(skin);
     applyPlayerSettings(s);
 }
 
 function closeCharacter() {
-    commitCharacter();
+    window.__wwCharacter?.look();   // a change not yet passed on is passed on now
     document.getElementById('CharacterScreen')?.classList.add("hidden");
     window.__wwCharacter?.hide();
     if (_characterOrigin === 'pause') DOM.pauseScreen.classList.remove("hidden");

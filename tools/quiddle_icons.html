@@ -1,0 +1,62 @@
+<!doctype html>
+<!-- The page tools/gen_quiddle_icons.mjs drives: every choice of a Quiddle's
+     look that is a shape (a head of hair, a hat, a coat …) drawn as a little
+     picture, through the game's own renderer, onto a sheet a category. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Quiddle icons</title>
+<style>html, body { margin: 0; background: transparent; }</style>
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.min.js" } }</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { MobModels } from '/src/scripts/MobModels.js';
+import { ICONS } from '/src/scripts/engine/QuiddleLooks.js';
+
+const CELL = 128;
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(CELL * 2, CELL * 2);   // drawn at twice the size and shrunk: smooth edges
+renderer.setClearColor(0x000000, 0);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(22, 1, 0.05, 50);
+const models = new MobModels('/data/textures/entities/');
+await models.load();
+const SUN = [0.45, 0.8, 0.5];
+
+/**
+ * Draw every choice of `key` on a sheet, `cols` across: each the base look
+ * with that choice, framed by its view. Returns a PNG data URL.
+ */
+window.sheet = async (key, count, cols) => {
+    const spec = ICONS[key];
+    const cv = document.createElement('canvas');
+    cv.width = cols * CELL; cv.height = Math.ceil(count / cols) * CELL;
+    const cx = cv.getContext('2d');
+    for (let i = 0; i < count; i++) {
+        const variant = { ...spec.look, [key]: i, ...(spec.with?.[i] ?? {}) };
+        await models.ready('quiddle', variant);
+        const inst = models.create('quiddle', variant, 1);
+        Object.assign(inst.anim, { time: 0, phase: 0, seed: 0.37 });
+        const v = spec.view, yaw = v.yaw ?? 0;
+        inst.mesh.rotation.y = yaw;
+        models.pose(inst, 1.05, MobModels.toModelSpace(SUN, yaw, []));
+        scene.add(inst.mesh);
+        // The camera looks at `at` (blocks) from `dist` away, round by `turn`, up by `pitch`.
+        const at = v.at, turn = v.turn ?? 0, pitch = v.pitch ?? 0.05;
+        camera.fov = v.fov ?? 22; camera.updateProjectionMatrix();
+        camera.position.set(at[0] + Math.sin(turn) * Math.cos(pitch) * v.dist, at[1] + Math.sin(pitch) * v.dist, at[2] + Math.cos(turn) * Math.cos(pitch) * v.dist);
+        camera.lookAt(at[0], at[1], at[2]);
+        renderer.render(scene, camera);
+        cx.drawImage(renderer.domElement, (i % cols) * CELL, Math.floor(i / cols) * CELL, CELL, CELL);
+        scene.remove(inst.mesh);
+        models.release(inst);
+    }
+    return cv.toDataURL('image/png');
+};
+window.iconsReady = true;
+</script>
+</body>
+</html>

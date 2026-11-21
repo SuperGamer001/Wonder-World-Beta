@@ -6,7 +6,7 @@
  *
  *     node test/water.test.mjs
  */
-import { BlockRegistry, FLUID_FALL, FLUID_SOURCE } from '../src/scripts/engine/BlockRegistry.js';
+import { BlockRegistry, FLUID_FALL, FLUID_SOURCE, WATER_SURFACE } from '../src/scripts/engine/BlockRegistry.js';
 import { WaterSimulator } from '../src/scripts/engine/WaterSimulator.js';
 import { GreedyMesher } from '../src/scripts/workers/GreedyMesher.js';
 import { CHUNK_SIZE, CHUNK_SIZE_Y, CHUNK_VOLUME, WORLD_MIN_Y } from '../src/scripts/engine/ChunkData.js';
@@ -189,9 +189,9 @@ const level = (sim, w, x, y, z) => sim.level[w.getBlock(x, y, z)];
     }
     check('its surface is one sheet: blocks meet at one height at every corner', split === 0 && n > 100, `${n} surface vertices at ${at.size} places, ${split} that disagree`);
     check('… never above the top of its block, never under its floor', high === 0 && low === 0);
-    // It slopes: next to the source the surface is full height, and it falls away from there.
+    // It slopes: next to the source the surface is at the source's (a little under the top of the block), and it falls away from there.
     const h = (x, z) => at.get(`${x},${z}`);
-    check('… full at the source and falling away from it', h(8, 8) === 1 && h(9, 9) === 1 && h(10, 8) < 1 && h(11, 8) < h(10, 8) && h(13, 8) < h(12, 8) && h(15, 8) < 0.2,
+    check('… full at the source and falling away from it', h(8, 8) === WATER_SURFACE && h(9, 9) === WATER_SURFACE && h(10, 8) < WATER_SURFACE && h(11, 8) < h(10, 8) && h(13, 8) < h(12, 8) && h(15, 8) < 0.2,
         [8, 9, 10, 11, 12, 13, 14, 15].map(x => (h(x, 8) ?? NaN).toFixed(2)).join(' '));
     // Each quad twice (seen from above and from under), in range.
     let bad = 0;

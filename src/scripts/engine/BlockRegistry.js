@@ -55,6 +55,12 @@ export const FACINGS = ['east', 'west', 'south', 'north'];   // +X -X +Z -Z
 // liquid that does not say. 0: not water at all. See WaterSimulator.js.
 export const FLUID_FALL = 8, FLUID_SOURCE = 9;
 
+// Where the surface of standing water is in its block, with nothing but air
+// over it: a little under the top, so the ground of a shore comes up out of
+// it. (Water with more water over it fills its block.) A flow of level f is
+// f / 8 deep, so a flow of 7 is level with its source.
+export const WATER_SURFACE = 0.875;
+
 function resolveFluid(src) {
     if (!src.liquid) return 0;
     const f = src.fluid;
@@ -221,7 +227,7 @@ export class BlockRegistry {
     /** How much water block `id` is: 0 none, 1 … 7 a flow, FLUID_FALL, FLUID_SOURCE. */
     fluidOf(id)        { return              this._byId[id]?.fluid ?? 0;                          }
     /** How high the water stands in a block of it, 0 … 1. */
-    fluidHeight(id)    { const f = this._byId[id]?.fluid ?? 0; return f >= FLUID_FALL ? 1 : f / 8; }
+    fluidHeight(id)    { const f = this._byId[id]?.fluid ?? 0; return f === FLUID_SOURCE ? WATER_SURFACE : f >= FLUID_FALL ? 1 : f / 8; }
     isClimb(id)        { return              !!this._byId[id]?.climb;                            }
     isTall(id)         { return              !!this._byId[id]?.tall;                             }
     lightOf(id)        { return              this._byId[id]?.light ?? 0;                         }

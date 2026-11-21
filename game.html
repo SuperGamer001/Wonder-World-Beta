@@ -363,6 +363,13 @@
                             </select>
                         </div>
                         <div class="settingsRow">
+                            <span class="settingsLabel">Surfaces<small>relief in the ground, water that reflects and moves</small></span>
+                            <select class="settingsSelect seg" id="settingSurfaces">
+                                <option value="simple">Simple</option>
+                                <option value="detailed">Detailed</option>
+                            </select>
+                        </div>
+                        <div class="settingsRow">
                             <span class="settingsLabel">Particles</span>
                             <select class="settingsSelect seg" id="settingParticles">
                                 <option value="off">Off</option>
@@ -788,8 +795,11 @@
 
     <!-- ── Character ──────────────────────────────────────────────────────── -->
     <!-- The player's own Quiddle: what they look like in third person and to
-         other players. Every choice shows at once on the figure (Character.js)
-         and is kept with the settings; there is nothing to save. -->
+         other players. A tab for each part of the look, its choices as
+         pictures, its colours and its sliders — built by Character.js from
+         QuiddleLooks' EDITOR — and the figure beside them, framed for what is
+         being chosen. Every choice shows at once and is kept with the
+         settings; there is nothing to save. -->
     <div class="scrim hidden" id="CharacterScreen">
         <div class="panel charPanel">
             <div class="panelHeader">
@@ -802,82 +812,16 @@
             <div class="charBody">
                 <div class="charStage">
                     <canvas id="characterCanvas"></canvas>
+                    <div class="charStageBar">
+                        <div class="menuButton small quiet" id="charTurnLeftBtn" title="Turn">&#x21BA;</div>
+                        <div class="menuButton small quiet" id="charZoomBtn">Whole figure</div>
+                        <div class="menuButton small quiet" id="charTurnRightBtn" title="Turn">&#x21BB;</div>
+                    </div>
                     <div class="formNote">Drag to turn. This look is kept with your name.</div>
                 </div>
-                <div class="charLooks">
-                    <div class="formGrid">
-                        <label class="formLabel">Hair</label>
-                        <select class="settingsSelect seg charLook" id="charHair" data-look="hair">
-                            <option value="0">Short</option>
-                            <option value="1">Long</option>
-                            <option value="2">Straw hat</option>
-                            <option value="3">Cropped</option>
-                            <option value="4">Bun</option>
-                            <option value="5">Beard</option>
-                        </select>
-                        <label class="formLabel">Hair colour</label>
-                        <select class="settingsSelect seg charLook" id="charHairColor" data-look="hairColor">
-                            <option value="0" data-swatch="#5b3b24">Brown</option>
-                            <option value="1" data-swatch="#deb25a">Fair</option>
-                            <option value="2" data-swatch="#2d2521">Black</option>
-                            <option value="3" data-swatch="#9a4a22">Auburn</option>
-                            <option value="4" data-swatch="#b5b2ac">Grey</option>
-                        </select>
-                        <label class="formLabel">Eyes</label>
-                        <select class="settingsSelect seg charLook" id="charEyes" data-look="eyes">
-                            <option value="0" data-swatch="#6a4424">Brown</option>
-                            <option value="1" data-swatch="#3d78c2">Blue</option>
-                            <option value="2" data-swatch="#3f8f4f">Green</option>
-                        </select>
-                        <label class="formLabel">Skin</label>
-                        <select class="settingsSelect seg charLook" id="charSkin" data-look="skin">
-                            <option value="0" data-swatch="#f2c9a6">1</option>
-                            <option value="1" data-swatch="#e0b088">2</option>
-                            <option value="2" data-swatch="#c68e62">3</option>
-                            <option value="3" data-swatch="#8a5a3c">4</option>
-                            <option value="4" data-swatch="#5e3c2c">5</option>
-                        </select>
-                        <label class="formLabel">Clothes</label>
-                        <select class="settingsSelect seg charLook" id="charOutfit" data-look="outfit">
-                            <option value="0">Tunic</option>
-                            <option value="1">Overalls</option>
-                            <option value="2">Dress</option>
-                            <option value="3">Waistcoat</option>
-                            <option value="4">Skirt</option>
-                            <option value="5">Jumper</option>
-                        </select>
-                        <label class="formLabel">Frame<small>where the width is</small></label>
-                        <select class="settingsSelect seg charLook" id="charSex" data-look="sex">
-                            <option value="0">Shoulders</option>
-                            <option value="1">Hips</option>
-                        </select>
-                        <label class="formLabel">Build</label>
-                        <select class="settingsSelect seg charLook" id="charBuild" data-look="build">
-                            <option value="0">Slight</option>
-                            <option value="1">Medium</option>
-                            <option value="2">Broad</option>
-                        </select>
-                        <label class="formLabel">Arms</label>
-                        <select class="settingsSelect seg charLook" id="charArms" data-look="arms">
-                            <option value="0">Lean</option>
-                            <option value="1">Medium</option>
-                            <option value="2">Heavy</option>
-                        </select>
-                        <label class="formLabel">Legs</label>
-                        <select class="settingsSelect seg charLook" id="charLegs" data-look="legs">
-                            <option value="0">Lean</option>
-                            <option value="1">Medium</option>
-                            <option value="2">Heavy</option>
-                        </select>
-                        <label class="formLabel">Height</label>
-                        <select class="settingsSelect seg charLook" id="charHeight" data-look="height">
-                            <option value="0">Short</option>
-                            <option value="1">Shorter</option>
-                            <option value="2">Middling</option>
-                            <option value="3">Taller</option>
-                            <option value="4">Tall</option>
-                        </select>
-                    </div>
+                <div class="charEditor">
+                    <div class="charTabs" id="charTabs"></div>
+                    <div class="charPage" id="charPage"></div>
                 </div>
             </div>
         </div>

@@ -238,7 +238,7 @@
         ['#WorldListScreen',        click('#worldListBackBtn')],
         ['#TitleScreen',            null],
     ];
-    const FOCUSABLE = '.menuButton, .segBtn, .settingsTab, .settingsToggle, .settingsSlider, ' +
+    const FOCUSABLE = '.menuButton, .segBtn, .settingsTab, .settingsToggle, .settingsSlider, .charTab, .charTile, .charSwatch, ' +
         'select.settingsSelect:not(.seg), .invGridSlot, .recipeListItem, .worldFormInput';
 
     const shown = (el) => !!el && !el.classList.contains('hidden') && el.getClientRects().length > 0;
@@ -258,6 +258,7 @@
         const pick = (sel) => list.find(e => e.matches(sel));
         return (el.id === 'NameScreen'      && (pick('.t9Key[data-k="5"]') || pick('.nameItem:not(.cannot)'))) ||
                (el.id === 'SettingsScreen'  && pick('.settingsTab.active')) ||
+               (el.id === 'CharacterScreen' && (pick('.charTile.on') || pick('.charTab.active'))) ||
                (el.id === 'WorldListScreen' && pick('.worldCard [data-act="play"]')) ||
                (el.id === 'InventoryScreen' && pick('.invGridSlot[data-slot-type="hotbar"]')) ||
                (el.id === 'InventoryScreen' && pick('.invGridSlot')) ||
@@ -388,8 +389,11 @@
             else if (scope.back) scope.back();
         }
         else if ((hit(LB) || hit(RB)) && scope.el.id === 'CharacterScreen') {
-            window.__wwCharacter?.turn(hit(RB) ? 0.7 : -0.7);       // the shoulder buttons turn the figure
+            // The shoulder buttons step through the tabs; the triggers turn the figure.
+            const t = window.__wwCharacter?.tab(hit(RB) ? 1 : -1);
+            if (t) setFocus(t);
         }
+        else if ((hit(LT) || hit(RT)) && scope.el.id === 'CharacterScreen') window.__wwCharacter?.turn(hit(RT) ? 0.7 : -0.7);
         else if ((hit(LB) || hit(RB)) && scope.el.id === 'SettingsScreen') {
             // The shoulder buttons step through the sections.
             const tabs = [...scope.el.querySelectorAll('.settingsTab')].filter(t => t.getClientRects().length > 0);

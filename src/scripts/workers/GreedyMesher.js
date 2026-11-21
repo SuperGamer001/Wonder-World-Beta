@@ -78,7 +78,11 @@ import { compileShape, connCode } from '../engine/BlockShapes.js';
 
 // The model block whose neighbours connCode is asking about (_emitModels).
 let _cx = 0, _cy = 0, _cz = 0;
-import { FLUID_FALL, FLUID_SOURCE } from '../engine/BlockRegistry.js';
+import { FLUID_FALL, FLUID_SOURCE, WATER_SURFACE } from '../engine/BlockRegistry.js';
+
+// A translucent mask cell of standing water whose surface is open (nothing but
+// air, or leaves, over it): its face is drawn a little lower (WATER_SURFACE).
+const SURF_BIT = 1 << 16;
 import { packTints, packUVs, packIndices } from '../engine/MeshFormat.js';
 import { SECTIONS, SECTION_SHIFT, SECTION_SIZE } from '../engine/Visibility.js';
 
@@ -263,7 +267,7 @@ export class GreedyMesher {
         // half, so faces only merge with faces that blend the same way.
         const maxSlice = N_XZ * N_Y;
         this._mask   = new Uint32Array(maxSlice);
-        this._maskT  = new Uint16Array(maxSlice);
+        this._maskT  = new Uint32Array(maxSlice);     // id | SURF_BIT
         this._opaque = _newSink();
         this._transp = _newSink();
         // The transparent mesh's quads, three numbers each: sort key, first
@@ -344,6 +348,8 @@ export class GreedyMesher {
         this._dam         = new Uint8Array(65536).fill(1);
         this._shade       = new Uint8Array(65536);
         this._rain        = new Uint8Array(65536).fill(16);
+        // _surf: standing water, whose surface is drawn at WATER_SURFACE.
+        this._surf        = new Uint8Array(65536);
         this._dam[0]      = 0;
         this._rain[0]     = 0;
         this._layerTop    = new Int16Array(n).fill(-1);
@@ -376,8 +382,12 @@ export class GreedyMesher {
                 // Flowing water: drawn by _emitFluids, with a surface of its own.
                 this._flow[id] = block.fluid;
                 this._dam[id]  = 0;
+                this._rain[id] = block.fluid >= FLUID_FALL ? 16 : block.fluid * 2;
             } else if (id !== 0 && !this._solid[id]) {
-                if (block.fluid === FLUID_SOURCE) { this._flow[id] = FLUID_SOURCE; this._dam[id] = 0; }
+                if (block.fluid === FLUID_SOURCE) {
+                    this._flow[id] = FLUID_SOURCE; this._dam[id] = 0;
+                    this._surf[id] = 1; this._rain[id] = Math.round(WATER_SURFACE * 16);
+                }
                 if (block.render === 'cutout') this._cutout[id] = 1;
                 else this._glassy[id] = 1;
             }
@@ -643,7 +653,8 @@ export class GreedyMesher {
             const x = X - (k & 1), z = Z - (k >> 1);
             const id = this._read(x, ly, z), f = flow[id];
             if (f !== 0) {
-                if (f >= FLUID_FALL || flow[this._read(x, ly + 1, z)] !== 0) return 1;
+                if (flow[this._read(x, ly + 1, z)] !== 0) return 1;           // more water over it: full
+                if (f >= FLUID_FALL) return f === FLUID_SOURCE ? WATER_SURFACE : 1;
                 sum += f / 8; n++;
             } else if (dam[id] === 0) n++;          // open: the water thins out toward it
         }
@@ -903,7 +914,7 @@ export class GreedyMesher {
      */
     _sweepFace(fd, voxels, nbr, opaque, transp, yMin, yMax, smooth) {
         const { faceAxis, uAxis, vAxis, positive, ni } = fd;
-        const solid = this._solid, glassy = this._glassy, cutout = this._cutout, airLike = this._airLike;
+        const solid = this._solid, glassy = this._glassy, cutout = this._cutout, airLike = this._airLike, surf = this._surf;
         // Tops of natural ground blend with their neighbours (smooth worlds).
         const blendRead = ni === 2 && this._anyBlend && smooth?.read ? smooth.read : null;
         const blendT = this._blend;
@@ -1008,7 +1019,14 @@ export class GreedyMesher {
                     // blocks are neither: they draw themselves (_emitModels).
                     if (glassy[id] === 1 && (airLike[adjId] === 1 || cutout[adjId] === 1)) {
                         const u = cU[k], v = cV[k];
-                        maskT[u * nV + v] = id;
+                        let mv = id;
+                        // Standing water with its surface open: the top, and
+                        // the sides of that block, end at the surface.
+                        if (surf[id] === 1 && !(faceAxis === 1 && !positive)) {
+                            const over = faceAxis === 1 ? adjId : src + SY < voxels.length ? voxels[src + SY] : 0;
+                            if (airLike[over] === 1 || cutout[over] === 1) mv = id | SURF_BIT;
+                        }
+                        maskT[u * nV + v] = mv;
                         anyT = true;
                         if (u < tu0) tu0 = u; if (u > tu1) tu1 = u;
                         if (v < tv0) tv0 = v; if (v > tv1) tv1 = v;
@@ -1088,7 +1106,8 @@ export class GreedyMesher {
 
                 // The block, and for a top face in a smooth world the ground
                 // that spreads onto it (blendCode), from the mask's high half.
-                const startId = startV & 0xFFFF, code = startV >>> 16;
+                // (A translucent cell's high half only says whether its surface is open.)
+                const startId = startV & 0xFFFF, code = translucent ? 0 : startV >>> 16;
 
                 // Mark cells consumed
                 for (let uu = 0; uu < uW; uu++) {
@@ -1114,15 +1133,21 @@ export class GreedyMesher {
 
                 // The 4 quad corners, at (u, v) offsets (0,0) (uW,0) (uW,vW) (0,vW).
                 // faceAxis / uAxis / vAxis are a permutation of 0,1,2, so each
-                // lands in its own component slot.
+                // lands in its own component slot. Water whose surface is open
+                // ends at its surface: its top a little lower, and the top
+                // edge of its sides (a cell of it is never stacked on another:
+                // only the top one of a column is open).
+                const drop = translucent && (startV & SURF_BIT) !== 0 ? 1 - WATER_SURFACE : 0;
+                const fo = faceAxis === 1 ? faceOffset - drop : faceOffset;
                 const u1 = u + uW, v1 = v + vW;
+                const u1d = uAxis === 1 ? u1 - drop : u1, v1d = vAxis === 1 ? v1 - drop : v1;
                 let n = posArr.n;
                 const base = (n / 3) | 0;
                 const pa = posArr.reserve(12);
-                pa[n + faceAxis] = faceOffset; pa[n + uAxis] = u;  pa[n + vAxis] = v;  n += 3;
-                pa[n + faceAxis] = faceOffset; pa[n + uAxis] = u1; pa[n + vAxis] = v;  n += 3;
-                pa[n + faceAxis] = faceOffset; pa[n + uAxis] = u1; pa[n + vAxis] = v1; n += 3;
-                pa[n + faceAxis] = faceOffset; pa[n + uAxis] = u;  pa[n + vAxis] = v1; n += 3;
+                pa[n + faceAxis] = fo; pa[n + uAxis] = u;   pa[n + vAxis] = v;   n += 3;
+                pa[n + faceAxis] = fo; pa[n + uAxis] = u1d; pa[n + vAxis] = v;   n += 3;
+                pa[n + faceAxis] = fo; pa[n + uAxis] = u1d; pa[n + vAxis] = v1d; n += 3;
+                pa[n + faceAxis] = fo; pa[n + uAxis] = u;   pa[n + vAxis] = v1d; n += 3;
                 posArr.n = n;
 
                 n = colArr.n;

@@ -2,6 +2,9 @@
 // definitions in src/scripts/engine/MobModelDefs.js.
 //
 //   node tools/gen_mob_textures.mjs            (npm run mobtex)
+//   node tools/gen_mob_textures.mjs --only quiddle_hat    (only the files whose names match)
+//   node tools/gen_mob_textures.mjs --serial   (in this one process; else it is shared out
+//                                               among as many as the machine has cores)
 //
 // Every texel of a model lies somewhere on a shape, so a painter is asked for a
 // colour at a point *on the model* — "the texel at (x, y, z), facing this way,
@@ -12,23 +15,74 @@
 // marks (MobShapes: Builder.mark), the same points the animators use.
 //
 // The layout comes from the model (shape.patches, surfacePoint), so re-run
-// this after changing a model's shapes. The PNGs are ordinary files: once they
-// look right they can be touched up by hand, or replaced outright by a
-// gamepack — but running this again repaints them.
+// this after changing a model's shapes. A layer's file holds only the patches
+// it colours, each with a border of its own edge carried on outward, packed
+// close; layers.json says where each patch is in it (MobModels lays them out
+// again for each look, in a texture of the patches that look wears). The PNGs
+// are ordinary files: once they look right they can be touched up by hand, or
+// replaced by a gamepack — but running this again repaints them.
 //
 // The game shades every mob by the sun, so the painters leave the light alone:
 // what they paint is what the thing is made of — the lie of a coat, the curl
 // of a fleece, the weave of a hat — and a darker tone only where one shape
 // tucks in under another.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { MODELS, QUIDDLE_HEAD, QUIDDLE_FACE, QUIDDLE_Y } from '../src/scripts/engine/MobModelDefs.js';
-import { surfacePoint, layoutKey } from '../src/scripts/engine/MobShapes.js';
+import { MODELS } from '../src/scripts/engine/MobModelDefs.js';
+import { surfacePoint, layoutKey, packCells } from '../src/scripts/engine/MobShapes.js';
+import { paintQuiddle } from './quiddle_textures.mjs';
 
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'textures', 'entities');
 fs.mkdirSync(OUT, { recursive: true });
+// --only <text>: paint only the files whose names contain it (the others are left as they are).
+const ONLY = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
+// --shard k/n: paint every nth file, starting at the kth (one of the processes the work is shared among).
+const SHARD = process.argv.includes('--shard') ? (([k, n]) => ({ k: +k, n: +n }))(process.argv[process.argv.indexOf('--shard') + 1].split('/')) : null;
+const INDEX_FILE = path.join(OUT, 'layers.json');
+
+/**
+ * The end of a run: where every patch is in every layer's file (layers.json; a
+ * run with --only keeps what the others' files said), what layout they were
+ * painted for (layout.json), and no file left that is no longer made.
+ */
+function finishUp(index, made) {
+    let all = index;
+    if (ONLY && fs.existsSync(INDEX_FILE)) {
+        all = JSON.parse(fs.readFileSync(INDEX_FILE, 'utf8'));
+        for (const [m, files] of Object.entries(index)) Object.assign(all[m] ??= {}, files);
+    }
+    fs.writeFileSync(INDEX_FILE, '{\n' + Object.entries(all).map(([m, files]) => `  "${m}": {\n` + Object.keys(files).sort().map(k => `    "${k}": ${JSON.stringify(files[k])}`).join(',\n') + '\n  }').join(',\n') + '\n}\n');
+    // What these were painted for (MobShapes: layoutKey), so the game can tell when a model has moved on.
+    fs.writeFileSync(path.join(OUT, 'layout.json'), JSON.stringify(Object.fromEntries(Object.entries(MODELS).map(([name, m]) => [name, layoutKey(m)])), null, 2) + '\n');
+    if (!ONLY) for (const f of fs.readdirSync(OUT)) if (f.endsWith('.png') && !made.includes(f.slice(0, -4))) fs.unlinkSync(path.join(OUT, f));   // a look that is no longer made
+    let bytes = 0;
+    for (const f of new Set(made)) { try { bytes += fs.statSync(path.join(OUT, f + '.png')).size; } catch { /* not made this run */ } }
+    console.log(`${new Set(made).size} textures → ${OUT} (${(bytes / 1048576).toFixed(1)} MB)`);
+}
+
+// Shared out: a process for each core, each painting its share; then the index put together.
+if (!SHARD && !process.argv.includes('--serial')) {
+    const n = Math.max(1, Math.min(os.availableParallelism?.() ?? os.cpus().length, 12)), t0 = Date.now();
+    await Promise.all(Array.from({ length: n }, (_, k) => new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--shard', `${k}/${n}`, ...(ONLY ? ['--only', ONLY] : [])], { stdio: ['ignore', 'ignore', 'inherit'] });
+        child.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`painter ${k} of ${n} failed (${code})`)));
+    })));
+    const index = {};
+    let made = [];
+    for (let k = 0; k < n; k++) {
+        const file = path.join(OUT, `.layers.${k}.json`), part = JSON.parse(fs.readFileSync(file, 'utf8'));
+        for (const [m, files] of Object.entries(part.index)) Object.assign(index[m] ??= {}, files);
+        made = part.made;
+        fs.unlinkSync(file);
+    }
+    finishUp(index, made);
+    console.log(`  painted in ${((Date.now() - t0) / 1000).toFixed(0)} s by ${n} processes`);
+    process.exit(0);
+}
 
 // ── PNG ──────────────────────────────────────────────────────────────────────
 function crc32(buf) {
@@ -104,9 +158,11 @@ function cells(p, cell, seed) {
     return best;
 }
 
+/** How much of that grain a model gets: the animals all of it, a Quiddle (drawn smooth, its texture filtered) little. */
+let GRAIN = 1;
 /** The finish every surface gets: a little grain, a different speck for every texel. */
 function finish(c, t, grain = 0.05) {
-    const k = 1 + (hash(t.ax, t.ay, 0, 3) - 0.5) * grain * 2;
+    const k = 1 + (hash(t.ax, t.ay, 0, 3) - 0.5) * grain * GRAIN * 2;
     return [c[0] * k, c[1] * k, c[2] * k, 255];
 }
 /** How far a surface is turned under: 0 level or above … 1 facing straight down. */
@@ -134,43 +190,71 @@ function headFrame(model) {
  * (clear). A texel knows the shape it is on (`tag`, `part`), which patch of it
  * and where in that (`kind`, `face` or `end`; `i`, `j` of `w` × `h`; `a`, `b`
  * as fractions), and where it is on the model and which way it faces (`p`, `n`).
+ * `ss` > 1 asks each texel ss × ss times, across it, and keeps the average: the
+ * edge of anything drawn (a collar, a belt, where hair is cut) then falls
+ * smoothly across the texels it crosses instead of in steps. For a model whose
+ * texture is filtered (a Quiddle); texel art keeps its hard edges. `only`
+ * (shape → whether this layer can colour it) skips the rest of the model: a
+ * hat's layer has nothing to say about the legs.
+ *
+ * The file holds the patches the layer colours and no others, each with a
+ * border `model.gutter` texels wide that carries its edge on outward — so a
+ * filtered texture, and its smaller levels, find the patch's own colour just
+ * past its edge — packed close; INDEX says where each is.
  */
-function paint(model, file, fn) {
-    const { width: W, height: H } = model.atlas;
-    const img = Buffer.alloc(W * H * 4), owned = new Uint8Array(W * H);
-    const pt = [];
+let CALLS = 0;
+const INDEX = {};
+function paint(model, file, fn, ss = 1, only = null) {
+    const turn = CALLS++;
+    if ((ONLY && !file.includes(ONLY)) || (SHARD && turn % SHARD.n !== SHARD.k)) { made.push(file); return file; }
+    const G = model.gutter, pt = [], sum = [0, 0, 0, 0], cells = [];
     for (const shape of model.shapes) {
         const part = model.parts[shape.part].name;
+        if (only && !only(shape, part)) continue;
         for (const patch of shape.patches) {
+            const cw = patch.w + 2 * G, ch = patch.h + 2 * G, buf = Buffer.alloc(cw * ch * 4);
+            let any = false;
             for (let j = 0; j < patch.h; j++) for (let i = 0; i < patch.w; i++) {
-                const a = (i + 0.5) / patch.w, b = (j + 0.5) / patch.h;
-                surfacePoint(model, shape, patch, a, b, pt);
-                const t = {
-                    part, tag: shape.tag, shape, patch, kind: patch.kind, face: patch.face, end: patch.end,
-                    i, j, w: patch.w, h: patch.h, a, b, ax: patch.x + i, ay: patch.y + j,
-                    p: [pt[0], pt[1], pt[2]], n: [pt[3], pt[4], pt[5]],
-                };
-                const o = (t.ay * W + t.ax) * 4;
-                owned[t.ay * W + t.ax] = 1;
-                let c = fn(t);
-                if (!c) continue;
-                if (c.length === 3) c = finish(c, t);
-                for (let k = 0; k < 4; k++) img[o + k] = Math.max(0, Math.min(255, Math.round(c[k])));
+                const ax = patch.x + i, ay = patch.y + j, o = ((j + G) * cw + i + G) * 4;
+                sum[0] = sum[1] = sum[2] = sum[3] = 0;
+                for (let sj = 0; sj < ss; sj++) for (let si = 0; si < ss; si++) {
+                    const a = (i + (si + 0.5) / ss) / patch.w, b = (j + (sj + 0.5) / ss) / patch.h;
+                    surfacePoint(model, shape, patch, a, b, pt);
+                    const t = {
+                        part, tag: shape.tag, shape, patch, kind: patch.kind, face: patch.face, end: patch.end,
+                        i, j, w: patch.w, h: patch.h, a, b, ax, ay,
+                        p: [pt[0], pt[1], pt[2]], n: [pt[3], pt[4], pt[5]],
+                    };
+                    let c = fn(t);
+                    if (!c) continue;
+                    if (c.length === 3) c = finish(c, t);
+                    const w = c[3] / 255;
+                    sum[0] += c[0] * w; sum[1] += c[1] * w; sum[2] += c[2] * w; sum[3] += c[3];
+                }
+                if (sum[3] <= 0) continue;
+                any = true;
+                const k = 255 / sum[3];
+                for (let q = 0; q < 3; q++) buf[o + q] = Math.max(0, Math.min(255, Math.round(sum[q] * k)));
+                buf[o + 3] = Math.max(0, Math.min(255, Math.round(sum[3] / (ss * ss))));
             }
+            if (!any) continue;
+            // The border: each texel of it the colour of the nearest of the patch's own.
+            for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+                if (x >= G && x < G + patch.w && y >= G && y < G + patch.h) continue;
+                const sx = Math.min(Math.max(x, G), G + patch.w - 1), sy = Math.min(Math.max(y, G), G + patch.h - 1);
+                buf.copy(buf, (y * cw + x) * 4, (sy * cw + sx) * 4, (sy * cw + sx) * 4 + 4);
+            }
+            cells.push({ id: patch.id, w: patch.w, h: patch.h, buf });
         }
     }
-    // The space between patches takes the colour of the texel beside it, so an
-    // edge that lands a hair outside its patch shows no line.
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-        if (owned[y * W + x]) continue;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
-            const u = x + dx, v = y + dy;
-            if (u < 0 || v < 0 || u >= W || v >= H || !owned[v * W + u]) continue;
-            img.copy(img, (y * W + x) * 4, (v * W + u) * 4, (v * W + u) * 4 + 4);
-            break;
-        }
-    }
+    const pk = packCells(cells.map(c => [c.w, c.h]), G);
+    const W = Math.max(1, pk.width), H = Math.max(1, pk.height), img = Buffer.alloc(W * H * 4);
+    cells.forEach((c, k) => {
+        const x0 = pk.xy[k * 2] - G, y0 = pk.xy[k * 2 + 1] - G, cw = c.w + 2 * G;
+        for (let y = 0; y < c.h + 2 * G; y++) c.buf.copy(img, ((y0 + y) * W + x0) * 4, y * cw * 4, (y + 1) * cw * 4);
+    });
     writePng(path.join(OUT, file + '.png'), W, H, img);
+    (INDEX[model.name] ??= {})[file] = [W, H, ...cells.flatMap((c, k) => [c.id, pk.xy[k * 2], pk.xy[k * 2 + 1]])];
     return file;
 }
 
@@ -549,406 +633,9 @@ function pixelEye(model, tag, mark, rows) {
 }
 
 // ── Quiddle ──────────────────────────────────────────────────────────────────
-{
-    const M = MODELS.quiddle;
-    // The head is modelled in a head's own measure and then enlarged and set
-    // on the neck (QUIDDLE_HEAD). The painters below work in that measure: a
-    // texel on anything that is on the head is taken back to where it was
-    // before it grew.
-    const lifeSize = (p) => p.map((v, i) => QUIDDLE_HEAD.from[i] + (v - QUIDDLE_HEAD.at[i]) / QUIDDLE_HEAD.scale);
-    const ON_HEAD = new Set(['skull', 'nose', 'ear', 'lid', 'hairShort', 'hairLong', 'hairUnderHat', 'hatCrown', 'hatBrim']);
-    const head = (fn) => (t) => { if (ON_HEAD.has(t.tag)) t.p = lifeSize(t.p); return fn(t); };
-    const mark = (name) => lifeSize(M.marks[name]), EYE = mark('eye');
-    // The clothes below were cut for a taller figure — a person's own
-    // proportions, the knee at 8.3 and the shoulder at 22.6 — and are drawn to
-    // those lines still. A texel on the body is taken to where it would be on
-    // that figure: each limb by its joints, the trunk as it is but narrower.
-    const Y = QUIDDLE_Y;
-    const through = (pts) => (y) => {
-        let i = 0;
-        while (i < pts.length - 2 && y > pts[i + 1][0]) i++;
-        const [a, b] = [pts[i], pts[i + 1]];
-        return a[1] + (y - a[0]) * (b[1] - a[1]) / (b[0] - a[0]);
-    };
-    const LEG = through([[0, 0], [Y.ankle, 1.5], [Y.knee, 8.3], [Y.crotch, 13.5], [12.3, 16.4]]);
-    const ARM = through([[Y.tip, 11.7], [Y.knuckle, 13.0], [Y.wrist, 14.6], [Y.elbow, 18.5], [Y.shoulder, 22.6], [19.75, 23.05]]);
-    const TRUNK = 3.35, WIDER = 1.14;
-    const body = (fn) => (t) => {
-        const p = t.p;
-        switch (t.tag) {
-            case 'leg': case 'shoe':   p[1] = LEG(p[1]); break;
-            case 'arm': case 'finger': p[1] = ARM(p[1]); break;
-            case 'torso': case 'neck': p[1] += TRUNK; p[0] /= WIDER; break;
-            case 'skirt': p[1] = p[1] >= Y.crotch ? p[1] + TRUNK - 0.05 : LEG(p[1]); p[0] /= WIDER; break;
-        }
-        return fn(t);
-    };
-    const SKINS = [hex(0xf2c9a6), hex(0xe0b088), hex(0xc68e62), hex(0x8a5a3c), hex(0x5e3c2c)];
-    const skull = M.shapes.find(s => s.tag === 'skull'), side = skull.patches[0];
-    // The four fingers are one shape (the thumb another): lines are drawn on it between them.
-    const MITTENS = new Set(M.shapes.filter(s => s.tag === 'finger').filter((_, i) => i % 2 === 0));
-    // The face is drawn on the skull's own grid of texels, so that it is sharp
-    // and the same both sides: `col` counts texels out from the middle of the
-    // face, and the rows are found from the heights of the features. It is a
-    // drawn face: big eyes set low and wide, a dot of light in each, brows, a
-    // small mouth that smiles, colour in the cheeks.
-    const rowY = Array.from({ length: side.h }, (_, j) => lifeSize(surfacePoint(M, skull, side, 0.5, (j + 0.5) / side.h, []).slice(0, 3))[1]);
-    const rowAt = (y) => rowY.reduce((best, v, j) => Math.abs(v - y) < Math.abs(rowY[best] - y) ? j : best, 0);
-    const E = QUIDDLE_FACE.eye, E0 = E.gap, E1 = E.gap + E.w - 1;
-    const R = { eye: rowAt(EYE[1]) - (E.h >> 1), mouth: rowAt(mark('mouth')[1]), nose: rowAt(mark('noseBase')[1]) };
-    R.brow = R.eye - 3;
-    const col = (t) => { const k = t.i - t.w / 2; return k >= 0 ? k : -k - 1; };
-    const onFace = (t) => t.tag === 'skull' && t.kind === 'side' && col(t) < t.w / 4;
-    // The eye: a rounded box — its four corners are skin.
-    const inEye = (t) => {
-        if (!onFace(t)) return false;
-        const m = col(t), j = t.j - R.eye;
-        if (j < 0 || j >= E.h || m < E0 || m > E1) return false;
-        return !((j === 0 || j === E.h - 1) && (m === E0 || m === E1));
-    };
+// A Quiddle has hundreds of layers: tools/quiddle_textures.mjs.
+GRAIN = 0.3;   // a painted figure: clean colour and soft changes of tone, not the speckle of texel art
+paintQuiddle({ paint, made, finish, noise, blotch, streak, hash, hex, mix, mul, fract, smooth, clamp01, step, dot, under });
 
-    SKINS.forEach((skin, n) => made.push(paint(M, `quiddle_skin_${n + 1}`, head(body((t) => {
-        const p = t.p, dark = n >= 3, shade = mul(skin, 0.84), lip = mix(skin, hex(0xa8433f), dark ? 0.4 : 0.5), browC = mul(skin, dark ? 0.3 : 0.38);
-        switch (t.tag) {
-            case 'skull': {
-                let c = skin;
-                if (t.kind === 'cap') return finish(t.end ? shade : skin, t, 0.03);                // under the chin; the crown
-                if (onFace(t)) {
-                    const m = col(t), j = t.j - R.eye;
-                    if (inEye(t)) return finish(j === 0 ? hex(0xd9d5cf) : hex(0xf8f5f0), t, 0);       // the white, in the shade of the lid at the top
-                    // The upper lid: a dark line over the eye, ending in a flick at the outer corner.
-                    if (j === -1 && m >= E0 && m <= E1) return finish(mul(skin, 0.3), t, 0.02);
-                    if (j === 0 && m === E1) return finish(mul(skin, 0.36), t, 0.02);
-                    if (j === 0 && m === E0) c = mul(skin, 0.8);
-                    if (j === E.h - 1 && (m === E0 || m === E1)) c = mul(skin, 0.88);                 // the lower corners, rounded off
-                    if (j === E.h && m > E0 && m < E1) c = mul(skin, 0.93);                           // the lower lid
-                    // The brow: a stroke over the eye, lifting toward the middle of it.
-                    if (t.j === R.brow && m >= E0 - 1 && m <= E1) return finish(m === E0 - 1 || m === E1 ? mix(skin, browC, 0.55) : browC, t, 0.03);
-                    if (t.j === R.brow - 1 && m >= E0 + 1 && m <= E1 - 2) return finish(mix(skin, browC, 0.6), t, 0.03);
-                    if (m <= 1 && t.j === R.nose + 1) c = mul(skin, 0.87);                           // under the nose
-                    // The mouth: a short line, turned up at its ends, and a little lip under it.
-                    if (t.j === R.mouth && m <= 2) return finish(mul(lip, m === 2 ? 0.75 : 0.6), t, 0.02);
-                    if (t.j === R.mouth - 1 && m === 3) return finish(mul(lip, 0.8), t, 0.02);
-                    if (t.j === R.mouth + 1 && m <= 1) c = mix(skin, lip, 0.5);
-                    if (t.j === R.mouth + 2 && m <= 1) c = mul(skin, 0.93);
-                    // Colour in the cheeks.
-                    const cheek = Math.hypot((m - (E1 + 1)) / 3.2, (t.j - (R.eye + E.h + 1.5)) / 2.2);
-                    if (cheek < 1) c = mix(c, hex(0xe0786c), 0.22 * (1 - cheek * cheek));
-                }
-                if (p[1] < 24.9) c = mix(c, shade, 0.5);                                            // the jaw turns under
-                return finish(c, t, 0.03);
-            }
-            case 'nose':
-                if (t.kind === 'cap') return finish(shade, t, 0.02);
-                return finish(mul(skin, 1.04 - 0.14 * step(0.5, 0.95, Math.abs(t.n[0]))), t, 0.02);
-            case 'ear':  return finish(mul(skin, Math.abs(t.n[0]) > 0.5 ? 0.84 + 0.14 * step(0.12, 0.4, Math.hypot(p[1] - 26.22, p[2] + 0.2)) : 0.95), t, 0.02);   // darker in its hollow
-            case 'neck': return finish(mix(skin, shade, step(24.2, 24.7, p[1]) * 0.8), t, 0.03);
-            case 'lid':  return finish(t.j === t.h - 1 ? mul(skin, 0.3) : mul(skin, 0.95), t, 0.02);   // lashes along the edge of the lid
-            case 'arm': {
-                let c = skin;
-                if (Math.abs(p[1] - 18.5) < 0.3 && t.n[2] < -0.5) c = mul(skin, 0.92);                    // the point of the elbow
-                if (p[1] < 13.15 && p[1] > 12.9) c = mul(skin, 0.94);                                     // the knuckles
-                return finish(c, t, 0.035);
-            }
-            case 'finger': {
-                if (t.kind === 'cap') return finish(mix(skin, hex(0xf2d9cf), 0.4), t, 0.03);             // paler at the tips: the nails
-                // The lines between the four fingers, on the back of the hand and the palm.
-                const u = (p[2] - 0.44) / 0.62;
-                const line = MITTENS.has(t.shape) && Math.abs(t.n[0]) > 0.5 && p[1] < 12.9 && Math.min(Math.abs(u), Math.abs(Math.abs(u) - 0.52)) < 0.09;
-                return finish(mul(skin, line ? 0.8 : 0.97), t, 0.03);
-            }
-            case 'leg': return finish(Math.abs(p[1] - 8.4) < 0.4 && t.n[2] > 0.5 ? mul(skin, 0.93) : skin, t, 0.035);
-            case 'shoe': case 'torso': return finish(skin, t, 0.035);
-        }
-        return null;   // skirts are the outfits', hair and hats the hair layers'
-    })))));
-
-    // Eyes: a big iris, darker under the lid and lighter below, a pupil, and a
-    // dot of light on the same side of both.
-    [hex(0x6a4424), hex(0x3d78c2), hex(0x3f8f4f)].forEach((iris, n) => made.push(paint(M, `quiddle_eyes_${n + 1}`, (t) => {
-        if (!inEye(t)) return null;
-        const m = col(t), j = t.j - R.eye;
-        if (m <= E0 || m >= E1) return null;                                                      // the white either side
-        if (j === E.h - 1 && (m === E0 + 1 || m === E1 - 1)) return null;                          // round underneath
-        const right = t.i >= t.w / 2;
-        if (j === 1 && m === (right ? E0 + 3 : E0 + 2)) return [...hex(0xffffff), 255];           // the light in it
-        const pupil = m >= E0 + 2 && m <= E1 - 2 && j >= 1 && j <= E.h - 3;
-        const k = pupil ? 0.16 : j === 0 ? 0.5 : j >= E.h - 2 ? 1.22 : 0.95;
-        return [...mul(iris, k), 255];
-    })));
-
-    // Outfits. Heights, in px: shoulder 22.6, elbow 18.5, waist 17.6, wrist 14.6,
-    // crotch 13.5, knee 8.3, ankle 1.5.
-    const FALL = [0, 1, 0];
-    const cloth = (c, t, seed, folds = 0.1) => finish(mul(c, 1 + (streak(t.p, FALL, 0.8, 5, seed) - 0.5) * folds * 2 - 0.1 * under(t)), t, 0.045);
-    const front = (t) => t.n[2] > 0.25;
-    const leather = (c, t) => finish(mul(c, 0.92 + noise(t.p, 0.9, 6) * 0.16), t, 0.03);
-    const sole = (t) => t.tag === 'shoe' && t.p[1] < 0.28;
-    const OUTFITS = [
-        // 1 — a farmer: a green tunic, belted, open at the throat, over brown trousers and boots.
-        (t) => {
-            const p = t.p, y = p[1], ax = Math.abs(p[0]);
-            const tunic = hex(0x4c8440), trim = hex(0x2f5a2a), belt = hex(0x5a3a20), buckle = hex(0xd8b24a), trousers = hex(0x6b4d33), boot = hex(0x3d2c20);
-            switch (t.tag) {
-                case 'torso':
-                    if (y < 17.0) return cloth(trousers, t, 3);
-                    if (y < 17.75) return front(t) && ax < 0.55 ? finish(buckle, t, 0.02) : leather(belt, t);
-                    // The neck of it: a slit down the breast, edged.
-                    if (front(t) && y > 21.0) {
-                        const open = (y - 21.0) * 0.42;
-                        if (ax < open) return null;
-                        if (ax < open + 0.36) return cloth(trim, t, 4, 0.05);
-                    }
-                    if (y > 23.3) return cloth(trim, t, 4, 0.05);                                  // the collar
-                    return cloth(tunic, t, 4);
-                case 'skirt':
-                    // The skirt of the tunic, hemmed.
-                    if (y < 12.75) return cloth(trim, t, 4, 0.05);
-                    return cloth(mul(tunic, 0.96), t, 4, 0.14);
-                case 'arm':
-                    if (y < 19.3) return null;                                                      // short sleeves
-                    return cloth(y < 19.75 ? trim : tunic, t, 4);
-                case 'leg':  return y < 5.4 ? leather(y > 4.95 ? mul(boot, 1.35) : boot, t) : cloth(trousers, t, 3);   // boots to the calf, turned over at the top
-                case 'shoe': return leather(sole(t) ? mul(boot, 0.6) : boot, t);
-            }
-            return null;
-        },
-        // 2 — blue overalls over a cream shirt, the sleeves rolled.
-        (t) => {
-            const p = t.p, y = p[1], ax = Math.abs(p[0]);
-            const denim = hex(0x3f64a6), seam = hex(0x2a4577), shirt = hex(0xece3cf), cuff = hex(0xd6cbb2), shoe = hex(0x4b3324), button = hex(0xe0bf58);
-            switch (t.tag) {
-                case 'torso': {
-                    if (y < 17.9) return cloth(y > 17.45 ? seam : denim, t, 5);                    // the waistband
-                    if (front(t)) {
-                        if (ax < 1.75 && y < 21.5) {                                                // the bib, with a pocket
-                            if (y > 21.1 || ax > 1.45) return cloth(seam, t, 5, 0.04);
-                            if (ax < 0.9 && y > 19.0 && y < 20.4 && (ax > 0.62 || y > 20.1 || y < 19.3)) return cloth(seam, t, 5, 0.04);
-                            return cloth(denim, t, 5);
-                        }
-                        // Straps from the corners of the bib over the shoulders, buttoned.
-                        if (y >= 20.8 && Math.abs(ax - 1.45 - (y - 21.3) * 0.28) < 0.42) return y < 21.6 && y > 21.0 ? finish(button, t, 0.02) : cloth(denim, t, 5);
-                    } else if (t.n[2] < -0.25 || y > 23.2) {
-                        if (y > 18 && Math.abs(ax - (23.9 - y) * 0.42) < 0.4) return cloth(denim, t, 5);   // crossed behind
-                    }
-                    if (y > 23.35 && !(front(t) && ax < 0.7)) return cloth(cuff, t, 6, 0.04);       // collar
-                    return cloth(shirt, t, 6);
-                }
-                case 'arm':
-                    if (y < 17.3) return null;                                                      // forearms bare
-                    return cloth(y < 17.9 ? cuff : shirt, t, 6);                                    // the roll of the sleeve
-                case 'leg':
-                    if (y < 2.9) return cloth(seam, t, 5, 0.04);                                    // turn-ups
-                    if (Math.abs(t.n[0]) > 0.93 && Math.sign(t.n[0]) === Math.sign(p[0])) return cloth(seam, t, 5, 0.04);   // the seam down the outside
-                    return cloth(mul(denim, Math.abs(y - 8.3) < 0.7 && t.n[2] > 0.4 ? 1.1 : 1), t, 5);   // worn pale at the knee
-                case 'shoe': return leather(sole(t) ? mul(shoe, 0.6) : shoe, t);
-            }
-            return null;
-        },
-        // 3 — a long plum dress with a white apron, stockings and dark shoes.
-        (t) => {
-            const p = t.p, y = p[1], ax = Math.abs(p[0]);
-            const dress = hex(0x87406d), dark = hex(0x5f2a4d), apron = hex(0xf0e8da), sash = hex(0xdfa63c), shoe = hex(0x2e2530), stocking = hex(0xe8e1d5);
-            switch (t.tag) {
-                case 'torso':
-                    if (y < 17.2) return cloth(dress, t, 7);
-                    if (y < 17.95) return cloth(sash, t, 8, 0.04);
-                    if (front(t)) {
-                        if (y > 22.3 && ax < 1.35 - (23.6 - y) * 0.25) return null;                 // a scooped neck
-                        if (y > 22.05 && ax < 1.6 - (23.6 - y) * 0.25) return cloth(dark, t, 7, 0.04);
-                        if (ax < 1.3 && y < 21.3) return cloth(apron, t, 8, 0.06);                  // the bib of the apron
-                    }
-                    if (Math.abs(ax - 1.3 - (y - 21.3) * 0.5) < 0.24 && y >= 21.3 && y < 23.6) return cloth(apron, t, 8, 0.05);   // its straps
-                    return cloth(dress, t, 7);
-                case 'skirt': {
-                    // To the shins, falling in folds; the apron widens with it.
-                    if (y < 6.1) return cloth(dark, t, 7, 0.05);                                    // the hem
-                    if (front(t) && ax < 1.5 + (17.5 - y) * 0.13 && y > 8.6) {
-                        return cloth(y < 9.1 || ax > 1.2 + (17.5 - y) * 0.13 ? mul(apron, 0.88) : apron, t, 8, 0.07);
-                    }
-                    const fold = fract(Math.atan2(p[0], p[2]) * 3.2 + 0.1) < 0.3 ? 0.86 : 1;
-                    return cloth(mul(dress, y < 15 ? fold : 1), t, 7, 0.12);
-                }
-                case 'arm':
-                    if (y < 14.9) return null;
-                    if (y < 15.6) return cloth(apron, t, 8, 0.04);                                  // cuffs
-                    return cloth(y > 21.2 ? mul(dress, 1.08) : dress, t, 7);
-                case 'leg':  return cloth(stocking, t, 9, 0.04);
-                case 'shoe': return leather(sole(t) ? mul(shoe, 0.6) : (p[1] > 1.05 && p[2] > -0.2 && p[2] < 1.2 ? stocking : shoe), t);   // cut low over the instep
-            }
-            return null;
-        },
-        // 4 — a man's: a white shirt under a brown waistcoat, grey trousers, black shoes.
-        (t) => {
-            const p = t.p, y = p[1], ax = Math.abs(p[0]);
-            const shirt = hex(0xeeeae0), vest = hex(0x5a3d2a), edge = hex(0x3e2a1c), trousers = hex(0x55565c), shoe = hex(0x1f1c1c), button = hex(0xcfa94a);
-            switch (t.tag) {
-                case 'torso': {
-                    if (y < 17.3) return cloth(trousers, t, 11);
-                    // The waistcoat: open in a V over the shirt, buttoned below it, cut away at the arms.
-                    const open = Math.max(0, (y - 19.6) * 0.5);
-                    if (y < 22.9 && !(front(t) && ax < open) && ax < 3.05) {
-                        if (front(t) && ax < open + 0.3) return cloth(edge, t, 12, 0.04);
-                        if (front(t) && ax < 0.22 && y < 19.5) return fract(y * 1.1) < 0.35 ? finish(button, t, 0.02) : cloth(edge, t, 12, 0.04);
-                        return cloth(y < 17.7 ? edge : vest, t, 12);
-                    }
-                    if (front(t) && ax < 0.8 && y > 23.2) return null;                              // the collar, open
-                    return cloth(shirt, t, 13, 0.06);
-                }
-                case 'arm':  return y < 14.9 ? null : cloth(y < 15.4 ? mul(shirt, 0.9) : shirt, t, 13, 0.06);
-                case 'leg':  return cloth(trousers, t, 11);
-                case 'shoe': return leather(sole(t) ? mul(shoe, 0.6) : shoe, t);
-            }
-            return null;
-        },
-        // 5 — a woman's: a cream blouse, the sleeves to the elbow, and a long teal skirt.
-        (t) => {
-            const p = t.p, y = p[1], ax = Math.abs(p[0]);
-            const blouse = hex(0xf2ead8), trim = hex(0xd9cdb0), skirt = hex(0x2f7a78), dark = hex(0x1f5957), band = hex(0x6a3a2a), shoe = hex(0x4a3226), stocking = hex(0xe8e1d5);
-            switch (t.tag) {
-                case 'torso':
-                    if (y < 17.2) return cloth(skirt, t, 14);
-                    if (y < 17.95) return leather(band, t);
-                    if (front(t) && y > 22.5 && ax < 1.1 - (23.6 - y) * 0.3) return null;           // a round neck
-                    if (front(t) && y > 22.3 && ax < 1.4 - (23.6 - y) * 0.3) return cloth(trim, t, 15, 0.04);
-                    if (front(t) && ax < 0.16 && y < 22.3) return fract(y * 0.9) < 0.3 ? finish(hex(0xb9a67c), t, 0.02) : cloth(trim, t, 15, 0.04);   // buttons down the front
-                    return cloth(blouse, t, 15, 0.08);
-                case 'skirt': {
-                    if (y < 6.3) return cloth(dark, t, 14, 0.05);
-                    const fold = fract(Math.atan2(p[0], p[2]) * 4 + 0.3) < 0.28 ? 0.85 : 1;
-                    return cloth(mul(skirt, y < 15.5 ? fold : 1), t, 14, 0.12);
-                }
-                case 'arm':
-                    if (y < 17.6) return null;
-                    return cloth(y < 18.2 ? trim : blouse, t, 15, 0.08);
-                case 'leg':  return cloth(stocking, t, 9, 0.04);
-                case 'shoe': return leather(sole(t) ? mul(shoe, 0.6) : shoe, t);
-            }
-            return null;
-        },
-        // 6 — a knitted jumper, russet, ribbed at the neck, the cuffs and the hem; dark trousers and boots.
-        (t) => {
-            const p = t.p, y = p[1];
-            const wool = hex(0xa5512e), rib = hex(0x7e3a20), trousers = hex(0x3a3f4d), boot = hex(0x3a2a1f);
-            // Knitting: rows of stitches, each a little V.
-            const knit = (c) => finish(mul(c, (fract(y * 2.2) < 0.4 ? 0.9 : 1) * (0.94 + noise(p, 0.6, 21) * 0.12) * (1 - 0.1 * under(t))), t, 0.04);
-            const ribbed = (c) => finish(mul(c, fract((t.tag === 'arm' ? p[2] : Math.atan2(p[0], p[2]) * 3) * 2.4) < 0.45 ? 0.8 : 1), t, 0.03);
-            switch (t.tag) {
-                case 'torso':
-                    if (y < 16.4) return cloth(trousers, t, 16);
-                    if (y < 17.1) return ribbed(rib);
-                    if (y > 23.3) return ribbed(rib);
-                    return knit(wool);
-                case 'arm':
-                    if (y < 14.7) return null;
-                    return y < 15.4 ? ribbed(rib) : knit(wool);
-                case 'leg':  return y < 4.6 ? leather(boot, t) : cloth(trousers, t, 16);
-                case 'shoe': return leather(sole(t) ? mul(boot, 0.6) : boot, t);
-            }
-            return null;
-        },
-    ];
-    OUTFITS.forEach((fn, n) => made.push(paint(M, `quiddle_outfit_${n + 1}`, body(fn))));
-
-    // Hair and hats. The hair is a shape of its own over the skull; the texture
-    // cuts its edge. `round` is how far round the head a texel is from the
-    // front, radians: 0 the middle of the forehead, π the back.
-    const round = (p) => Math.abs(Math.atan2(p[0], p[2] - 0.1));
-    const strands = (c, t, seed) => {
-        // Hair lies outward from the crown on top and falls straight below it.
-        const p = t.p, top = p[1] > 28.2;
-        const lock = top ? streak(p, [p[0], 0, p[2] + 0.4].map(v => v / (Math.hypot(p[0], p[2] + 0.4) || 1)), 0.32, 7, seed) : streak(p, FALL, 0.3, 9, seed);
-        return finish(mul(c, 0.82 + lock * 0.36), t, 0.03);
-    };
-    // Behind the ear and round the back, hair comes down to `nape`; over the ear it stops above it.
-    const below = (p, nape) => { const r = round(p); return r > 1.42 && r < 2.0 ? p[1] > 26.95 : r >= 2.0 && p[1] > nape + (Math.PI - r) * 0.45; };
-    // Five colours: brown, fair, black, auburn, grey — each a tone and a deeper one.
-    const COLOURS = [[hex(0x5b3b24), hex(0x3e2616)], [hex(0xdeb25a), hex(0xb7862f)], [hex(0x2d2521), hex(0x191413)], [hex(0x9a4a22), hex(0x6e3013)], [hex(0xb5b2ac), hex(0x8b8882)]];
-    const short = (t, c) => {
-        const p = t.p, r = round(p);
-        const ragged = (noise([p[0] * 3, 0, p[2] * 3], 1, 2) - 0.5) * 0.22;
-        if (r < 0.95) {
-            // The fringe: lowest on the side it is swept to.
-            const line = 27.98 - step(-0.5, 1.3, p[0]) * 0.55 + ragged;
-            return p[1] > line ? strands(p[1] < line + 0.2 ? mul(c, 0.85) : c, t, 1) : null;
-        }
-        if (r <= 1.42) return p[1] > 27.45 - (r - 0.95) * 2.4 + ragged ? strands(c, t, 1) : null;   // the temple, down to a sideburn
-        return below(p, 25.75 + ragged) ? strands(c, t, 1) : null;
-    };
-    const HAIR = [
-        // 1 — short, parted on one side and swept across the brow.
-        (t, c) => t.tag === 'hairShort' ? short(t, c) : null,
-        // 2 — long, parted in the middle, framing the face and falling down the back.
-        (t, c, deep) => {
-            const p = t.p;
-            if (t.tag === 'hairBack') {
-                if (t.kind === 'cap') return strands(deep, t, 2);
-                // Uneven ends.
-                if (p[1] < 20.3 + hash(Math.floor(p[0] * 5), 0, 0, 5) * 0.9) return null;
-                return strands(t.n[2] > 0.3 ? deep : c, t, 2);
-            }
-            if (t.tag !== 'hairLong') return null;
-            const r = round(p);
-            // The face shows between two curtains of hair that part at the crown.
-            const edge = 0.14 + step(28.2, 26.6, p[1]) * 0.82;
-            if (r < edge && p[1] < 28.25) return null;
-            if (r < edge + 0.13 && p[1] < 28.25) return strands(deep, t, 2);
-            return strands(Math.abs(p[0]) < 0.09 && p[1] > 28.2 && p[2] > -0.6 ? deep : c, t, 2);   // the parting
-        },
-        // 3 — a straw hat with a red band, hair showing under it.
-        (t, c) => {
-            const p = t.p, straw = hex(0xe2c574), weave = hex(0xc2a04c), band = hex(0xb5332b);
-            if (t.tag === 'hatBrim' || t.tag === 'hatCrown') {
-                if (t.tag === 'hatCrown' && t.kind === 'side' && p[1] < 28.95) return finish(mul(band, 0.9 + 0.2 * step(28.45, 28.9, p[1])), t, 0.03);
-                // Plaited straw: the braid runs round the hat, ring after ring.
-                const ring = t.tag === 'hatBrim' || t.kind === 'cap' ? Math.hypot(p[0], p[2] - 0.1) : p[1] * 1.1;
-                const plait = fract(ring * 2.6 + (Math.floor(Math.atan2(p[0], p[2]) * 9) & 1) * 0.5) < 0.5;
-                return finish(mul(plait ? straw : weave, t.tag === 'hatBrim' && t.n[1] < -0.3 ? 0.7 : 1), t, 0.035);
-            }
-            if (t.tag !== 'hairUnderHat' || p[1] > 28.4) return null;
-            const r = round(p);
-            if (r < 1.05) return null;
-            if (r <= 1.42) return p[1] > 26.5 ? strands(c, t, 3) : null;                              // sideburns
-            return below(p, 25.7) ? strands(c, t, 3) : null;
-        },
-        // 4 — a man's: cropped close, the hairline high and square.
-        (t, c) => {
-            if (t.tag !== 'hairShort') return null;
-            const p = t.p, r = round(p), crop = mul(c, 0.92);
-            if (r < 0.95) return p[1] > 28.05 ? strands(crop, t, 4) : null;
-            if (r <= 1.42) return p[1] > 28.05 - (r - 0.95) * 2.2 ? strands(crop, t, 4) : null;
-            return below(p, 26.35) ? strands(crop, t, 4) : null;
-        },
-        // 5 — a woman's: drawn back off the face into a bun.
-        (t, c, deep) => {
-            const p = t.p;
-            if (t.tag === 'bun') return finish(mul(c, 0.84 + streak(p, [1, 0, 0], 0.3, 7, 5) * 0.34), t, 0.03);
-            if (t.tag !== 'hairLong') return null;
-            const r = round(p);
-            if (r < 1.0) return p[1] > 27.95 - r * r * 0.85 ? strands(c, t, 5) : null;
-            if (r <= 1.42) return p[1] > 27.1 - (r - 1.0) * 0.4 ? strands(c, t, 5) : null;
-            return below(p, 25.95) ? strands(p[1] < 26.3 ? deep : c, t, 5) : null;
-        },
-        // 6 — a man's: short, with a full beard and moustache.
-        (t, c, deep) => {
-            if (t.tag === 'hairShort') return short(t, c);
-            if (t.tag !== 'skull') return null;
-            const p = t.p, ax = Math.abs(p[0]), y = p[1];
-            if (t.kind === 'cap') return t.end ? strands(deep, t, 6) : null;                        // under the chin
-            if (p[2] < -0.3 || y > 26.35) return null;
-            const lips = ax < 0.5 && y > 25.05 && y < 25.42;
-            const moustache = ax < 0.78 && y >= 25.42 && y < 25.62;
-            // Down the cheek from the sideburn, round the jaw and over the chin.
-            const jaw = y < 25.5 - (1 - Math.min(1, ax / 1.1)) * 0.0 && (y < 25.0 || ax > 0.62 + (25.6 - y) * 0.2) || (ax > 1.12 && y < 26.35);
-            if (lips || !(moustache || jaw)) return null;
-            return strands(y > 25.9 ? c : deep, t, 6);
-        },
-    ];
-    HAIR.forEach((fn, n) => COLOURS.forEach(([c, deep], k) => made.push(paint(M, `quiddle_hair_${n + 1}_${k + 1}`, head((t) => fn(t, c, deep))))));
-}
-
-// What these were painted for (MobShapes: layoutKey), so the game can tell when a model has moved on.
-fs.writeFileSync(path.join(OUT, 'layout.json'), JSON.stringify(Object.fromEntries(Object.entries(MODELS).map(([name, m]) => [name, layoutKey(m)])), null, 2) + '\n');
-for (const f of fs.readdirSync(OUT)) if (f.endsWith('.png') && !made.includes(f.slice(0, -4))) fs.unlinkSync(path.join(OUT, f));   // a look that is no longer made
-console.log(`${made.length} textures → ${OUT}`);
-for (const [name, m] of Object.entries(MODELS)) console.log(`  ${name.padEnd(8)} ${m.atlas.width} × ${m.atlas.height}`);
+if (SHARD) fs.writeFileSync(path.join(OUT, `.layers.${SHARD.k}.json`), JSON.stringify({ index: INDEX, made }));
+else finishUp(INDEX, made);

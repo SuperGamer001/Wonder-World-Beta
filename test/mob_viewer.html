@@ -36,7 +36,7 @@ scene.add(ground);
 const models = new MobModels('/data/textures/entities/');
 await models.load();
 // The same models with no textures loaded: plain clay, for judging the shapes alone.
-const clay = new MobModels('/data/textures/entities/');
+const clay = new MobModels(null);
 const SUN = [0.45, 0.8, 0.4];
 let shown = [];
 
@@ -44,10 +44,12 @@ let shown = [];
  * Put a row of mobs on the stage.
  * list: [{ model, variant, yaw, anim: { … }, death }]; opts: { spacing, camYaw, camPitch, dist, lookY, light, clay }
  */
-window.show = (list, opts = {}) => {
+window.show = async (list, opts = {}) => {
     for (const s of shown) { scene.remove(s.mesh); s.from.release(s); }
     shown = [];
     const spacing = opts.spacing ?? 1.6, from = opts.clay ? clay : models;
+    // A Quiddle's layers are fetched as its looks want them: wait for them.
+    await Promise.all(list.map(item => from.ready(item.model, item.variant ?? {})));
     list.forEach((item, i) => {
         const inst = from.create(item.model, item.variant ?? {}, item.scale ?? 1);
         if (!inst) return;
@@ -61,6 +63,8 @@ window.show = (list, opts = {}) => {
         scene.add(inst.mesh);
         shown.push(inst);
     });
+    // A Quiddle's face in its expressions is drawn a little each frame after its look: wait for that too.
+    await from.settled?.();
     const yaw = opts.camYaw ?? 0.5, pitch = opts.camPitch ?? 0.22, dist = opts.dist ?? 6, lookY = opts.lookY ?? 0.8;
     camera.position.set(Math.sin(yaw) * Math.cos(pitch) * dist, lookY + Math.sin(pitch) * dist, Math.cos(yaw) * Math.cos(pitch) * dist);
     camera.lookAt(0, lookY, 0);

@@ -1,3 +1,30 @@
+# **Wonder World 0.3.0** — Design overhaul
+
+### Quiddles
+- Changed how Quiddles look, updating their models.
+- Added the Quiddle editor.
+- The Character screen now has a tab for each part of your Quiddle (face, hair, eyes, brows, nose, mouth, ears, facial hair, body, and every kind of clothing), with a picture of every choice, a color for everything you wear, and sliders to size and move the parts of the face.
+- Lots more to choose from: 30 hairstyles, beards and moustaches, tops, jackets and coats, trousers and skirts, shoes, gloves, 23 hats, glasses and masks, scarves and necklaces, and things to wear on your back, from a backpack to a cape or a pair of wings.
+- "Surprise me" gives you a whole new look, and each tab's Shuffle changes just that part.
+- Quiddles' faces now move: they blink, smile, scowl when they fight and wince when they are hurt, and your Quiddle's mouth moves when you say something in the chat.
+- Your look from the last version is carried over as closely as it can be.
+- On a controller, LB and RB move between the Character screen's tabs, and LT and RT turn your Quiddle.
+
+### Water
+- The surface of water now sits a little lower than the top of its block.
+
+### Beds
+- Sleeping is quicker: time moves on every second or two, by a slightly different amount each time.
+- Fixed the clock jumping forward while your eyes were still closing: it now only moves on once they are fully shut.
+
+### Graphics
+- Added Surfaces (Settings → Video → Graphics). On Detailed, water reflects the sky and the clouds, with waves and ripples that move with the wind, white water where it runs fast and the sun glinting on it, and the textures of the ground catch the sunlight. Simple keeps the old look. Every preset but Simple uses Detailed.
+
+### Multiplayer
+- Everyone in an online game must be on 0.3.0.
+
+---
+
 # **Wonder World 0.2.0** — The Decoration Update
 
 ### Building and decoration

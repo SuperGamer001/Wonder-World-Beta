@@ -1,6 +1,6 @@
 // Verifies the rewritten GreedyMesher against a brute-force per-face reference.
 import { GreedyMesher } from '../src/scripts/workers/GreedyMesher.js';
-import { BlockRegistry } from '../src/scripts/engine/BlockRegistry.js';
+import { BlockRegistry, WATER_SURFACE } from '../src/scripts/engine/BlockRegistry.js';
 import { CHUNK_SIZE, CHUNK_SIZE_Y, CHUNK_VOLUME, voxelIndex } from '../src/scripts/engine/ChunkData.js';
 import { UV_SCALE, NO_LAYER, MAX_INDEX16_VERTS } from '../src/scripts/engine/MeshFormat.js';
 
@@ -51,7 +51,9 @@ function filledRange(v) {
 // (leaves, glass) are in the opaque mesh and show one against anything that
 // does not hide it, except more of themselves. Translucent blocks (water, ice)
 // show one against air, a model or a cutout — and every such face is in the
-// transparent mesh twice, once facing each way.
+// transparent mesh twice, once facing each way. Standing water whose surface
+// is open (air, a model or a cutout over it) ends at WATER_SURFACE: its sides
+// are that much shorter.
 function referenceFaces(v, nbr) {
     const read = (lx, ly, lz) => {
         if (ly < 0 || ly >= CHUNK_SIZE_Y) return 0xFFFF;
@@ -75,7 +77,12 @@ function referenceFaces(v, nbr) {
                     const adj = read(lx+dx, ly+dy, lz+dz);
                     if (reg.isSolid(id)) { if (!isSolid(adj)) { opaque++; opaqueArea++; } }
                     else if (reg.get(id).render === 'cutout') { if (adj !== id && !isSolid(adj)) { opaque++; opaqueArea++; } }
-                    else if (adj === 0 || (adj !== 0xFFFF && (reg.hasModel(adj) || reg.get(adj).render === 'cutout'))) { transparent++; transpArea += 2; }
+                    else if (adj === 0 || (adj !== 0xFFFF && (reg.hasModel(adj) || reg.get(adj).render === 'cutout'))) {
+                        const over = read(lx, ly + 1, lz);
+                        const open = over === 0 || (over !== 0xFFFF && (reg.hasModel(over) || reg.get(over).render === 'cutout'));
+                        const lowered = reg.isLiquid(id) && dy === 0 && open;
+                        transparent++; transpArea += 2 * (lowered ? WATER_SURFACE : 1);
+                    }
                 }
     }
     return { opaqueArea, transpArea };

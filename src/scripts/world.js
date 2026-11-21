@@ -367,6 +367,8 @@ uniform float uTorchFlicker;     // 1 = steady
 uniform vec4  uHandLight;        // light the player holds: xyz camera-relative, w its level (0 = none)
 uniform float uGlowBoost;        // how far past white glowing texels go (above 1 with Eye Adaptation)
 uniform vec4  uSelect;           // the block under the crosshair: xyz its low corner, camera-relative; w how brightly it glows (0 = none)
+uniform float uSurfaces;         // Graphics → Surfaces: 0 simple (the original look), 1 detailed (texture relief, softer sky light, water that reflects)
+uniform float uWaterLayer;       // the water's texture layer, for CHUNK_TRANSP_FRAG
 uniform float uFogNear;
 uniform float uFogFar;
 uniform float uBrightness;
@@ -458,13 +460,26 @@ float gExposed = 1.0;
 // face direction so blocks keep their shape, and it adds into the headroom the
 // sky leaves: all of it at night, nothing at noon. (A per-channel max of the
 // two instead tinted the edge of every torch's pool lilac against moonlight.)
-vec3 lighting(vec3 n) {
+//
+// With Surfaces on Detailed two things change. The sun is taken against nb,
+// the normal with the texture's relief in it (relief() in CHUNK_FRAG), while
+// the light volume and the shadow are still read along the surface's own
+// normal n. And the sky's share is a hemisphere: what faces straight up gets
+// all of it, as before (so a flat top at noon is still exactly 1), what faces
+// sideways 0.9 and what faces down 0.8 — the sky is above, not all round —
+// which gives the shaded side of a smooth hill a shape instead of a flat tone.
+float skyHemi(vec3 nb) { return uSurfaces > 0.5 ? 0.9 + 0.1 * nb.y : 1.0; }
+
+vec3 lightingB(vec3 n, vec3 nb) {
     float lvl = skyLevel(n);
     float sky = max(pow(${SKY_FALLOFF}, ${SKY_MAX.toFixed(1)} - lvl), ${SKY_MIN});
     gExposed = smoothstep(12.5, 15.0, lvl);
-    float facing = max(dot(n, uSunDir), 0.0);
+    float ns = dot(n, uSunDir);
+    // A texel's relief may lean toward the sun on a face turned nearly away
+    // from it: the face itself caps it. (With nb = n this is exactly max(ns, 0).)
+    float facing = min(max(dot(nb, uSunDir), 0.0), max(ns, 0.0) * 3.0 + 0.02 * step(0.0, ns));
     float direct = facing > 0.0 ? facing * sunShadow(n) * cloudShade() : 0.0;
-    vec3 L = (${SUN_AMBIENT.toFixed(4)} * uAmbient + ${(1 - SUN_AMBIENT).toFixed(4)} * direct * uDirect)
+    vec3 L = (${SUN_AMBIENT.toFixed(4)} * skyHemi(nb) * uAmbient + ${(1 - SUN_AMBIENT).toFixed(4)} * direct * uDirect)
            * (sky / ${SUN_TOP.toFixed(6)}) + vec3(0.8, 0.85, 1.0) * uFlash * gExposed;
     float bl = max(blockLevel(n), handLevel(n));
     if (bl > 0.0) {
@@ -475,6 +490,7 @@ vec3 lighting(vec3 n) {
     }
     return L;
 }
+vec3 lighting(vec3 n) { return lightingB(n, n); }
 
 // A glowing block (torch, lantern, lamp: the mesher puts its glow in the
 // normal's w) ignores the light around it. With Eye Adaptation its bright texels
@@ -623,32 +639,212 @@ vec3 ground(vec3 c, vec3 bl, vec2 gx, vec2 gy) {
     return c * (0.88 + 0.24 * v);
 }
 
+// Texture relief (Surfaces: Detailed). The block textures have no height maps,
+// so a texel's brightness stands in for its height — a crack is darker than
+// the stone round it, the shade between grass blades darker than the blades.
+// The normal leans down the slope that brightness makes from one texel to the
+// next, so the grain of every texture catches the sun from the side it comes
+// from, and its little shadows move with the time of day. The face's own
+// directions (which way u and v run across it) come from screen derivatives,
+// so it works on any face — a cube's, a slope's, a model's — with nothing
+// added to the mesh. The two extra reads use the face's own gradients: further
+// off, the smaller mip levels flatten the slope, and the relief fades out
+// rather than shimmering.
+const float RELIEF = 2.2;
+vec3 relief(vec3 n, float h0, float layer, vec2 gx, vec2 gy, vec3 px, vec3 py) {
+    const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+    const float S = 1.0 / 32.0;   // one texel (BLOCK_TEX_SIZE)
+    vec4 tu = textureGrad(uTex, vec3(vUV + vec2(S, 0.0), layer), gx, gy);
+    vec4 tv = textureGrad(uTex, vec3(vUV + vec2(0.0, S), layer), gx, gy);
+    // Next to a cut-out texel (a leaf's edge) there is no slope to speak of.
+    float hu = tu.a < 0.5 ? h0 : dot(tu.rgb, Y);
+    float hv = tv.a < 0.5 ? h0 : dot(tv.rgb, Y);
+    vec3 a = cross(py, n), b = cross(n, px);
+    vec3 T = a * gx.x + b * gy.x;
+    vec3 B = a * gx.y + b * gy.y;
+    float m = max(dot(T, T), dot(B, B));
+    if (m < 1e-14) return n;
+    return normalize(n - ((hu - h0) * T + (hv - h0) * B) * (RELIEF * inversesqrt(m)));
+}
+
 void main() {
     vec3 n = surfaceNormal();
+    vec3 nb = n;
     vec3 c;
     if (vLayer >= 0.0) {
         // Taken before anything can branch: later lookups use them.
         vec2 gx = dFdx(vUV), gy = dFdy(vUV);
-        vec4 t = texture(uTex, vec3(vUV, floor(vLayer + 0.5)));
+        vec3 px = dFdx(vLocal), py = dFdy(vLocal);
+        float layer = floor(vLayer + 0.5);
+        vec4 t = texture(uTex, vec3(vUV, layer));
         if (t.a < 0.5) discard;
         c = t.rgb;
         vec3 bl = floor(vColor * 255.0 + 0.5);
         if (bl.z > 0.5) c = ground(c, bl, gx, gy);
+        if (uSurfaces > 0.5 && vNormal.w <= 0.004)
+            nb = relief(n, dot(t.rgb, vec3(0.2126, 0.7152, 0.0722)), layer, gx, gy, px, py);
     } else {
         c = vColor;
     }
-    c = vNormal.w > 0.004 ? glow(c, n) : weatherSurface(c * lighting(n), n);
+    c = vNormal.w > 0.004 ? glow(c, n) : weatherSurface(c * lightingB(n, nb), nb);
     fragColor = displayOut(vec4(grade(selectGlow(c, n)), 1.0));
 }
 `;
 
-// Water and ice, blended over the scene at 0.72 of their texture's opacity.
+// Water and ice, blended over the scene at 0.72 of their texture's opacity —
+// or, with Surfaces on Detailed, water as water looks: it reflects the sky and
+// the clouds, more the lower it is looked across (Fresnel), and shows what is
+// under it most when looked straight down into; waves move over it (long
+// swells and wind-blown ripples, rougher in wind and rain), it runs downhill
+// where it flows and turns white where it runs fast, the sun and moon glint
+// on it, and falling water streams down in streaks. Ice reflects and glints.
+// No depth is read: how much of the bottom shows goes by the angle alone.
+const WATER_DEEP = [0.035, 0.17, 0.24];   // the colour water takes on, deep down
 const CHUNK_TRANSP_FRAG = CHUNK_COMMON + `
+const float TAU = 6.2831853;
+const vec3  LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+// The sky reflected along R (R.y >= 0): the horizon's colour low down, the
+// zenith's overhead, and the clouds where R meets their underside. Under a
+// roof or in a cave there is no sky to reflect: L, the light there, dimmed.
+vec3 reflectedSky(vec3 R, vec3 L) {
+    vec3 sky = mix(fogColorFor(R), uSkyZenith, smoothstep(0.02, 0.65, R.y));
+    if (uCloudThresh < 1.5 && vWorldPos.y < uCloudBase && R.y > 0.02) {
+        float cn = cloudNoise(vWorldPos.xz + R.xz * ((uCloudBase - vWorldPos.y) / R.y));
+        float cov = cloudCover(cn) * smoothstep(0.02, 0.2, R.y);
+        sky = mix(sky, L * (0.95 - 0.45 * cloudThick(cn)), cov);
+    }
+    return mix(L * 0.3, sky, gExposed);
+}
+
+// The glint of the sun or moon (uSunDir, uDirect) off a surface of normal wn,
+// sharp at the core with a softer sheen round it.
+float glint(vec3 n, vec3 wn, vec3 V, float sharp) {
+    if (dot(n, uSunDir) <= 0.0) return 0.0;
+    float nh = max(dot(wn, normalize(V + uSunDir)), 0.0);
+    float s = pow(nh, sharp) * 26.0 + pow(nh, sharp * 0.2) * 0.25;
+    return min(s * sunShadow(n) * cloudShade() * gExposed, 6.0);
+}
+
+// A layer of the noise map scrolled along flow, as a slope (its gradient) at
+// xz. The flow keeps going round two phases half a cycle apart, so the offset
+// never grows (a stream's pattern does not stretch out over time) and each
+// phase fades out before it jumps back. scale must divide the 1024 blocks
+// tilePos() repeats over.
+vec2 chop(vec2 xz, vec2 flow, float scale, float lod, float seed) {
+    float ph = fract(uTime * 0.25 + seed);
+    vec2 g = vec2(0.0);
+    for (int i = 0; i < 2; i++) {
+        float f = fract(ph + 0.5 * float(i));
+        float w = 1.0 - abs(2.0 * f - 1.0);
+        vec2 q = (xz - flow * (f * 4.0) + seed * 37.0) / scale;
+        float e = 0.3 / scale;
+        float h  = textureLod(uCloudMap, q, lod).r;
+        float hx = textureLod(uCloudMap, q + vec2(e, 0.0), lod).r;
+        float hz = textureLod(uCloudMap, q + vec2(0.0, e), lod).r;
+        g += vec2(hx - h, hz - h) * (w / 0.3);
+    }
+    return g;
+}
+
+// The slope of the waves at xz. Swells are whole numbers of waves over the
+// 1024-block tile (so they run on across its seam), each moving at the speed
+// of a deep-water wave of its length.
+vec2 waveSlope(vec2 xz, vec2 flow, float dist, float rough, float still) {
+    vec2 g = vec2(0.0);
+    const float W = TAU / 1024.0;
+    vec2 k[4] = vec2[4](vec2(83.0, 31.0) * W, vec2(-47.0, 71.0) * W, vec2(19.0, -113.0) * W, vec2(151.0, 97.0) * W);
+    float a[4] = float[4](0.026, 0.02, 0.016, 0.012);
+    for (int i = 0; i < 4; i++) {
+        float kl = length(k[i]);
+        g += k[i] / kl * a[i] * cos(dot(k[i], xz) - uTime * sqrt(9.8 * kl));
+    }
+    // Far off, a swell turns the reflection over a band of the horizon, which
+    // reads as stripes: they settle with distance, as a far sea looks calm.
+    g *= still * (0.6 + 0.4 * rough) / (1.0 + dist * 0.012);
+    float lod = clamp(log2(dist * 0.18 + 1.0), 0.0, 6.0);
+    float near = 1.0 / (1.0 + dist * 0.025);
+    g += chop(xz, flow, 16.0, lod, 0.0) * (0.10 * rough * near);
+    g += chop(xz, flow * 1.3 + vec2(0.4, -0.3), 4.0, lod + 1.0, 0.37) * (0.05 * rough * near);
+    return g;
+}
+
+vec4 water(vec3 n, vec4 t, float layer) {
+    vec3 r = vWorldPos - cameraPosition;
+    float dist = length(r);
+    vec3 V = -r / max(dist, 1e-4);
+    vec3 p = tilePos();
+    vec3 L = lighting(n);
+    // Its colour without the painted grain, which would repeat every block:
+    // the texture's average, mostly, deepened.
+    vec3 body = mix(t.rgb, textureLod(uTex, vec3(0.5, 0.5, layer), 8.0).rgb, 0.7);
+    body = mix(body, vec3(${WATER_DEEP.map(v => v.toFixed(3)).join(', ')}), 0.5) * L;
+    float windy = min(length(uWind.xy) / 8.0, 1.0);
+    float rough = 1.0 + 0.7 * windy + 1.6 * uWet * gExposed;
+
+    if (n.y > 0.3) {
+        // Flowing water leans downhill (GreedyMesher._emitFluids): it runs
+        // that way, faster the steeper. Still water drifts with the wind.
+        float slope = length(n.xz);
+        vec2 flow = slope > 0.02 ? n.xz / slope * (0.8 + 9.0 * slope) : uWind.xy * 0.05;
+        vec2 g = waveSlope(p.xz, flow, dist, rough, 1.0 - smoothstep(0.02, 0.1, slope));
+        vec3 wn = normalize(vec3(n.x - g.x, n.y, n.z - g.y));
+        float F = 0.02 + 0.98 * pow(1.0 - clamp(dot(wn, V), 0.0, 1.0), 5.0);
+        vec3 R = reflect(-V, wn);
+        R.y = abs(R.y);
+        vec3 col = mix(body, reflectedSky(R, L), F * 0.9);
+        float a = mix(0.7, 0.96, F);
+        // White water where it runs fast.
+        float foam = smoothstep(0.12, 0.4, slope)
+                   * smoothstep(0.4, 0.75, textureLod(uCloudMap, (p.xz - flow * fract(uTime * 0.5) * 2.0) / 8.0, 0.0).r + 0.25 * slope);
+        col = mix(col, L * 0.92, foam * 0.8);
+        a = max(a, foam * 0.9);
+        float s = glint(n, wn, V, 900.0) * (1.0 - foam);
+        col += uDirect * s;
+        a = max(a, min(s * dot(uDirect, LUMA), 1.0));
+        return vec4(grade(selectGlow(col, n)), a);
+    }
+    if (n.y > -0.3) {
+        // Falling: streaks running down it, the faster the further.
+        vec2 h = abs(n.x) > abs(n.z) ? p.zy : p.xy;
+        float lod = clamp(log2(dist * 0.15 + 1.0), 0.0, 5.0);
+        float s1 = textureLod(uCloudMap, vec2(h.x * 0.25, (h.y + uTime * 5.0) * 0.035), lod).r;
+        float s2 = textureLod(uCloudMap, vec2(h.x * 0.5 + 0.37, (h.y + uTime * 7.0) * 0.06), lod).r;
+        float streak = smoothstep(0.42, 0.78, s1 * 0.6 + s2 * 0.4);
+        float F = 0.02 + 0.98 * pow(1.0 - clamp(abs(dot(n, V)), 0.0, 1.0), 5.0);
+        vec3 col = mix(body, reflectedSky(vec3(-V.x, abs(V.y), -V.z), L), F * 0.6);
+        col = mix(col, L * 0.95, 0.2 + 0.6 * streak);
+        return vec4(grade(selectGlow(col, n)), 0.7 + 0.25 * streak);
+    }
+    // From underneath, looking up through the surface: it ripples.
+    vec2 g = waveSlope(p.xz, uWind.xy * 0.05, dist, rough, 1.0);
+    float ripple = 0.85 + 2.0 * (g.x + g.y);
+    return vec4(grade(selectGlow(body * ripple, n)), 0.72);
+}
+
+// Ice: clear, a little of the sky in it, and a glint.
+vec4 ice(vec3 n, vec4 t) {
+    vec3 L = lighting(n);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    float F = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0);
+    vec3 R = reflect(-V, n);
+    R.y = abs(R.y);
+    float s = glint(n, n, V, 300.0) * 0.6;
+    vec3 col = mix(t.rgb * L, reflectedSky(R, L), F * 0.8) + uDirect * s;
+    float a = clamp(t.a * 0.72 + F * 0.25, 0.0, 1.0);
+    return vec4(grade(selectGlow(col, n)), max(a, min(s * dot(uDirect, LUMA), 1.0)));
+}
+
 void main() {
     vec3 n = surfaceNormal();
     if (vLayer >= 0.0) {
-        vec4 t = texture(uTex, vec3(vUV, floor(vLayer + 0.5)));
+        float layer = floor(vLayer + 0.5);
+        vec4 t = texture(uTex, vec3(vUV, layer));
         if (t.a < 0.05) discard;
+        if (uSurfaces > 0.5) {
+            fragColor = displayOut(abs(layer - uWaterLayer) < 0.5 ? water(n, t, layer) : ice(n, t));
+            return;
+        }
         fragColor = displayOut(vec4(grade(selectGlow(t.rgb * lighting(n), n)), t.a * 0.72));
     } else {
         fragColor = displayOut(vec4(grade(selectGlow(vColor * lighting(n), n)), 0.72));
@@ -712,7 +908,7 @@ const FAR_FRAG = CHUNK_COMMON + FAR_MASK_GLSL + `
 vec3 farLighting(vec3 n) {
     float facing = max(dot(n, uSunDir), 0.0);
     float direct = facing > 0.0 ? facing * cloudShade() : 0.0;
-    return (${SUN_AMBIENT.toFixed(4)} * uAmbient + ${(1 - SUN_AMBIENT).toFixed(4)} * direct * uDirect) / ${SUN_TOP.toFixed(6)}
+    return (${SUN_AMBIENT.toFixed(4)} * skyHemi(n) * uAmbient + ${(1 - SUN_AMBIENT).toFixed(4)} * direct * uDirect) / ${SUN_TOP.toFixed(6)}
          + vec3(0.8, 0.85, 1.0) * uFlash;
 }
 void main() {
@@ -948,6 +1144,9 @@ function _createChunkMaterials(texArray) {
         uHandLight:    { value: new THREE.Vector4(0, 0, 0, 0) },
         uGlowBoost:    { value: 1 },
         uSelect:       { value: new THREE.Vector4(0, 0, 0, 0) },
+        // Graphics → Surfaces (see lightingB, relief and water in the chunk shaders).
+        uSurfaces:     { value: _gfx.surfaces === 'simple' ? 0 : 1 },
+        uWaterLayer:   { value: _faceMap[_blockReg.getByName('WATER')?.id ?? 5]?.top ?? 5 },
         // Texture layer that sways in the wind (leaves).
         uSwayLayer:  { value: BLOCK_FACE_MAP[7]?.top ?? -10 },
         uSwayRange:  { value: new THREE.Vector2(_swayRange[0], _swayRange[1]) },
@@ -1207,6 +1406,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     _shapes   = _blockReg.shapes;
     _ticking.clear(); _waterDirty.clear(); _sleepers.clear();
     _bedSpawn = null; _burnT = 0; _rest = null; _sleepT = 0;
+    if (_shut) { _shut = null; window.dispatchEvent(new CustomEvent('ww_sleepCut')); }   // eyes shut as the last world was left: open them
     worldState.onEdit = _onBlockEdit;
     _crafting = new CraftingSystem();
     _crafting.loadRecipes(gamepackData.recipes ?? []);
@@ -1832,7 +2032,7 @@ let _renderDist = 8;
 // Graphics settings for the effect modules (Shadows.js, Atmosphere.js, Particles.js).
 // Kept here because the modules are created later than settings first arrive.
 const _gfx = {
-    shadows: 'off', clouds: 'fast', particles: 'medium', sky: 'simple',
+    shadows: 'off', clouds: 'fast', particles: 'medium', sky: 'simple', surfaces: 'detailed',
     weatherVolume: 0.8, reduceMotion: false, eyeAdaptation: false,
 };
 let _shadows   = null;   // ShadowMapper — lives as long as the renderer
@@ -1868,6 +2068,10 @@ document.addEventListener('WorldJS_applySettings', (e) => {
     if (s.shadows != null)   { _gfx.shadows = s.shadows;     _shadows?.setLevel(s.shadows); }
     if (s.clouds != null)    { _gfx.clouds = s.clouds;       _atmos?.setCloudLevel(s.clouds); }
     if (s.sky != null)       { _gfx.sky = s.sky;             _atmos?.setSkyMode(s.sky); }
+    if (s.surfaces != null) {
+        _gfx.surfaces = s.surfaces === 'simple' ? 'simple' : 'detailed';
+        if (chunkUniforms) chunkUniforms.uSurfaces.value = _gfx.surfaces === 'simple' ? 0 : 1;
+    }
     if (s.particles != null) {
         _gfx.particles = s.particles;
         _particles?.setLevel(s.particles);
@@ -2907,16 +3111,21 @@ function _burn(dt) {
 // when it gets up) and says when it cuts forward (`cut`). A chair rests a
 // sitter a little, a sofa more (_restRegen).
 
-const SIT_HIP = 9.5 / 16;       // blocks from a sitter's feet (the model's root) up to the seat (PlayerModel's sitting pose)
-const SIT_EYE = 1.5;            // … and up to their eyes
+const SIT_HIP = 12.6 / 16;      // blocks from a sitter's feet (the model's root) up to the seat (PlayerModel's sitting pose)
+const SIT_EYE = 1.53;           // … and up to their eyes
 const LIE_BACK = 2.5 / 16;      // a body lying on its back is this far above what it lies on
-const LIE_EYE = 1.62;           // the eyes, along the body from the feet
-// Sleep (_sleepTick, _cut): with everyone in bed, every SLEEP_STEP seconds the
-// clock cuts forward SLEEP_HOURS; sunrise or sunset (SLEEP_EDGES) wakes them,
-// once they have slept SLEEP_LEAST. Each hour slept: SLEEP_ENERGY energy,
-// SLEEP_HEAL health (SLEEP_HEAL_FED with hunger at SLEEP_FED or more), and
-// SLEEP_HUNGER hunger gone.
-const SLEEP_STEP = 3, SLEEP_HOURS = 1, SLEEP_LEAST = 1, SLEEP_EDGES = [6, 18];
+const LIE_EYE = 1.59;           // the eyes, along the body from the feet
+// Sleep (_sleepTick, _shutEyes, _cut): with everyone in bed, every SLEEP_STEP
+// seconds or so (up to SLEEP_STEP_JITTER more) the eyes shut, over SLEEP_SHUT
+// seconds, and once they are shut the clock cuts forward between
+// SLEEP_HOURS_MIN and SLEEP_HOURS_MAX hours, as it falls; then they open.
+// Sunrise or sunset (SLEEP_EDGES) wakes them, once they have slept
+// SLEEP_LEAST. Each hour slept: SLEEP_ENERGY energy, SLEEP_HEAL health
+// (SLEEP_HEAL_FED with hunger at SLEEP_FED or more), and SLEEP_HUNGER hunger
+// gone. (SLEEP_SHUT is a little longer than the screen takes to go dark:
+// #sleepFade.shut in game.css.)
+const SLEEP_STEP = 1.1, SLEEP_STEP_JITTER = 0.6, SLEEP_SHUT = 0.45;
+const SLEEP_HOURS_MIN = 0.75, SLEEP_HOURS_MAX = 1.75, SLEEP_LEAST = 1, SLEEP_EDGES = [6, 18];
 const SLEEP_ENERGY = 12, SLEEP_HEAL = 1.5, SLEEP_HEAL_FED = 6, SLEEP_FED = 60, SLEEP_HUNGER = 1.5;
 // Sitting (_restRegen), a second: a chair's energy; a sofa's, and its health for its first SOFA_HEAL_TIME seconds.
 const CHAIR_ENERGY = 0.05, SOFA_ENERGY = 0.1, SOFA_HEAL = 0.6, SOFA_HEAL_TIME = 8;
@@ -2925,6 +3134,8 @@ const WATER_FAST = 600;
 let _rest = null;               // { kind: 'sit' | 'lie', x, y, z, id, root, bodyYaw, eye, head: [hx, hz], since | slept }
 let _restKeys = true;           // the keys that get up were down as this began: they count once they have come up
 let _sleepT = 0;                // the host: how long since everyone was in bed, or since the clock last cut forward
+let _sleepNext = SLEEP_STEP;    // … and how long until it next does
+let _shut = null;               // a cut on its way (every game): { hours, at, t } — the eyes are shutting, and t seconds on it is made
 
 function _sitDown(def, hit) {
     if (_rest || _gameMode === 'SPECTATOR' || _isDead || !def.seat) return;
@@ -3032,20 +3243,28 @@ function _sleeper(id) {
 const _inBed = (id) => (id === _myId() ? _rest?.kind === 'lie' : _sleepers.has(id));
 
 /**
- * The host's, every frame. Once everybody in the world is lying in bed, every
- * SLEEP_STEP seconds the clock cuts forward SLEEP_HOURS — any time of day or
- * night — and the world with it (_cut). A cut that comes to sunrise or sunset
- * stops there, if it would wake the sleepers (they have slept an hour).
+ * Every frame, every game: a cut on its way is made once the eyes are shut.
+ * And the host's: once everybody in the world is lying in bed, every
+ * SLEEP_STEP seconds or so the eyes shut and the clock cuts forward an hour or
+ * so — any time of day or night — and the world with it (_shutEyes, _cut). A
+ * cut that comes to sunrise or sunset stops there, if it would wake the
+ * sleepers (they have slept an hour).
  */
 function _sleepTick(dt) {
+    if (_shut && (_shut.t -= dt) <= 0) {
+        const s = _shut;
+        _shut = null;
+        _cut(s.hours, s.at);
+    }
     if (_guest) return;
     // Everybody means this player too: while they are up, there is nothing to count.
     if (_rest?.kind !== 'lie') { _sleepT = 0; return; }
     const all = [_myId(), ...(_sessionUp() ? _mp.players.keys() : [])];
     if (!all.every(_inBed)) { _sleepT = 0; return; }
-    if ((_sleepT += dt) < SLEEP_STEP) return;
+    if (_shut || (_sleepT += dt) < _sleepNext) return;
     _sleepT = 0;
-    let hours = SLEEP_HOURS;
+    _sleepNext = SLEEP_STEP + Math.random() * SLEEP_STEP_JITTER;
+    let hours = SLEEP_HOURS_MIN + Math.random() * (SLEEP_HOURS_MAX - SLEEP_HOURS_MIN);
     const h = _atmos?.day.hours ?? 12, slept = _rest.slept ?? 0;
     if (_atmos?.day.running !== false) {
         for (const edge of SLEEP_EDGES) {
@@ -3055,7 +3274,19 @@ function _sleepTick(dt) {
     }
     const at = ((h + (_atmos?.day.running !== false ? hours : 0)) % 24 + 24) % 24;
     if (_sessionUp() && !_mp.alone) _mp.all({ t: 'cut', h: hours, at });
-    _cut(hours, at);
+    _shutEyes(hours, at);
+}
+
+/**
+ * The clock is about to cut forward `hours`, to `at` o'clock (every game: the
+ * host's said so). The eyes shut, and once they are shut (SLEEP_SHUT) it does
+ * (_sleepTick → _cut), so the jump is never seen. One still on its way is
+ * made at once.
+ */
+function _shutEyes(hours, at) {
+    if (_shut) _cut(_shut.hours, _shut.at);
+    _shut = { hours, at, t: SLEEP_SHUT };
+    window.dispatchEvent(new CustomEvent('ww_sleepShut'));
 }
 
 /**
@@ -5134,7 +5365,7 @@ async function _joinSession(worldId, session = null) {
                 if (!_guest) _sleepers.delete(from);
                 break;
             case 'cut':                                    // everyone is in bed: the clock cuts forward (the host says so)
-                if (from === mp.hostId && d.h > 0 && d.h <= 24 && Number.isFinite(d.at)) _cut(d.h, d.at);
+                if (from === mp.hostId && d.h > 0 && d.h <= 24 && Number.isFinite(d.at)) _shutEyes(d.h, d.at);
                 break;
             case 'died':                                   // somebody died; by whose hand, if by anyone's
                 if (mp.players.has(from)) {
@@ -5540,6 +5771,7 @@ function _chatSend(text) {
     if (!text || !worldState) return;
     if (text[0] !== '/') {
         _chatShow({ kind: 'say', name: _playerName || 'Player', dup: _mp?.dup | 0, text, you: true });
+        _playerModel?.say(text);    // its mouth moves as it is said
         if (_sessionUp() && !_mp.alone) _mp.all({ t: 'chat', text });
         return;
     }
@@ -5553,7 +5785,7 @@ function _chatMsg(mp, from, d) {
     const text = cleanChat(d.text);
     switch (d.t) {
         case 'chat':                  // a player said something
-            if (text && text[0] !== '/') _chatShow({ kind: 'say', name: mp.players.get(from)?.name || 'Player', dup: mp.players.get(from)?.dup | 0, text });
+            if (text && text[0] !== '/') { _chatShow({ kind: 'say', name: mp.players.get(from)?.name || 'Player', dup: mp.players.get(from)?.dup | 0, text }); _others?.say(from, text); }
             break;
         case 'cmd': {                 // a guest's command: this game, the owner's, runs it — as them
             if (_guest || !text) break;

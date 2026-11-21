@@ -17,6 +17,7 @@
  */
 
 import { MODELS } from './MobModelDefs.js';
+import { EXPR } from './QuiddleFace.js';
 
 const sin = Math.sin, cos = Math.cos, PI = Math.PI, TAU = Math.PI * 2;
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
@@ -37,11 +38,12 @@ const fract = (x) => x - Math.floor(x);
  */
 export function makePose(model) {
     const n = model.parts.length;
-    return { r: new Float32Array(n * 3), t: new Float32Array(n * 3), s: new Float32Array(n).fill(1) };
+    // r, t, s: each bone's turn, shift and scale; face: the expression worn (a Quiddle's: QuiddleFace's EXPR).
+    return { r: new Float32Array(n * 3), t: new Float32Array(n * 3), s: new Float32Array(n).fill(1), face: 0 };
 }
 
 export function resetPose(pose) {
-    pose.r.fill(0); pose.t.fill(0); pose.s.fill(1);
+    pose.r.fill(0); pose.t.fill(0); pose.s.fill(1); pose.face = 0;
 }
 
 /**
@@ -58,6 +60,8 @@ export function resetPose(pose) {
  *   attack   0 none, else 0 → 1 through one swing
  *   panic    0 … 1 running for its life
  *   hurt     1 when just hit, fading to 0
+ *   angry    0 … 1 in a fight (coming for whoever hurt it)
+ *   talk     seconds left of talking (a player who has said something)
  *   crouch   0 … 1 crouched low (a Quiddle: the player sneaking)
  *   sit      0 … 1 sitting down (on a chair: the model stands where the seat
  *            puts its hips — world.js SIT_HIP)
@@ -67,7 +71,7 @@ export function resetPose(pose) {
  */
 export function makeAnimState(seed = Math.random()) {
     return { time: seed * 100, phase: seed * TAU, move: 0, run: 0, lookYaw: 0, lookPitch: 0, air: 0, swim: 0,
-             graze: 0, attack: 0, panic: 0, hurt: 0, crouch: 0, sit: 0, lie: 0, sleep: false, seed };
+             graze: 0, attack: 0, panic: 0, hurt: 0, angry: 0, talk: 0, crouch: 0, sit: 0, lie: 0, sleep: false, seed };
 }
 
 // ── Skinning ─────────────────────────────────────────────────────────────────
@@ -91,8 +95,8 @@ export function poseMatrices(model, pose, out, pivots = null) {
         const r10 = (cx * sz) * k,                r11 = (cx * cz) * k,                 r12 = (-sx) * k;
         const r20 = (-sy * cz + cy * sx * sz) * k, r21 = (sy * sz + cy * sx * cz) * k, r22 = (cy * cx) * k;
         // Local: x → pivot + shift + R · (x − pivot)
-        // A build of its own (MobModelDefs: a Quiddle's) has moved some pivots sideways.
-        const px = pivots ? pivots[i * 3] : p.pivot[0], py = p.pivot[1], pz = p.pivot[2];
+        // A build of its own (QuiddleModel: a Quiddle's) has moved some pivots: the limbs sideways, the head's with it.
+        const px = pivots ? pivots[i * 3] : p.pivot[0], py = pivots ? pivots[i * 3 + 1] : p.pivot[1], pz = pivots ? pivots[i * 3 + 2] : p.pivot[2];
         const tx = px + pose.t[i * 3]     - (r00 * px + r01 * py + r02 * pz);
         const ty = py + pose.t[i * 3 + 1] - (r10 * px + r11 * py + r12 * pz);
         const tz = pz + pose.t[i * 3 + 2] - (r20 * px + r21 * py + r22 * pz);
@@ -667,9 +671,18 @@ function quiddleAnim(model, o) {
             r[P.torso * 3] = lerp(r[P.torso * 3], -0.06 * a.sit, still);
         }
 
-        // A blink every few seconds; eyes shut when hurt, and asleep.
-        const blink = Math.max(now_and_then(a.time, a.seed, 3.7, 0.16), a.hurt > 0.5 || a.sleep ? 1 : 0);
-        s[P.lids] = blink > 0.5 ? 1 : 0;
+        // The face (QuiddleFace: EXPR): shut asleep; a wince when hurt; a scowl in a fight; wide-eyed
+        // running for its life; its mouth working while it talks; now and then a smile standing about;
+        // and a blink every few seconds over whatever else it wears.
+        let face = EXPR.NEUTRAL;
+        if (a.sleep) face = EXPR.BLINK;
+        else if (a.hurt > 0.45) face = EXPR.HURT;
+        else if (a.angry > 0.5) face = EXPR.ANGRY;
+        else if (a.panic > 0.5) face = EXPR.SURPRISED;
+        else if (a.talk > 0) face = fract(a.time * 3.7 + a.seed) < 0.62 ? EXPR.TALK : EXPR.NEUTRAL;
+        else if (move < 0.2 && now_and_then(a.time, a.seed + 0.47, 13, 3.2) > 0.1) face = EXPR.HAPPY;
+        if (face !== EXPR.HURT && now_and_then(a.time, a.seed, 3.7, 0.16) > 0.5) face = EXPR.BLINK;
+        pose.face = face;
 
         // Long hair hangs straight whatever the head does, and streams back on the move.
         if (P.hairBack !== undefined) {
@@ -703,12 +716,12 @@ ANIMATORS.chicken = chickenAnim(MODELS.chicken, {
 });
 ANIMATORS.fish = fishAnim(MODELS.fish);
 ANIMATORS.quiddle = quiddleAnim(MODELS.quiddle, {
-    // Short legs: short, quick strides.
-    walk: { stride: 17, duty: 0.6, lift: 0.6, bob: 0.6, shift: 1.2, toe: 0.55 },
-    run:  { stride: 29, duty: 0.36, lift: 2.3, bob: 1.0, shift: 1.7, toe: 0.8 },
+    // Legs nearly a person's length for its height (the crotch at 13 px of 28.8).
+    walk: { stride: 22, duty: 0.6, lift: 0.8, bob: 0.7, shift: 1.3, toe: 0.5 },
+    run:  { stride: 36, duty: 0.36, lift: 2.9, bob: 1.15, shift: 1.9, toe: 0.65 },
     // Where the ball of the foot and the heel are from the ankle, px down and
     // forward; and how far the toe is up as the heel lands, radians.
-    ball: [-1.5, 2.3], heel: [-1.5, -0.9], heelUp: 0.26,
+    ball: [-1.3, 1.8], heel: [-1.3, -1.05], heelUp: 0.24,
     // Crouched: how far the hips come down (px), and the pelvis and the trunk lean forward (radians).
-    crouch: { drop: 2.6, hips: 0.32, lean: 0.38 },
+    crouch: { drop: 3.3, hips: 0.32, lean: 0.38 },
 });

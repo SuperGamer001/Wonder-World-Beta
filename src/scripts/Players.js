@@ -115,6 +115,9 @@ export class RemotePlayers {
         e.swings = s[7];
     }
 
+    /** They said something: their mouth moves. */
+    say(id, text) { this.map.get(id)?.model.say(text); }
+
     remove(id) {
         const e = this.map.get(id);
         if (!e) return;

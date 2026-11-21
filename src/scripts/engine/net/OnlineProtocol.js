@@ -33,11 +33,13 @@
  *      what came of one is the host's word, 'sys', and its part for one
  *      player, 'act'), and a mob a guest has walked away from is the host's
  *      to keep ('mobsleep') and to hand back.
+ *   4: a look is the Character screen's (QuiddleLooks): 54 choices, where it
+ *      was 19 — a game that keeps only 24 of them would show a player wrong.
  *
  * No Three.js, no DOM: it runs in a test.
  */
 
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 
 /** The channels of the room with this code. */
 export function channels(code) {
@@ -65,7 +67,7 @@ export const ChunkStatus = { NONE: 0, DATA: 1, EDITS: 2, RETRY: 3 };
 export const WORLD = { MIN_Y: -128, MAX_Y: 319, LIMIT_XZ: 2_000_000, MAX_BLOCK_ID: 65_535, WATER: 5 };
 
 export const MAX_NAME = 16;
-export const MAX_SKIN_KEYS = 24;
+export const MAX_SKIN_KEYS = 64;   // a Quiddle's look has 54 choices (QuiddleLooks)
 export const MAX_LOCAL_PLAYERS = 4;
 /** A room's most players. Ably's free plan carries 50 messages a second on a channel, and each player sends 5. */
 export const HARD_MAX_PLAYERS = 6;

@@ -30,7 +30,7 @@ src/
     PlayerModel.js               A player's body: the Quiddle in their look, moved by what they do
     Hands.js                     The player's own hands in first person: the body's arms, with a camera of their own
     Players.js                   The other players, as this game draws them
-    Character.js                 The figure on the Character screen (its own small renderer)
+    Character.js                 The Character screen: a Quiddle's look, a tab a part, as pictures; the figure beside it (its own small renderer)
     BlockIcons.js                The inventory's pictures of the blocks that are not cubes, drawn from their models
     MenuScene.js                 The place behind the menus: draws the baked model (its own small renderer)
     Online.js                    Playing over the internet, as this page does it: Ably's SDK, the one room (see *Online*)
@@ -63,6 +63,10 @@ src/
       FlatWorld.js               What a Flat world is made of: its settings, checked (shared)
       MobShapes.js               What a mob model is built from: bones, lofts, boxes, texel layout
       MobModelDefs.js            The mob models themselves: their bones and shapes (no Three.js)
+      QuiddleLooks.js            What can be chosen about a Quiddle: names, colours, layers, the Character screen's tabs (see *Models*)
+      QuiddleFace.js             The face drawn on a Quiddle's head when a look is made: eyes, brows, mouths, marks, make-up; its expressions
+      QuiddleModel.js            A Quiddle's head and hair, and a look's build: its body widened, its face reshaped, its hair the style's
+      QuiddleShapes.js           A Quiddle's bones and shapes: the body, and every shape a look can wear
       MobAnim.js                 How they move: poses, gaits, legs placed on the ground, animators
       MobNav.js                  Where a mob can stand, and A* paths between places
       MobAI.js                   What a mob decides to do, and how its body moves
@@ -102,7 +106,8 @@ tools/
   gen_decor.mjs                  Writes the blocks that come in families, with their items and recipes (see *Blocks that are not cubes*)
   gen_decor_textures.py          … and paints their textures
   gen_item_textures.py           Paints the item icons, 64 × 64 (see *Item icons*)
-  gen_mob_textures.mjs           Paints the mob textures from the model definitions
+  gen_mob_textures.mjs           Paints the mob textures from the model definitions (a Quiddle's: quiddle_textures.mjs), a process a core
+  gen_quiddle_icons.mjs          Renders the Character screen's pictures (quiddle_icons.html, real GPU) → data/textures/UI/quiddle/
   gen_sounds.mjs                 Makes the sounds in data/sounds/ (see *Sound*)
   gen_menu_scene.mjs             Bakes the place behind the menus into one glTF model (see *The place behind the menus*)
 gamepacks/                       Optional add-on packs (HD, Minecraft, Pre-Release)
@@ -111,6 +116,7 @@ server/
   multiplayer.js                 Sessions: who is in which world, and what they are told
 online/                          The online token service (Ably): deployed by itself, never shipped to players.
                                  Its README is the guide to setting online play up (see *Online*)
+QuiddleFake/                     The reference model the Quiddle is built after (see *Models*): not loaded, not shipped
 electron/
   main.js                        Desktop launcher (boots the server, opens the window)
 test/
@@ -134,7 +140,7 @@ test/
   worldfile.test.mjs             A world exported to one file and imported again; every kind of bad file refused
   worldfile-ui.test.mjs          … and in the real page: the list keeping itself up to date, Export, Import World
   releasenotes-ui.test.mjs       The release notes: shown once for a newer version, and from Settings
-  mobshots.mjs                   Screenshots of the mob models on a stage (mob_viewer.html)
+  mobshots.mjs                   Screenshots of the mob models on a stage (mob_viewer.html); --review: the reference people from every side
   pipelinebench.mjs              Stage timings + output hashes for the worker pipeline
   renderbench.mjs                Frame times of the real game on the real GPU, per preset
   smoke.mjs                      Headless end-to-end run of the real game
@@ -607,13 +613,16 @@ Every block that is not a source is only what its neighbours make it:
   waits.
 - **It takes what it washes** (`wash`: torches, plants, fire, carpets) and goes
   round everything else.
-- **Drawn as one sheet** (`GreedyMesher._emitFluids`). A source is a cube as
-  before. A flowing block's surface has a height at each corner, worked out
-  from the (up to four) blocks that meet there — full where a source, a fall
-  or water under more water touches the corner, else the average of the flows
-  there with open blocks counting as nothing — and all four work it out alike:
-  the surface slopes from the source down to nothing at the edge of the flow,
-  with no step. Corners at a chunk's corner read the diagonal chunks
+- **Drawn as one sheet** (`GreedyMesher._emitFluids`). A source with open air
+  over it stands a little lower than its block: `WATER_SURFACE` (0.875,
+  `BlockRegistry.js`; its top and the open part of its sides are let down in
+  the greedy pass, `SURF_BIT`). A flowing block's surface has a height at each
+  corner, worked out from the (up to four) blocks that meet there — the
+  source's height where a source touches the corner, full where a fall or
+  water under more water does, else the average of the flows there (a level
+  f at f/8) with open blocks counting as nothing — and all four work it out
+  alike: the surface slopes from the source down to nothing at the edge of
+  the flow, with no step. Corners at a chunk's corner read the diagonal chunks
   (`extra.diagonals`, expanded before meshing only when the palette has a flow).
 - **Buckets**: a bucket takes up the source looked at (the look goes through
   water otherwise: `_lookAtWater`); a water bucket puts one down.
@@ -653,18 +662,24 @@ host's game in one piece (`wset`), which does them and tells everyone.
 
 **Beds.** Lying in one (*Sitting and lying down*) makes it where dying brings
 the player back to (kept with their state: `bed`), while it stands. And it
-is slept in, at any hour (`_sleepTick`, `_cut`): once everyone in the world
-is lying in bed, every `SLEEP_STEP` (3 s) the clock cuts forward
-`SLEEP_HOURS` (1) — the screen going dark for a moment (`ww_sleepCut`) —
-until sunrise or sunset (`SLEEP_EDGES`, 6:00 and 18:00) wakes them, once
-they have slept `SLEEP_LEAST` (an hour): a cut that would pass one stops on
-it. With the Daylight Cycle off the clock stands still, and twelve hours'
+is slept in, at any hour (`_sleepTick`, `_shutEyes`, `_cut`): once everyone
+in the world is lying in bed, every `SLEEP_STEP` (1.1 s) and up to
+`SLEEP_STEP_JITTER` (0.6 s) more the eyes shut (`ww_sleepShut`: the screen
+goes fully dark in 0.35 s, `#sleepFade.shut`), and once they are shut —
+`SLEEP_SHUT` (0.45 s) on, so the jump is never seen — the clock cuts forward
+between `SLEEP_HOURS_MIN` (0.75) and `SLEEP_HOURS_MAX` (1.75) hours, as it
+falls, and they open again (`ww_sleepCut`). (It was an hour every three
+seconds, made as the screen began to darken.) Sunrise or sunset
+(`SLEEP_EDGES`, 6:00 and 18:00) wakes them, once they have slept
+`SLEEP_LEAST` (an hour): a cut that would pass one stops on it. A night is
+about a quarter of a minute. With the Daylight Cycle off the clock stands still, and twelve hours'
 sleep wakes them. Each hour slept gives `SLEEP_ENERGY` (12) energy and
 `SLEEP_HEAL` (1.5) health — `SLEEP_HEAL_FED` (6) with hunger at `SLEEP_FED`
 (60) or more — and takes `SLEEP_HUNGER` (1.5) hunger (Survival). The clock
 is the host's, so the host's game counts them (`sleep` and `wake` from a
 guest) and says when it cuts (`cut`: how far, and to what hour), and every
-game does its own part.
+game shuts its player's eyes, makes the cut once they are shut, and does its
+own part.
 
 **Time cut forward is lived through** (`_fastForward`, in every game): what
 goes on in time goes on as far as it would have meanwhile, as if the players
@@ -1967,7 +1982,7 @@ The browser's Gamepad API, standard layout (Xbox, PlayStation, Switch Pro).
 | D-pad | Left / right: hotbar | Move the focus ring; left / right change a slider or a list |
 | A / B | Jump (go up) / sneak (go down) | Choose / back |
 | RT / LT | Mine and attack / place, use, eat, draw a bow | |
-| LB / RB | Previous / next hotbar slot | Previous / next settings section |
+| LB / RB | Previous / next hotbar slot | Previous / next settings section, or Character tab (LT / RT turn the figure there) |
 | Y / X | Inventory / crafting | Y closes the inventory; X on a slot takes half |
 | Right stick, pressed | Change the view | |
 | View | A screenshot | |
@@ -2724,13 +2739,13 @@ light levels, and everything the game reads from them, are untouched.
 
 `GRAPHICS_PRESETS` in `main.js` sets every graphics-quality option at once:
 
-| Preset | Render dist. | Far Terrain | Resolution | Fog | Shadows | Clouds | Sky | Particles | Eye Adaptation | Max FPS |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Simple | 5 | off | 75% | 72% | off | fast | simple | low | off | 60 |
-| Classic (default, the original) | 8 | off | 100% | 82% | off | fast | simple | medium | off | unlimited |
-| Normal | 10 | 16 | 100% | 86% | medium | fast | pretty | medium | on | unlimited |
-| Pro | 14 | 32 | 100% | 90% | high | fancy | pretty | high | on | unlimited |
-| Custom | whatever the player sets | | | | | | | | | |
+| Preset | Render dist. | Far Terrain | Resolution | Fog | Shadows | Clouds | Sky | Surfaces | Particles | Eye Adaptation | Max FPS |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Simple | 5 | off | 75% | 72% | off | fast | simple | simple | low | off | 60 |
+| Classic (default, the original) | 8 | off | 100% | 82% | off | fast | simple | detailed | medium | off | unlimited |
+| Normal | 10 | 16 | 100% | 86% | medium | fast | pretty | detailed | medium | on | unlimited |
+| Pro | 14 | 32 | 100% | 90% | high | fancy | pretty | detailed | high | on | unlimited |
+| Custom | whatever the player sets | | | | | | | | | | |
 
 `GRAPHICS_CONTROLS` maps each value to its form control and type; adding an
 option is a row there plus its markup in `game.html`. Moving any of those
@@ -2783,6 +2798,15 @@ sends the values in `applySettings`; all apply live.
   Weather*.
 - **Sky** (`src/scripts/Sky.js`) — `simple` | `pretty`. See *Day Cycle and
   Weather*.
+- **Surfaces** (`surfaces`: `simple` | `detailed`; `uSurfaces` in
+  `chunkUniforms`) — how the ground and the water are shaded; see
+  *Surfaces* below. Simple is the look as it was, exactly. A uniform
+  branch, not a second program: changing it compiles nothing. Classic is
+  Detailed, so the default shows it; a Custom set saved before it existed
+  starts Detailed too (merged over Classic). About 2–3% of a frame at the
+  Normal preset on integrated graphics (`normal` against
+  `normal+surfaces=simple`, within the bench's noise), more where water
+  fills the view.
 - **Particles** (`src/scripts/Particles.js`) — one fixed `InstancedMesh` pool
   (a single draw call, no allocation per burst) for debris when a block breaks:
   8 pieces at high, 5 medium, 3 low, lit by the sky light there and blown by
@@ -2792,6 +2816,54 @@ sends the values in `applySettings`; all apply live.
 - **Weather Volume** (Settings → Audio) and **Reduce Motion** (which also damps
   lightning flashes — rapid flicker is a photosensitivity trigger) are sent in
   `applySettings` too.
+
+### Surfaces (Graphics → Surfaces; the chunk shaders in `world.js`)
+
+Detailed changes only how things are shaded — never a vertex, the mesh, or
+the shape of smooth terrain.
+
+- **Texture relief** (`relief()` in `CHUNK_FRAG`). The block textures have
+  no height maps, so a texel's brightness stands in for its height, and the
+  normal leans down the slope that makes from one texel to the next
+  (`RELIEF` 2.2). The grain of every opaque texture — grass, stone, bark,
+  planks — catches the sun from its side, and its shadows move with the hour.
+  The face's own directions come from screen derivatives (a cotangent frame
+  from `dFdx(vLocal)` and `dFdx(vUV)`), so it works on any face with nothing
+  added to the mesh. Two more texture reads a pixel, at the face's own
+  gradients: the smaller mip levels flatten it with distance, so it fades
+  instead of shimmering. The light volume and the shadow are still read
+  along the surface's own normal; only the sun's angle (`lightingB(n, nb)`)
+  and the wet-ground glint use the relief, and a face turned away from the
+  sun cannot be lit by it (`facing` is capped by the face's own).
+- **The sky lights from above** (`skyHemi`): the sky's share is all of it
+  facing up (a flat top at noon is still exactly 1), 0.9 sideways, 0.8 facing
+  down — so the shaded side of a smooth hill has a shape rather than one
+  flat tone. Far terrain does the same, so the two still meet.
+- **Water** (`water()` in `CHUNK_TRANSP_FRAG`, for the water's layer,
+  `uWaterLayer`):
+  - it reflects the sky (`reflectedSky`: the horizon's colour low down, the
+    zenith's overhead — `uSkyZenith`, written by `Atmosphere` beside the
+    sky dome's own — and the clouds where the reflected ray meets their
+    underside), by Schlick's Fresnel: little looking straight down, nearly
+    all of it looking across. Under a roof or in a cave, a dim copy of the
+    light there instead;
+  - its colour is the texture's average, deepened (`WATER_DEEP`) — the
+    painted grain repeated every block — and it is more see-through looked
+    straight into (alpha 0.7) than across (0.96). No depth is read: how much
+    of the bottom shows goes by the angle alone;
+  - waves: four swells, each a whole number of waves over the 1024-block
+    tile `tilePos()` repeats on (so they run on across its seam), at the
+    speed of a deep-water wave of their length, settling with distance; and
+    two layers of the noise map for ripples (`chop`), rougher in wind and
+    rain. They scroll along a flow that goes round two phases half a cycle
+    apart, so the pattern never stretches;
+  - flowing water runs downhill (its mesh normal leans that way), faster the
+    steeper, and turns white where it runs fast; falling water (a vertical
+    face) streams down in streaks;
+  - the sun or moon glints on it (`glint`: a sharp core up to 6× white,
+    which blooms with Eye Adaptation, and a soft sheen), shadowed and under
+    cloud as the ground is.
+- **Ice** (`ice()`): a little of the sky in it, by Fresnel, and a glint.
 
 ---
 
@@ -2977,32 +3049,53 @@ hitbox `width` / `height`, drops, spawn rules) and:
 | `length` | Nose to tail, in blocks, where that is more than `width`: what a block may not be put down in (below) |
 | `fallDamage` | `false`: a fall does not hurt it (a chicken flutters down; a fish). Any other is hurt by a fall (below) |
 
-### Models (`engine/MobShapes.js`, `MobModelDefs.js`, `MobAnim.js`, `MobModels.js`)
+### Models (`engine/MobShapes.js`, `MobModelDefs.js`, `Quiddle*.js`, `MobAnim.js`, `MobModels.js`)
 
 The animals are anatomy, to scale: a block is a metre, a cow stands 1.35 m at
-the shoulder. **The Quiddle is a drawn character**, as tall as a person
-(1.8 m) but about four heads high where a person is seven and a half: a big
-round head with big eyes on a short neck, a person's trunk and shoulders, and
-short sturdy arms and legs ending in big hands (the four fingers one shape,
-with a thumb) and boots. It is still made as a body is — one skin from the
-shoulder to the knuckles and from the hip to the ankle, bending at real
-joints. (It was first a person to scale, and then that same thin body under a
-head nearly twice life size, which read as lanky and wrong.) Its numbers are
-named: `QUIDDLE_Y` (the heights of its joints and edges), `QUIDDLE_HEAD`
-(the head is modelled in a head's own measure, 4.2 px chin to crown, then
-enlarged `scale` 1.7× and set on the neck) and `QUIDDLE_FACE` (the eye's size
-and place on the skull's grid of texels, which the eyelids are cut to).
+the shoulder. **The Quiddle is a carved and painted figure** (2026-11-01, after
+the user's reference model in `QuiddleFake/`): a big round head with the face
+drawn on its front, a plain smooth body on a person's joints, hands with four
+fingers and a thumb, and rounded shoes. The
+reference is a figure about three and a quarter heads tall on legs a third of
+its height; the Quiddle is that made taller: as tall as a person (1.8 m), about
+four and a half heads, its legs 45% of its height, shoulders wider than its
+head. Everything it wears is painted on that body (and dyed: below), with a few
+garments' edges as shapes. (It was, in turn: a person to scale; a thin body
+under a head nearly twice life size, which read as lanky; a cartoon four heads
+high on short legs with hair of thin clumps; on 2026-11-01 a person at five and
+a half heads with a person's face under drawn eyes, found weird-looking the
+same day; and a round-headed cartoon after that. The user then asked again to
+start fresh, "realistic while also staying cartoony", with the reference to
+model it on, "only make them taller and more customizable"; and the same day
+for more detail, legs that did not look joined on, and a head "a tad more
+realistic": the reference's rounded box became a head with a brow, cheekbones
+and a chin, and its mittens hands.)
+Its numbers are named. `QUIDDLE_Y`: the heights of the body's joints and
+edges, which the body's shapes are drawn to and the painters cut the clothes
+to (the knee 7.1, the crotch 13.0, the waist 16.7, the shoulder 21.2, the chin
+22.6). `QUIDDLE_HEAD`: the head is laid out in a measure of its own — ten
+units from the chin to the crown, x to its left and z forward from its middle —
+`unit` px to a unit (0.62: the head is 6.2 px), the chin at `at`
+(`headPx` / `headUnits`). `QUIDDLE_FACE`: in those units, the oval of each
+eye, the heights of the brow, the nose's base and
+the mouth, and where the ear is. The painters work in head units, so the head
+can be resized without touching them.
 Everything is in **pixels, 16 to a block**; +Y is up, +Z the way the mob
 faces, +X its left; feet on y = 0.
 
-The Quiddle's painters did not have to be redrawn for the new figure, and
-will not for the next: a texel on the head is taken back to the head's own
-measure (`lifeSize`), and one on the body to where it would be on a person's
-proportions (`body()` in the texture tool: each limb by its joints, the trunk
-as it is but narrower), which are the lines the clothes and hair were cut to.
-Only the face is drawn for this head: on the skull's own grid, eyes six texels
-square set low and wide, each with a dot of light on the same side, brows, a
-small mouth that turns up, colour in the cheeks.
+The face is drawn in shapes with clean edges rather than texel by texel: eyes
+a little below the middle of the head, their irises a good size and tucked up
+under the lid (white all round them is a stare), a round pupil, a dot of light
+and a smaller one on the same side of both, a soft line along the upper lid;
+brows (dyed the hair's colour); a little shade under a small nose; a gentle
+smile; rosy cheeks. Each shape is worked out in head units, seen from the
+front (so both sides are the same), and colours as much of a texel as it
+covers (`cover`, `oval`, `spot`, `stroke` in the painter), so its edge is
+smooth however the texels fall. Round them, quieter: an upper lip bowed in the
+middle over the lower, the groove under the nose, a faint fold from the nose to
+beyond the mouth, the lid under the brow a little in shade. The forms under
+them — the brow, the bridge of the nose, cheekbones, the mouth a little
+forward, the chin — are the head's own (`skullSculpt`, below).
 
 A model is a tree of **parts — its bones** — each turning about a pivot (a
 shin about the knee), with shapes on them. Two kinds of shape (`MobShapes.js`):
@@ -3015,16 +3108,31 @@ shin about the knee), with shapes on them. Two kinds of shape (`MobShapes.js`):
   cubics, which never overshoot them, so a shape has the profile it was given —
   a topline, a deep chest, a tucked flank, a knee, a jaw — not the outline of a
   ball. Ends are left open (buried in another shape), closed flat, or domed.
-- A **box**, its edges rounded and tapered as asked: fins, a comb, eyelids.
+  What a section cannot say — a brow, the hollow an eye sits in, the grooves
+  between locks of hair — a loft may `sculpt`: a function of where a point is
+  that pushes the skin out or in from the middle of its section. Normals are
+  taken from the surface it makes, so the light finds the forms; detail finer
+  than the rings and edges that carry it is lost, and caps are not sculpted.
+- A **box**, its edges rounded and tapered as asked: fins, a comb, a brim.
 
 **Joints are connected: a station also says which bone it follows, and may
 follow two.** The ring of skin at a knee goes half with the thigh and half
 with the shin; the top of a leg is buried in the body and follows the body, so
 one skin runs unbroken from inside the shoulder to the sole and from the chest
-through the neck into the skull, and bends like skin where the bones turn. A Quiddle's arm begins in the slope of
-the shoulder, following the trunk more than the arm there, and ends in a hand
-with a palm, a thumb and four fingers that close from the knuckles (`fingers`
-bones: half open at rest, closed to run, a fist to strike).
+through the neck into the skull, and bends like skin where the bones turn. A Quiddle's arm begins inside the slope of
+the shoulder, following the trunk more than the arm there, so the shoulder
+rounds over into it, and ends in a hand whose four fingers close together from
+the knuckles (`fingers` bones: half open at rest, closed to run, a fist to
+strike). **A Quiddle's thighs come out of its hips**: the top of each leg is
+wholly inside the trunk (and grows with it, whatever the build:
+`quiddleBuild`), and the trunk's hips and seat are drawn so the thigh leaves
+them at the groin in front, at the side of the hip and under the seat behind,
+at an angle that makes a clean crease. (A leg whose top stuck out of the hips
+showed its open end as a ledge round the waist, and the seat hung between two
+tubes: the legs "looked disconnected". Where two surfaces cross at a very
+shallow angle their facets interleave in a ragged line — make them cross
+decidedly, or not at all.) The trunk's `trunkSculpt` parts the seat and
+runs the spine in a shallow groove.
 A `bone` may also be a function of where a vertex is round its ring: the
 underside of a muzzle goes with the `jaw`, and each side of a skirt with the
 leg under it, so a stride swings the cloth instead of coming through it.
@@ -3035,64 +3143,330 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
 (`test/mobai.test.mjs` checks no triangle faces inward.)
 
 - **Texels.** A model has `density` texels to the pixel — 2 for the animals
-  (32 to a block, twice the ground's), 3 for the Quiddle — and a shape may ask
-  for more: heads have about twice their body's (a Quiddle's face is some 66
-  to a block, `QUIDDLE_FACE.density` 7 to a pixel of the head's own measure).
+  (32 to a block, twice the ground's), 16 for the Quiddle's body and what is
+  painted on it (256 to a block: `BODY_DENSITY`) — and a shape may ask for
+  more or less: a Quiddle's skull, where the face is drawn, 24
+  (`QUIDDLE_FACE.density`); its hair, hats, ears and nose 12; skirts 12,
+  capes 10, what is worn on the back 12, wings 8. (The body was 4: a jumper was
+  75 texels across, and every seam and pocket a blur — "very low detail". In
+  the Character screen a px of the model is about thirty pixels of the screen,
+  so at 16 a texel is two of them.)
+- **Smooth or crisp.** The animals' textures are sampled nearest, texel art
+  like the ground. A Quiddle's are filtered (`model.smooth` → `LinearFilter` in
+  `MobModels`): it is a painted figure, and its painters are written for it —
+  little grain (`GRAIN`), broad soft folds, a faint weave in cloth, and every
+  texel asked four times across itself and averaged (`paint(…, ss)`), so a
+  collar, a belt, a button or the cut edge of hair falls smoothly across the
+  texels it crosses (a line's own edge is a texel wide: `BODY_TX`). A filtered
+  texture has **smaller levels** (mipmaps, 4× anisotropic), so a Quiddle across
+  a field does not shimmer; every patch has a border of its own colour four
+  texels wide (`gutter`), starts at a multiple of four, and is never read
+  coarser than the third level (`MAP_FRAGMENT` in `MobModels`, which clamps
+  the gradients), so nothing of the patch beside it bleeds in. (Without a border
+  a seam showed down the back of a jumper.)
 - **Texture layout** comes from the definition: each shape is unwrapped into
-  **patches** (`shape.patches`) — a loft's side as one sheet wrapped round it,
-  with texels spaced evenly round its widest section, plus one for each closed
-  end; a box one per face — packed into the model's atlas with a texel of space
-  between them. `surfacePoint` says where on the model a place in a patch is;
+  **patches** (`shape.patches`, numbered by `patch.id`) — a loft's side as
+  one sheet wrapped round it, with texels spaced evenly round its widest
+  section, plus one for each closed end; a box one per face — packed into the
+  model's atlas. `surfacePoint` says where on the model a place in a patch is;
   the renderer (`shapeMesh`) and the painter both go through it, so they cannot
   disagree (the test checks every vertex against it). **Changing a model's
   shapes moves its texels: repaint (`npm run mobtex`).**
+  - That atlas is the model's own and is never a texture. **A layer's file**
+    holds only the patches it paints, each with its border, packed close
+    (`packCells`), and `data/textures/entities/layers.json` says where each is
+    in it (`[w, h, patch, x, y, …]`). **A look's texture** holds only the
+    patches the look wears (`MobModels._layoutFor`, by which parts it shows),
+    laid out afresh, and the layers are copied into it patch by patch
+    (`_blendLayer`); the geometry's coordinates are moved to match
+    (`buildStatic`). A Quiddle's model has every hat, coat, wing and lock of
+    hair in it — 1.4 million texels at these densities — and a look wears a
+    fifth of it: about 2.7 MB a look (3.6 with its smaller levels; the heaviest
+    3.2), where the old texture of every patch at a quarter of the density was 2.
+    A file with no entry in layers.json (painted before it, or a pack's) is read
+    as the model's own layout.
 - **Textures** (`data/textures/entities/*.png`) are painted by
   `tools/gen_mob_textures.mjs`. A painter is asked for the colour at a point
   *on the model* ("the texel at (x, y, z), facing this way, on the head"), not
   at a place in the atlas — which is why a cow's patches and the hem of a dress
   run from one shape onto the next without a seam. Features that have a place
   are put at the model's **marks** (`Builder.mark`: an eye, the nose), the same
-  points the animators use; eyes are drawn texel by texel on the shape's own
-  grid (`pixelEye`), so they are sharp and the same on both sides. The painter
+  points the animators use; an animal's eyes are drawn texel by texel on the
+  shape's own grid (`pixelEye`), so they are sharp and the same on both sides
+  (a Quiddle's face is shapes: above). The painter
   fills the space between patches with the colour beside it, so nothing bleeds
   at an edge. The PNGs are ordinary files: they can be touched up by hand or
   replaced by a gamepack, but running the tool repaints them.
 - **Variants.** A model lists its `variants` (name → how many choices); a part
-  with `show: { hair: 2 }` (or a list, `{ hair: [0, 3] }`) is drawn only for
-  those choices, and `layers(variant)` names the texture files to stack.
-  Animals have three coats each. A Quiddle (`QUIDDLE_LOOKS`) is four layers —
-  skin (5 tones), outfit (6: tunic, overalls, dress, waistcoat, blouse and
-  skirt, jumper), eyes (3), and hair (6: short, long, straw hat, cropped, bun,
-  short with a beard) in each of 5 colours — plus the parts an outfit or a
-  head of hair brings. Some are for one sex: `model.only` (`QUIDDLE_ONLY`)
-  says which, and `randomVariant` / `choiceAllowed` honour it.
-- **Builds.** A Quiddle's first five variants are how it is made: `sex`,
-  `build` (slight / medium / broad), `arms`, `legs` (lean → heavy) and `height`
-  (±7%). `model.build(variant)` (`quiddleBuild`) turns them into a shape: the
-  one model with its vertices moved — the trunk widened by height, shoulders,
-  waist and hips each by their own amount (which is where a man and a woman
-  differ), limbs thickened about their own middles and moved out to stay
-  beside it — and a scale. Texels do not move, so every outfit fits every
-  build and no texture is repainted. `MobModels` builds the geometry once per
-  build (`buildStatic`) and hands `poseMatrices` the bones' moved pivots; the
-  entity manager scales the stride with the mob. A missing choice is 0: the
-  slightest, shortest build.
+  with `show: { hair: 2 }` (or a list, `{ hair: [0, 3] }`, or several,
+  `{ hair: 1, hat: [1, 2, 3] }`) is drawn only for those choices, and
+  `layers(variant)` names the texture files to stack. Animals have three coats
+  each. **A Quiddle's choices are `QUIDDLE_LOOKS` (`engine/QuiddleLooks.js`): 54
+  of them, each a list of named choices (`QUIDDLE_NAMES`), a colour of a
+  palette (`QUIDDLE_COLOURS`, `COLOUR_OF`), or a slider of nine steps.** The
+  body: `sex` (Male, Female), `build`, `arms`, `legs`, `height`, `head`. The
+  face: a `faceShape` (12), `skin` (16 tones, four of them fantasy), marks
+  (16: freckles, a mole, scars, whiskers …), `makeup` (7) and its colour;
+  `eyeType` (24) and `eyeColor` (12), `browType` (20) and `browColor`,
+  `noseType` (14), `mouthType` (24) and `lipColor` (10), `earType` (8) —
+  and sliders for the eyes' size, spacing, height and tilt, the brows' the
+  same, the nose's size and height, the mouth's size and height, the ears'
+  size. Hair (`hair`, 30 styles, 20 colours), a `beard` (11) and a
+  `moustache` (9). What is worn, each in a colour of its own: a `top` (16),
+  `outer` (15: jackets, coats, a poncho, a robe, an apron), a `bottom` (12),
+  `shoes` (10), `gloves` (8), a `hat` (24), `glasses` (19: glasses, shades,
+  masks, a clown's nose), `neck` (11: ties, a scarf, necklaces, a lei) and
+  `back` (13: a backpack, capes, wings, a guitar, a sword, a jetpack, a
+  turtle's shell). **A choice keeps its number for good** — a look travels as
+  numbers, kept with the player's name and sent to the other games — so new
+  ones go at the end of a list.
+- **The face is drawn, not painted** (`engine/QuiddleFace.js`). Eyes, brows,
+  mouths, marks and make-up are shapes worked out in head units, as the old
+  painted face was, but drawn when a look is made: `MobModels._paintFace`
+  shades every texel of the skull that faces forward, from
+  `model.faceTexels()` (where each texel is in the skull's patch, four points
+  across it, worked out once while loading). So every part can be moved, sized
+  and tilted by the sliders, in any colour, and there is no texture file a
+  face. An eye is a parametric white (an oval or an almond, its corner lifted),
+  an iris, a pupil (round, a slit, a star, a heart, a glow), highlights, a lid
+  line, lashes, a liner's wing; a few are not eyes of that kind at all (a dot,
+  a button, a happy arc, closed, a wink). Plain skin (forehead, cheeks, chin)
+  is shaded once a texel, and only near an edge four times (`faceBusy`): a
+  face costs 10–30 ms to draw. The skull is 24 texels to a px for it. The
+  Character screen draws each choice's picture with the same functions
+  (`drawPart`). **The sizes reach far**, as a Mii's: a size slider goes by
+  powers (`sized`), the eyes and the mouth from 0.59 to 1.68 of the size
+  drawn, the nose 0.62–1.62, brows and ears 0.66–1.52; bigger eyes sit a little
+  further apart and the brows a little higher over them, and a nose grows
+  about its middle, so the extremes still clear each other.
+- **Expressions** (`EXPRESSIONS`, `EXPR`): as it is, a blink (shut asleep and
+  dead too), happy, angry, hurt, surprised, talking. Each is the look's own
+  face changed (`expression`): a blink is the eye itself drawn shut —
+  `drawShut`: its lids meeting along its own width, lift and height, lined,
+  its lashes turned down and its liner kept, the crease above — not a lid laid
+  over it (there are no eyelid shapes any more); a wince is screwed shut (> <)
+  with teeth gritted; anger lowers the upper lids at the inner corners and the
+  brows, drawn together, inner ends lowest, and turns the mouth down; surprise
+  opens the eyes wider with smaller irises, raises the brows and makes an O;
+  a smile pushes the lower lids up and curves the mouth further; talk opens
+  it. **Each is drawn once a look**, into a copy of the face's part of its
+  texture (`_drawExpressions`: the skin as it was under the face, the face in
+  that expression only where it changes it — `expressionBoxes` — and the
+  layers after the skin, stubble and the hair over the brow, again over it),
+  a few milliseconds of each frame (`FACE_BUDGET_MS`) until they are done,
+  and sent with one upload; none shows until then. **Which one shows is the
+  pose's** (`pose.face`, set by the animator), written into each vertex
+  (`face`, beside position and colour) and read by the shader, which takes the
+  face from that copy where the face is (`uFaceRect`, `uFaceShift` in
+  `MAP_FRAGMENT`, the gradients of the coordinates as they were, so the edge of
+  the copy is seamless): changing face uploads nothing.
+- **Dyed layers.** Everything that comes in colours — skin, hair, cloth,
+  leather, frames — is painted once, in grey, and dyed when a look is first
+  drawn: `layers` gives `{ name, tint }` for such a layer, and
+  `MobModels._compose` multiplies it by the colour (`_blendLayer`). A look is put
+  together in a plain array of pixels and sent as a `DataTexture`: on canvases,
+  with a composite operation or three a dyed layer and a read back for the face,
+  it took 100–200 ms a look at this size, and now its layers take 10–20 (and
+  its face 25–60, in a headless browser on the laptop). Each layer's pixels are
+  read out of its image once and kept while there is room (`PIXEL_BUDGET`, 48 MB). Where something of a garment is not dyed (buttons, a
+  belt, the white shirt under a waistcoat, soles and laces, a crown's jewels,
+  lenses) a second layer, `…_d`, is drawn over it (`QUIDDLE_DETAIL` says
+  which have one). The stack, bottom first: the skin (its `face` drawn on it
+  there), the bottom (overalls go over the top instead), the top, gloves, a
+  coat, shoes, what is at the neck and on the back, a beard, a moustache, the
+  hair's mass and its pieces, a hat, glasses. 267 files in all
+  (`quiddleFiles`). **They are fetched as looks want them** (`lazyLayers`):
+  `MobModels.load` starts them all in the background once the animals' are in,
+  a look drawn before its layers have come is drawn again when they come, and
+  `models.ready(name, look)` says when they have. With colours to choose,
+  nearly every Quiddle is a look of its own, so looks nobody wears are let go
+  of past 20 of them (`KEEP_LOOKS`, `_trim`: a texture and a geometry each).
+- **Choosing one.** What goes with which gender is `QUIDDLE_ONLY` — skirts,
+  blouses, a wrap top, long hair and buns, make-up and lipstick, a choker,
+  pearls and a crown of flowers for women; beards, moustaches and the shortest
+  and thinning heads of hair for men. The world's Quiddles keep to it, to
+  colours a village would dye and to things worn that are everyday
+  (`randomQuiddleLook`, which `randomVariant` uses); the player's "Surprise
+  me" and the Character screen's Shuffle keep to it too (`free`: any colour,
+  any face, anything worn that goes with the gender — a Shuffle keeps the
+  player's gender, `fixed`). Choosing for themselves a player is free of it.
+- **Looks saved before.** A look of an older version is put in the choices
+  there are now wherever a look is taken in (`model.upgrade` =
+  `upgradeQuiddleLook`, in `MobModels.create` and `PlayerModel.cleanSkin`):
+  from before the remake (an `outfit`, no `top`), each old outfit as the top,
+  bottom and shoes it was, the straw hat and the beard as a hat and a beard;
+  from before the full editor (`eyes`, the eye colour, and no `eyeColor`),
+  the eye colour where it is now, brows the colour of the hair, and a beard
+  that was a moustache (or a moustache and a beard) as the moustache and beard
+  they are now. A player keeps a recognisable self, and a saved villager too.
+- **Builds.** A look's `model.build(variant)` (`quiddleBuild`, in
+  `QuiddleModel.js`) turns it into a shape: the one model with its vertices
+  moved, and a scale. The body: the trunk widened by height — shoulders, waist
+  and hips each by their own amount (where a man and a woman differ) — limbs
+  thickened about their own middles and moved out to stay beside it; what is
+  worn standing off it by its `CUT` (a top, a coat over it to its hem, the
+  trousers, a boot's leg, gloves; mittens draw the fingers together); what is
+  worn on the back moved back with it. The head (`reshape`, in head units): its
+  `faceShape` (`FACE_SHAPES`: wider or narrower at the crown, cheekbones, jaw
+  and chin, a longer face, a chin forward, fuller cheeks), its nose
+  (`NOSES`: wider, prouder, longer, a hook, a tip turned up, and the sliders'
+  size and height, seated on the face where it lands), its ears (`EARS`:
+  pointed like an elf's, standing out, a long lobe), a moustache to where the mouth is, glasses to the eyes' height —
+  each vertex's normal turned with it (the reshaping's own slopes:
+  `turn`) — then every part on the head grown about the top of the neck. Its
+  hair is the style's own (below). `MobModels` hands `point` each vertex's
+  texel and normal (`buildStatic`) and builds the geometry once a build (the
+  `key` names everything that changes a shape), and hands `poseMatrices` the
+  bones' moved pivots. The middle `build`, `height` and `head` are the model
+  as it is drawn; arms and legs are drawn at their leanest. A woman is 3%
+  shorter.
 - **Stale textures say so.** The painter writes `layout.json` beside the
   textures (`layoutKey`: where every patch is), and `MobModels.load` warns in
   the console when a model's layout no longer matches — "run npm run mobtex" —
-  instead of the mob simply looking scrambled. Changing `QUIDDLE_HEAD.scale`
-  is such a change.
-  Hair and skirts are parts: hair is its own shape over the
-  skull, cut to its edge by the texture (the material is alpha-tested), with a
-  length down the back or a brimmed hat; a tunic has a skirt and a dress a long
-  one. `MobModels` draws a variant's layers into one small canvas texture the
-  first time that combination appears, and keeps it. `randomVariant(model)`
-  picks a look at spawn.
+  instead of the mob simply looking scrambled. Changing `QUIDDLE_HEAD` is such
+  a change.
+
+  **The head** (`SKULL`, rows from the crown to the chin): a big round
+  cranium, widest at the temples and nearly as deep as the head is tall; a face
+  gently curved across, its forehead leaning back; a jaw that narrows from the
+  cheekbones to a rounded chin and rises behind toward the ear. What a slice
+  cannot say is `skullSculpt(x, y, z)`, in head units: a brow over the eyes,
+  the bridge of the nose set in under it, cheekbones, the mouth a little
+  forward, a groove under the lower lip, the chin, the temples a little hollow.
+  `onSkull` and `faceAt` include it, so whatever is laid on the face (lids,
+  nose, beard) lies on the face as it is drawn. (It was a rounded box with a
+  flat front, the reference's, which looked like a bucket from the front and a
+  brick from the side.) On it a nose — a bridge, a rounded tip, wings set back
+  from it by a soft groove — and ears: a shell leaning back a little, and round
+  its edge a rim (`earRim`) that curls from above the opening over the top and
+  down the back to a soft lobe. A neck broad at its foot runs up behind into the back of the skull.
+  Hair stands at least `HAIR_CLEAR` off the skull: closer, the skull showed
+  between the hair's flatter facets in a row of dashes along the hairline.
+
+  **Hair** is made of shapes laid on the skull, and ends on a hairline of its
+  own. Every piece of it is placed on the skull's table (`onSkull(phi, y, k)`:
+  `phi` round the head from the middle of the face, `y` its height, in head
+  units), so it follows the head. Where each style begins is said once, in
+  `HAIRLINE` (rows `[phi, y]` from the forehead to the nape), and the painter
+  reads it through `hairlineAt` and `skullPhi`. A style (`HAIR_STYLES`) is
+  - a **mass** (`hairShell(style)`; its shape is `HAIR_MASS` → `massAt`): the
+    scalp covered, `vol` off the skull above the ears, the crown lifted
+    (`lift`), fuller at the front of the top (`quiff`); long hair and a bob
+    `hang` straight down past the ears. Toward its hairline it comes down to
+    lie on the skull, so the cut leaves no ledge. The grooves between its locks
+    are sculpted in (`hairClump`: `clumps` round the head, `groove` deep) —
+    or, for curly hair, bumps all over (`curls`) — and the painter lays its
+    strands on the same locks and cuts its edge along the line. **There is
+    one mass on the model, for every style** (`hairMass`, laid out as the
+    `canon` mass): every style's own is made once, on a model that is never
+    drawn (`ghosts`), with as many rows as any other, and a look's build puts
+    each vertex of the one mass where the same place of its style's mass is,
+    row for row, with that place's normal (`hairMassPoint`). The painter asks
+    the same of each texel, so each mass is a layer of its own
+    (`quiddle_mass_<style>`, and the flatter ones under a hat) on the one patch
+    of texels — thirty styles at the cost of one;
+  - and **pieces of its own** (`lock`, `sweep`, on `lock` / `tail`): short
+    hair's quiff, long hair's curtains (out from under the mass at the temple,
+    past the ear, over the front of the shoulders, turned to face forward) and
+    its length down the back, a bun, a ponytail with its tie, a bob's fringe,
+    a spiky head's points, a mohawk's crest, pigtails, a braid, space buns, a
+    top knot, locs, a bowl cut's and bangs' fringes (`quiddle_hair_<n>`). What
+    swings hangs from `hairBack` — the one part name the animator knows: long
+    hair's length, a mullet's, the ponytail, pigtails and a braid.
+  - **Spikes and tufts** are `spike`s: a cone from a root sunk in the mass,
+    straight out from the middle of the head, leaned up, back or round it.
+    Spiky hair is nineteen of them, big and close enough that their roots
+    overlap, over a thin mass (it was a few small horns on an ordinary
+    haircut). A mohawk is a crest of ten blades down the middle — thin across
+    the head, broad along it to near their tips, so they run together into one
+    jagged fin, nearly upright — on a ridge that joins them, the sides shaved
+    (it was a rolled ridge). Messy hair is fourteen narrow `sweep`s from the
+    crown every which way, their ends flicked up off the head.
+  - **Long hair's length comes out of its mass with no ledge**
+    (`backSheet`, a sheet a style: long and bangs, wavy, long curls, the
+    mullet). As far down as the mass goes the sheet *is* the mass, rings of
+    the same shape a hair inside it; below that it falls over the back of the
+    neck and the shoulders. Its front, which would be over the face and through
+    the neck, is painted clear (`BACK_CLEAR`), and behind, a hanging mass's
+    edge has no tips (they were a row of notches across the join). It was a
+    separate slab that started inside the mass and stood out behind it: a step
+    across the back of every long head of hair.
+  - Wavy hair has **waves** (`waves`: ripples across the mass and the sheet
+    alike, lighter on their crests — it was painted in a check); long curls
+    **ringlets** (bumps in rows down the sheet, painted to match — they were
+    diagonal stripes); cornrows are rows counted by the angle round the head
+    from its top (by x, a row at the side was a dark patch the size of an
+    ear). **An afro** comes down over the ears to the lobe and curls under to
+    meet the head all the way round (`laid` 1, within `lay`); it stopped
+    above the ears in a brim, and seemed to float.
+
+  **Under a hat** a style's mass is a flatter one (`underHat`, `longHat`,
+  `bobHat`, `mulletHat`, each with a line of its own that shows only below
+  the hat), so nothing comes through the hat; what hangs below it is kept
+  (curtains, the back, a ponytail, braids, locs, a flatter fringe). Every hat
+  flattens hair (`COVERING_HATS`). The hats — 23, from a straw hat to a
+  wizard's, a crown, a horned helmet and a cat's ears — are shapes snug over
+  the skull (`snug`, over the fullest hair worn under a hat); a brim or a
+  collar whose outline turns back up is a loft a run that only falls or only
+  rises (`levels`: one cut in level slices that went back up faces in there).
+  The painter (`tools/quiddle_textures.mjs`) paints each mass's layer where its
+  style puts each texel (`MASS_OF`: a mohawk's and cornrows' sides are the buzz
+  cut's mass, locs are drawn back), and each style's pieces by **part**
+  (`PIECES`). **No scalp shows above a hairline**: above its style's line the
+  skull is painted in the hair's deep tone, in the mass's layer. A close-cut
+  head has a stubble besides, on the skull just below the line. Beards (a full
+  one, boxed, a goatee, a chin strap, mutton chops, long, forked) and
+  moustaches (classic, handlebar, walrus, pencil, horseshoe, chevron, Fu
+  Manchu, curled) are shapes along the jaw and across the lip; stubble and a
+  soul patch are paint.
+
+  **Hands and feet.** A palm turned to the thigh, its knuckles lighter on the
+  back; four fingers of their own (the middle one longest, the little one
+  shortest), a little curled, each with a nail and its joints creased across
+  the back, closing together from the knuckles; and a thumb forward of them.
+  (The reference's were mittens.) A knee has a kneecap (sculpted), and a crease
+  behind it. A shoe is rounded, with
+  a flat tread, a heel and a toe that turns up a little off the ground (which
+  also keeps it out of the ground as the foot rolls onto it: `ball` in
+  `MobAnim.js`). The skin layer paints it as a bare foot with toes, for
+  sandals; boots and shoes paint over it, their soles and laces undyed.
+
+  **The cut of the cloth.** `CUT` (`MobModelDefs.js`) says how far each
+  garment stands off the body — a top round the trunk and over its sleeves (to
+  where they end: a T-shirt's at the upper arm; a blouse's full at the
+  shoulder), trousers down the legs (shorts to above the knee), a boot's leg
+  wider than what is tucked into it, with a rim. `quiddleBuild` does it by
+  moving the build's vertices, so it costs no vertex; the build's `key`
+  carries the top, the bottom and the shoes. **A garment's edges are shapes**:
+  rings that stand proud of what they go round, shown only with their garment
+  (`band` round the trunk, `cuff`, `turnup`) — the tunic's belt, a skirt's
+  waistband, a jumper's ribbed hem, roll collar and cuffs, a shirt's collar,
+  the turn-ups of overalls — and the skirts themselves: the tunic's to mid
+  thigh (over any skirt), a skirt to below the knee, a long one to the calf,
+  each side going with the leg under it. Trousers sit on the hips, and a shirt
+  or a blouse is tucked into them there — through a belt (`trouserBelt`,
+  shown only then); a T-shirt and a jumper hang over. **What is sewn is
+  painted**: seams down the sides and the legs, hems and cuffs stitched, a
+  T-shirt's ribbed neck, a shirt's placket, pocket and yoke, a jumper knitted
+  in rows of V's, a waistcoat's pockets and its smoother back with a strap and
+  buckle, a tunic laced across its slit, a blouse's frilled neck and gathered
+  sleeves, trousers' belt loops, fly, front and seat pockets and the creases
+  behind the knee, a skirt's pleats, overalls' rivets and stitching, a toe cap,
+  a heel seam and a stitched welt on a shoe, eyelets on a boot, a buckle on a
+  sandal. The body is painted 16 texels to a px, so a stitch is a few texels
+  long and a seam two or three wide: sharp up close and in the Character
+  screen, and gone smoothly into the smaller levels across a field.
 - **One mesh, one draw call per mob.** The shapes of a model share one
   geometry; each frame `poseMatrices` turns the pose into a matrix per bone and
   `MobModels.pose` writes every vertex's posed position on the CPU — 800 to
-  1,400 vertices a mob (a fish 240), about one in seven of them mixed between
-  two bones; 13–23 µs a mob on a 15 W laptop CPU, animation included. That is far cheaper
+  4,200 vertices a mob (a fish 240; a Quiddle 2,950 to 4,170 by what it wears,
+  3,450 for a villager on average — the test holds the heaviest look to
+  4,200), about one in seven of them mixed between two bones; 18–20 µs an
+  animal on a 15 W laptop CPU, animation included. A villager costs about 2.6
+  times a cow (190–255 µs against 73, both timed in the same headless browser,
+  which runs slower than the game: the shipped 0.2.0 Quiddle, 1,544 vertices,
+  took 87 there) — the head (636 vertices), the fingers (328) and the hips are
+  where the detail went. That is far cheaper
   than a draw call per part, needs no skinning variant of any shader, and the
   shadow pass draws the animated shape with its ordinary depth material.
   Instance geometries are pooled per model. A part's `rot` is only how its
@@ -3142,8 +3516,11 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
     pushes off it; the pelvis sinks as the weight changes legs, a hip swings
     forward with each step, the shoulders turn against the hips, the arms swing
     against the legs with elbows that bend; running leans into it and leaves
-    the ground. They blink (eyelid parts scaled away except in a blink), look
-    at the player, draw an arm back and throw a blow; a dying mob keels over
+    the ground. Their faces change (`pose.face`): a blink every few seconds, a
+    wince when hit, a scowl in a fight (`angry`), wide eyes running for their
+    lives, now and then a smile standing about, shut asleep or dead, and a
+    player's mouth working for a moment after they say something in the chat
+    (`PlayerModel.say`, `anim.talk`). They look at the player, draw an arm back and throw a blow; a dying mob keels over
     (`inst.death`) and lies a moment before it is removed.
 - **The player is a Quiddle** — the same model, in the look the player chose
   (see *The player's body and the view*).
@@ -3520,7 +3897,7 @@ the mobs are shared out).
 | Chat | whoever says it | show it |
 | Commands | the world's owner's game, for whoever may | send theirs there as typed, and do their own part of what comes back (see *Chat and commands*) |
 | Mobs asleep | the world's owner keeps them | send it the mobs they leave behind, and are handed them back (see *Mobs that are left behind*) |
-| Clock and weather | the host | take the host's every two seconds (`Atmosphere.sync`; by the clock on the wall, so a host whose window is in the background still says it). One player's pause menu stops nothing while others are there (see *Pausing*). Sleep cuts the clock forward only on the host's word (`cut`: the hours and the hour it comes to), and each game brings its own part of the world up to it (see *Beds*) |
+| Clock and weather | the host | take the host's every two seconds (`Atmosphere.sync`; by the clock on the wall, so a host whose window is in the background still says it). One player's pause menu stops nothing while others are there (see *Pausing*). Sleep cuts the clock forward only on the host's word (`cut`: the hours and the hour it comes to), and each game shuts its player's eyes, makes the cut once they are shut and brings its own part of the world up to it (see *Beds*) |
 | Pushing | each game what it runs | its own player by everyone near, the mobs it runs by everyone near them; a mob another game runs is pushed there |
 | Lightning, the tornado | the host | are told of every bolt and shown the same one; stand in the host's tornado (see *The storm is one storm*) |
 | The rules (PvP) | the host, with its clock | take them |
@@ -3777,10 +4154,12 @@ of this.
   guest: the welcome, answers). There is no line from one guest to another:
   what one has for one other (a blow on a mob that guest's game runs, a mob
   handed over) goes on `all` marked `to`, and the rest let it pass
-  (`_sayTo`). `PROTOCOL` is 3: 2 since the mobs were shared out and chests came, 3
+  (`_sayTo`). `PROTOCOL` is 4: 2 since the mobs were shared out and chests came, 3
   with chat, commands, mobs kept asleep, the host's lightning, blows between
   players, and — in what each says of itself and in the host's list of who is
-  in the room — who a player is and the number after their name.
+  in the room — who a player is and the number after their name; 4 since a
+  look has the Character screen's 54 choices (`MAX_SKIN_KEYS` 64, and the
+  network's `cleanSkin` likewise).
 - **Public games** (`visibility`, chosen in the Players panel before the world
   is opened; `goOnline(world, { visibility })`). Every room has a code; a
   public one is a room whose code is given out. Its host's token may also be
@@ -3934,7 +4313,7 @@ flat; and then, for a while, a world loaded for the purpose — the workers and
 a few hundred chunks generated, meshed and lit, to look at two views of it.)
 
 - **It is a model, baked once** (`npm run menuscene` → `data/menu/scene.glb`,
-  19 MB). The tool generates the real terrain round a spot on a seed with the
+  19.5 MB). The tool generates the real terrain round a spot on a seed with the
   game's own generator, smooth mesher and sky-light solver — real chunks only,
   out to 17 of them, and no far terrain — and writes what the menu's cameras
   can see as one binary glTF with the block textures inside it. The menu loads
@@ -4296,15 +4675,39 @@ the one the file's first line names.
 
 ### The Character screen (`src/scripts/Character.js`)
 
-The look that goes with the name: a choice for each of the Quiddle's
-`QUIDDLE_LOOKS` (hair and its colour, eyes, skin, clothes, frame, build, arms,
-legs, height), each a row of buttons, colours as patches of the colour
-(`data-swatch` on the option; `buildSegments`). The figure beside them turns
-slowly (drag, or the shoulder buttons, to turn it) on a small renderer of its
-own, so the screen works from the title as from a game. A change is kept
-(`settings.skin`, and with the name) and sent to the game at once. For a
-player nothing is tied to anything else — any hair with any clothes on any
-frame; the Quiddles of the world keep `QUIDDLE_ONLY`.
+A Mii-like editor of the look that goes with the name. A tab for each part of
+it — Face, Hair, Eyes, Brows, Nose, Mouth, Ears, Facial hair, Body, Top,
+Outerwear, Bottoms, Shoes, Gloves, Hats, Face wear, Neckwear, Back — with a
+picture of its own; in each, the choices as **pictures with their names**,
+the colours as patches, and the sliders. It is built from `EDITOR`
+(`QuiddleLooks.js`: the tabs, their groups, how the figure is framed); the
+test holds it to every choice, once. A choice shows on the figure at once
+(at most every 80 ms while a slider moves, and only once its layers have come:
+until then it shows the last), and is kept a third of a second after the last
+change (`settings.skin`, and with the name).
+
+- **Pictures.** The face's own parts — eyes, brows, mouths, marks, make-up
+  (`DRAWN_TILES`) — are drawn by the screen with QuiddleFace's `drawPart`, the
+  functions that draw them on the head, on the look's own face and in its
+  colours, a few a frame, and kept by what they show (`drawn`). Every other
+  choice is a cell of a sheet rendered beforehand by the game's own renderer
+  (`npm run quiddleicons`: `ICONS` says each key's look and framing;
+  `data/textures/UI/quiddle/<key>.png`, 8 cells of 128 px to a row). **Run it
+  after a change to the shapes or their textures**, or the pictures show them
+  as they were.
+- **The figure** turns slowly in the whole view and is framed for what is
+  being chosen (`VIEWS`): the face from the front for eyes, brows, mouth and
+  face wear, three-quarter for hair, nose and hats, from the side for ears,
+  the feet, the hands, from behind for the back. "Whole figure" steps back;
+  drag, or ↺ ↻, turns it.
+- **Surprise me** and each tab's **Shuffle** choose as `randomQuiddleLook`
+  does with `free` (any colour, any face, anything worn that goes with the
+  gender: `QUIDDLE_ONLY`); a Shuffle keeps the gender and changes only its
+  tab's choices. Changing the hair's colour changes the brows' with it, if they
+  were the same.
+- **A controller**: LB / RB step through the tabs, LT / RT turn the figure, the
+  ring moves over pictures, patches and sliders (left / right move a slider).
+
 
 ---
 
@@ -4557,19 +4960,20 @@ New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 
 | Command | What it does |
 |---|---|
-| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
+| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
 | `npm run bench:load` | Saves 225 chunks of real terrain, then times a cold re-open against generating them fresh. |
 | `npm run bench:pipeline [radius] [seed]` | Times each worker stage (generate, compress, mesh blocky/smooth, section connectivity, light) on real terrain and prints a hash of each stage's output — compare hashes before and after an optimisation to prove it changed nothing else. |
 | `npm run bench:render [scenario …]` | Runs the real game on the real GPU (headless, vsync and frame cap off) and prints fps, frame-time percentiles, main-thread tick time, draw calls, heap and shadow redraws for each graphics preset, a thunderstorm, the Normal preset with twenty mobs round the camera (`mobs`: how many were posed, and how often the whole shadow map was copied for them) a fly-over that streams terrain in, and a walk (`walk`: on foot in Survival at the Normal preset, round a slow circle among a dozen mobs, by a made-up controller: the body, the hands, footsteps and the land streaming in as a player has them). `preset+key=value` changes one setting (`normal+shadows=off`) to price it, and `fly+key=value` and `walk+key=value` do the same for those. `BENCH_PROFILE=1` adds a main-thread CPU profile with the longest busy stretches, `BENCH_UNMIN=1` serves unminified Three.js so the profile names its functions, `BENCH_TRACE=1` breaks down every main-thread task over `BENCH_TRACE_MS` (50), and `BENCH_VSYNC=1` keeps 60 Hz pacing — the test for hitches as a player sees them, since with the cap off the main thread stalls waiting for the GPU — and `BENCH_EVAL="window.__wwMemory()"` prints, after each scenario, where the world's memory is (voxels, light volumes, chunk geometry on the GPU) and how many chunk meshes are visible. Laptop results swing with heat and background load: compare runs made in one session, and prefer `BROWSER=<chrome.exe>` — headless Edge can be marked hidden (no frames) when the display is off. |
 | `npm run map -- [--seed N] [--x X --z Z] [--size S] [--px P] [--mode height/biome/slice]` | Draws a seed's world from above (heights with hill shading, or biome colours) and prints the land/sea/lake/river and biome shares; `slice` cuts a vertical section through real generated chunks (caves, strata, ores, water). No browser. |
-| `npm run mobshots -- [--only cow,quiddle] [--out dir] [--clay]` | Stands the mob models on a stage (`test/mob_viewer.html`, real GPU) and screenshots each from all round (painted, and in plain clay to judge the shapes), square on from the side, the front and above, in its variants, through a stride at a walk and at a run, and in its poses (grazing, looking round, striking, falling, swimming, dead). `--clay` draws every shot unpainted. Open `/test/mob_viewer.html?model=cow` through the dev server to turn one by hand. |
-| `npm run mobtex` | Repaints `data/textures/entities/*.png` from the model definitions (see *Mobs*). |
+| `npm run mobshots -- [--only cow,quiddle] [--out dir] [--clay]` | Stands the mob models on a stage (`test/mob_viewer.html`, real GPU) and screenshots each from all round (painted, and in plain clay to judge the shapes), square on from the side, the front and above, in its variants, through a stride at a walk and at a run, and in its poses (grazing, looking round, striking, falling, swimming, dead). `--clay` draws every shot unpainted. `--review [--only sweater-grey,vest-grey,…,hair,hands]` renders five people (a grey bearded man in a jumper, an auburn one, a woman in a dress, blue overalls, a waistcoat and a cap) from the front, three-quarter, both profiles, the back and three-quarter back, above eye level, below it, across a field and up close, then every head of hair bare and under each hat from front, side and back, the beards, and the hands; `--custom <file.json>` renders any `[{ name, list, opts }]` as `window.show` takes them. Open `/test/mob_viewer.html?model=cow` through the dev server to turn one by hand. |
+| `npm run mobtex [-- --only quiddle_hat]` | Repaints `data/textures/entities/*.png` from the model definitions (see *Mobs*); `--only` repaints just the files whose names hold that text. Shared out among a process a core (`--serial`: one): about a minute and a half on a laptop's 12 threads, most of it the Quiddle's 267 layers (`tools/quiddle_textures.mjs`); writes `layers.json` beside them. |
+| `npm run quiddleicons [-- --only hair,hat]` | Renders the Character screen's pictures of every choice that is a shape (`tools/gen_quiddle_icons.mjs`, real GPU, about 15 s). Run it after `mobtex`. |
 | `npm run menuscene [-- --all] [--out file.glb]` | Bakes the place behind the menus (`data/menu/scene.glb`) from the game's own terrain: prints how much of it was kept, and where the figure and each animal was put — with a warning for one on a slope, or whose feet cannot be seen from its view. About half a minute. See *The place behind the menus*. |
 | `npm run itemtex [-- name …]` | Repaints the item icons, 64 × 64 (`tools/gen_item_textures.py`; Python with Pillow and numpy). See *Item icons*. |
 | `npm run sounds [-- name …] [--wav]` | Makes the sounds in `data/sounds/` (see *Sound*); `WW_SOUND_OUT=<dir>` writes somewhere else to listen first. |
 | `npm run blocktex [-- name …]` | Repaints the block textures (`tools/gen_block_textures.py`; Python with Pillow and numpy). See *Block System*. |
 | `npm run decor` | Writes the blocks that come in families, with their items and recipes (`tools/gen_decor.mjs`); `npm run decortex [-- name …]` paints their textures. See *Blocks that are not cubes*. |
-| `npm run test:decor` | The real game (the screenshot tool, on the GPU) with `test/decor.live.js` run in its page: a player who looks at things and uses them, through a made-up controller — so **no pointer lock, and nobody's mouse is taken**. A door opened, looked through and shut — with its own sounds, and a gate's — put down with its top and broken as one; slabs low, high and made whole; stairs and a wall slab turned right; a chair (which rests the player); an open curtain shut through its gap; a bed slept in at night and by day — the clock cut forward a step at a time, waking at sunrise and at sunset, energy, health and hunger as they should be, and a sapling grown meanwhile; a pot planted; a cake bitten; a ladder that comes down with its wall; a bucket emptied, the water running, and draining when it is taken up; a fire lit, spreading and burning out; a bomb and its crater; a sapling grown; stairs walked up, a ladder climbed, a fence not jumped; the map. The last line says how many failed. `--eval-file <js>` runs any such script before a screenshot. |
+| `npm run test:decor` | The real game (the screenshot tool, on the GPU) with `test/decor.live.js` run in its page: a player who looks at things and uses them, through a made-up controller — so **no pointer lock, and nobody's mouse is taken**. A door opened, looked through and shut — with its own sounds, and a gate's — put down with its top and broken as one; slabs low, high and made whole; stairs and a wall slab turned right; a chair (which rests the player); an open curtain shut through its gap; a bed slept in at night and by day — the clock cut forward a step at a time, every two seconds or less, by different amounts, each time with the screen fully dark, waking at sunrise and at sunset, energy, health and hunger as they should be, and a sapling grown meanwhile; a pot planted; a cake bitten; a ladder that comes down with its wall; a bucket emptied, the water running, and draining when it is taken up; a fire lit, spreading and burning out; a bomb and its crater; a sapling grown; stairs walked up, a ladder climbed, a fence not jumped; the map. The last line says how many failed. `--eval-file <js>` runs any such script before a screenshot. |
 | `npm run shots -- [--seed N] [--only a,b] [--preset normal/far/classic] [--far chunks] [--terrain blocky] [--mobs] [--pitch r] [--cull-check]` | Finds a mountain range, river valley, lake, coast, fjord and a dozen biomes on the seed's geography, flies the real game (GPU) to each, and screenshots it (into the system temp folder unless `--out` says otherwise); reports each view's load time and draw calls. `panorama`, `far-range` and `edge` look into the distance, for Far Terrain (`--far` overrides the preset's: normal 16, far 64, classic off). `sky` looks up from over the trees: with `--weather <type>`, `--hours <0-24>` and `--clouds fast|fancy` it is the way to look at the clouds. `--eval "<js>"` runs something in the page before each picture (open a menu, stand a mob in front of the camera, say something in the chat). `--mobs` stands one of every mob in front of each view. `--cull-check` draws each view — and looking down from it, and from inside the caves under it — with and without leaving out what the camera cannot see, and fails if a patch of pixels differs or more pinholes open onto the sky (see *What the camera cannot see*; best with `--preset classic`). |
 | `npm run test:online:e2e` | Two real games in a headless browser, one world, through a stand-in for Ably (`test/fakeAbly.mjs`, in the test's own process; each page reaches it over a WebSocket) and with a made-up key: two of the game's own servers (the host's machine and the guest's), the host's world opened online from the game, joined by the code, and checks that each sees the other, that what the host had built reaches the guest, that building goes both ways, that what each says in the chat reaches the other, that a guest's command is refused until the host makes them an operator and is then run by the host's game (the clock, a player's mode, what they are handed), that the host's lightning strikes the same place in the guest's game and its tornado stands where the host's does, that a blow from one player hurts the other in their own game and does not once the host has turned PvP off, that each game knows who the operators are, that a block out of reach is put back, and that the guest's place and far-off building are kept on the host's disk. Also that Ably's real SDK loads in the page. `npm test` runs `test/online.test.mjs`: the token service (its signing checked against Ably's own SDK) and rooms of two to four games. `npm run test:online:live` asks the same of Ably itself — three games in a room, and everything a guest's token must be refused — with a key in `WW_ABLY_KEY` (it is not part of `npm test`: it needs the key and the network, and spends a few hundred messages). |
 | `npm run test:smoke` | Boots the server, drives the real game in headless Edge/Chrome into a smooth world (the default) and then one switched to blocky, and fails on any console error, page exception, failed request, or a world loading in the wrong terrain style. Then (`update-ui.test.mjs`) the question about an update through its answers: asked before the title, Not Now, the download page, a download followed to its install, and online play off meanwhile. Then (`releasenotes-ui.test.mjs`, which tells the server to be the version `ReleaseNotes.txt` names: `WW_APP_VERSION`) the release notes: up by themselves for a newer version than was played last, not again, not for an older one, and from Settings. Then (`worldfile-ui.test.mjs`) the list of worlds: a world made behind the page's back turns up by itself, an unchanged list is not drawn again, Export asks where and writes the file, Import World scans a file and adds it only on Yes. Then (`play.test.mjs`, on `playHarness.mjs`) the game played with a mouse and keys in a flat survival world, **with the pointer really locked** — headless Chromium gives pointer lock to a focused page, and keys sent through the debugger take the browser's own path, Esc included: a click takes the pointer; the inventory closed by its button, by Esc and by E goes back to playing and not to the pause menu; dying shows no pause menu and Respawn plays on; armor goes only where it is worn; a recipe stays chosen through crafts and a table makes what hands do; a chest opens as storage, keeps what is put in it on the server and spills it when broken; a pickaxe is no quicker through wood and an axe is; a penned pig cannot be struck through its wall, nor built into. Set `BROWSER=<path>` to pick the browser, and `SMOKE_SHOTS=<dir>` to save a screenshot of each world. |
@@ -4646,16 +5050,17 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 |---|---|---|
 | Lighting | Moving sun/moon, propagated sky and block light (torches, lanterns, lamps), held light, weather tint, eye adaptation | Coloured block light (one warm colour for now), dim dropped-item sprites, light for dropped torches |
 | Weather | Visual + audio + light gameplay (ice, wind, lightning, tornado pull) | Snow accumulating on the ground, lightning fires, tornado block damage |
-| Water | Sources, flows of seven levels and falls; it drains when its source goes; drawn as one sloping sheet | It does not push what is in it, and nothing floats. It does not seek the nearest way down: it spreads evenly. A flow stops at the edge of the loaded land until something there changes. Every game works it out for itself, so two players can for a moment see different water; a block of it a guest's game made and the host's did not is put right only by the next change near it. No sound of its own when it runs |
+| Water | Sources, flows of seven levels and falls; it drains when its source goes; drawn as one sloping sheet; with Surfaces on Detailed it reflects the sky and clouds, ripples, runs, foams and glints | Detailed water reflects only the sky and the clouds: no terrain, no mobs (nothing reads the depth buffer or the screen). Nor does it read depth for how deep it is: a shallow beach and a deep sea are the same colour looked at from the same angle, and there is no foam along a shore. Flowing water's ripples follow each block's own slope, so they turn block by block. The waves are shading only: the surface does not move. It does not push what is in it, and nothing floats. It does not seek the nearest way down: it spreads evenly. A flow stops at the edge of the loaded land until something there changes. Every game works it out for itself, so two players can for a moment see different water; a block of it a guest's game made and the host's did not is put right only by the next change near it. No sound of its own when it runs |
 | Blocks that are not cubes | Slabs, wall slabs, stairs, fences, walls, gates, doors, ladders, beds, furniture, paintings, curtains, bunting, pots, plants: 290 blocks in families, one description for drawing, collision and the crosshair | A fence does not join a wall slab; a sofa's corner is one sofa turned, not a corner piece of its own. Put down against the top of a lower slab, a block goes in the block above, with a gap. What a model hides of its neighbours' faces is still drawn (a little overdraw). In a smooth world the ground under a slab or a fence is squared off, as under any block |
 | Fire, bombs, trees | Run by the game of the player nearest; fire spreads and burns out, bombs chain, saplings grow | Nothing burns or grows where no player is within 56 blocks. A blast's crater is the same ragged ball whatever it is in (no block resists it but bedrock and water). No smoke, no sparks; the explosion borrows the thunder. A fire can take a forest: only rain, water or running out of things to burn stops it |
-| Beds, chairs, the map | A bed is lain in and a chair sat in, for real; a bed is a respawn point, and sleeping in it cuts the clock forward an hour every few seconds, with the world brought up to the new time; a seat rests whoever sits in it; a map shows the generated land with markers | A cut brings forward water, fire, saplings, bombs, dropped items, the weather and the clouds in full, but the mobs only by their last `FAST_MOST` (30) seconds — a sleeper wakes to animals that have wandered half a minute, not a night; and only round this game's player. There is no farmland, nor anything else that grows but saplings. Lying down, the body's shading takes its light as if it stood up. Mobs do not sit. The map does not show what players have built or dug, has no names on it, and is drawn afresh each time it is opened |
+| Beds, chairs, the map | A bed is lain in and a chair sat in, for real; a bed is a respawn point, and sleeping in it cuts the clock forward an hour or so every second or two, with the eyes shut, with the world brought up to the new time; a seat rests whoever sits in it; a map shows the generated land with markers | A cut brings forward water, fire, saplings, bombs, dropped items, the weather and the clouds in full, but the mobs only by their last `FAST_MOST` (30) seconds — a sleeper wakes to animals that have wandered half a minute, not a night; and only round this game's player. There is no farmland, nor anything else that grows but saplings. Lying down, the body's shading takes its light as if it stood up. Mobs do not sit. The map does not show what players have built or dug, has no names on it, and is drawn afresh each time it is opened |
 | Hands | Put away for now (`SHOW_HANDS`): they did not look right. When on, the player's own hands in first person, from the body's arms | How they should look; nothing is held in them (what is in the hotbar is not shown); no hand animation for eating or drawing the bow, only the swing |
+| Quiddle look | A carved and painted figure (2026-11-01, after `QuiddleFake/`, then given more detail the same day, and a Mii-like editor on 2026-11-02): a round head with a brow, cheekbones and a chin, a plain body about four and a half heads tall whose thighs come out of its hips, hands with fingers, rounded shoes, garments painted with their seams, pockets and stitching. 54 choices (see *Models*): gender and build; face shape, nose, ears; eyes, brows and mouth drawn on the head in many shapes, moved and sized by sliders; marks and make-up; 30 heads of hair, beards, moustaches; tops, coats, bottoms, shoes, gloves, hats, glasses and masks, neckwear and things worn on the back, each in a colour of its own | Seven expressions, each drawn once a look (a blink, happy, angry, hurt, surprised, talking): a face goes from one to the next at once, with nothing in between, and nothing moves on it but that. Talking is the mouth open and shut in time, not shaped to the words. A smile now and then is all a villager does of its own; a player's face shows only what the game knows (hurt, asleep, talking), not what they feel. The expressions take a moment to be drawn for a new look (a few milliseconds a frame), and until then it shows its face as it is. The Character screen's pictures of shapes are rendered beforehand in fixed colours (the face's are drawn in the look's own). A look costs a texture of about 2.7 MB (3.6 with its smaller levels) and drawing its face 10–30 ms, and its six expressions as much again, spread over frames; the heaviest look is 6,323 vertices (an average villager 3,550). Wings are stiff and a long cloak can be stepped through at a run; glasses keep to the eyes' height, not their spacing; a face mask is drawn over a full beard, which comes through it. The afro is a big round mass, not a tall one, and covers the ears. Spikes, blades and tufts are cones and sweeps, all alike in their kind; a mohawk is jagged along its top, not combed into one smooth fin. Every hat flattens the hair under it, a headband too. Garments are painted on the body; only belts, hems, collars, cuffs, turn-ups and skirts are shapes, so a T-shirt's sleeve and a shirt's cuff have no edge of their own. Only long hair and a ponytail swing; the rest moves rigidly with the head. Sitting in a skirt, the knees come through its front, and at full stride the back leg shows through a long skirt for a frame (its middle hangs from the hips; draping it would need a bone of its own). Curly hair is a mass with bumps, not curls. A look's colours can clash: nothing stops pink trousers under an orange jumper (villagers keep to plainer dyes). The first-person hands (`SHOW_HANDS`, off) were not looked at: `HOLD.eye` was only moved with the eyes. A villager is 3,450 vertices and poses in about 2.6 times a cow's time — more than any Quiddle before it. Sitting, the crease where a thigh leaves the hip is ragged at the side; the top of a T-shirt's sleeve still reads as a cap on the shoulder. Hair and hats are 12 texels a px, the body 16: a hat is a little softer than the coat under it. Judged from the review shots (`npm run mobshots`, `-- --review`) and the Character screen, not yet from playing with it |
 | Structures | Hardcoded builders (trees, plants, boulders, a house), frequencies per biome | GamePack-defined structure blueprints; villages |
 | Mobs | Six kinds with jointed, skinned limbs, variants, and gaits that plant their feet; A* paths, jumps, no walking into pits; passive or defensive; voices; struck where their bodies are; kept with the world when left behind; hurt by falls; pushed by whoever they stand in, and pushing | A push only moves bodies apart, by their boxes (a cow's is shorter than the cow); a player in another game pushes a mob from where that game last heard they were. A fall hurts by its height alone: nothing softens it but water (no hay bale, no slowing fall). A mob left behind wakes idle (what it was doing is not kept), and one in a chunk a guest never loads waits there. Hands that hold things (a player's too: what they hold is not shown); ears and tails that hang by their weight; a gallop; feet that find the height of the ground on a slope (they are placed on the level the mob stands at); spawning by biome (`spawnRules.biomes` is not enforced yet); herds that keep together; Quiddle villages, trades and talk; mobs that are hostile unprovoked |
 | Playing together | Split screen (2–4, a controller each) and other machines on the network, in one session a world; blocks, players, chests, the mobs (each run by the game of the player nearest it), and the host's clock and weather are shared | A mob changing hands starts afresh in its new game: what it was doing (fleeing, a fight) is forgotten, and its health is the only thing it brings. Two players moving things in one chest in the same instant can cross: the later word stands. Dropped items are each game's own (a mob's drops go to whoever killed it; what a player throws down the others do not see). Each pane of a split screen is a whole game — its own chunks, meshes and workers — so two cost twice the memory. When the host leaves, the session ends. Chat needs a keyboard: a split screen's further panes, which are a controller each, can read it and not write it |
 | Dying | The death screen, then Respawn at the world's spawn | "Your things are lying where you fell" is not true yet: armor is dropped, and a `_death_pack_` item in place of everything else, which holds nothing (`EntityManager.spawnDeathPack`) — what was carried is lost |
-| Menu scene | A model baked from real terrain (19 MB, 490 thousand triangles): two views of it and the way between them | Only what those cameras see is in it, so a new view means a new bake, and a screen wider than 16:9 is cropped, not widened. One afternoon's light: no weather, no shadows, still water. The animals graze but do not walk. It does not follow the game: after a change to the generator, the mesher or a block texture it goes on looking as the game did until it is baked again |
+| Menu scene | A model baked from real terrain (19.5 MB, 490 thousand triangles): two views of it and the way between them | Only what those cameras see is in it, so a new view means a new bake, and a screen wider than 16:9 is cropped, not widened. One afternoon's light: no weather, no shadows, still water. The animals graze but do not walk. It does not follow the game: after a change to the generator, the mesher or a block texture it goes on looking as the game did until it is baked again |
 | Sound | Footsteps, blocks, animals, ambience and rain from files made by a script; wind and thunder made as they happen; menu music | The voices are built, not recorded (a cow is a larynx and a mouth in arithmetic): recordings dropped in under the same names replace them. No music in the world itself. Nothing is muffled by walls; other players' footsteps are not heard |
 | World generation | Continents, mountain belts, rivers and creeks at sea level, elevated lakes, fjords, cliffs, mesas, 28 biomes chosen after the terrain, six kinds of cave | Waterfalls (rivers all run at sea level, so none are needed yet — a spring feature would add them; water itself now falls); small plants are by ground and biome name in code (`SMALL_PLANTS`), not in the biome files, and existing chunks do not gain them; per-biome grass tint; mobs spawning by biome (entity `spawnRules.biomes` is not enforced yet) |
 | Far terrain | The geography as a heightfield, with trees and buildings as boxes in the two nearest levels (thinned in woods) and the surfaces of chunks the player has changed; no caves or overhangs; a river narrower than a cell shows only where a sample falls in it; a new level of detail pops in when tiles swap, and trees become a tinted canopy at the third level | Blend (geomorph) between levels; a changed chunk shows only its highest blocks (a bridge is a wall down to the ground) |

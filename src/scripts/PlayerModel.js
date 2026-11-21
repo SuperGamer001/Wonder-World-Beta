@@ -19,12 +19,18 @@
 
 import { MobModels } from './MobModels.js';
 import { GAITS } from './engine/MobAnim.js';
+import { DEFAULT_LOOK } from './engine/QuiddleLooks.js';
 
-/** The look a new player starts with. */
-export const DEFAULT_SKIN = { sex: 0, build: 1, arms: 1, legs: 1, height: 2, skin: 1, outfit: 0, eyes: 0, hair: 0, hairColor: 0 };
+/** The look a new player starts with: a green tunic, tan trousers, brown boots. */
+export const DEFAULT_SKIN = DEFAULT_LOOK;
 
-/** A skin with every choice in range (anything missing or wrong is the default's). */
+/**
+ * A skin with every choice in range (anything missing or wrong is the
+ * default's). A look saved by an older version is first put in the choices
+ * there are now (QuiddleLooks: upgradeQuiddleLook).
+ */
 export function cleanSkin(raw, model) {
+    if (model.upgrade) raw = model.upgrade(raw);
     const out = {};
     for (const [k, n] of Object.entries(model.variants)) {
         const v = Number(raw?.[k]);
@@ -83,13 +89,18 @@ export class PlayerModel {
         this.mesh.visible = inView || shadow;
     }
 
-    /** How tall this player stands, blocks. */
-    get height() { return 1.81 * this.inst.scale; }
+    /** How tall this player stands, blocks: the top of the head and its hair (MobModelDefs: the crown of QUIDDLE_HEAD, and the mass of short hair over it). */
+    get height() { return 1.83 * this.inst.scale; }
 
     /** A sphere round the body for the shadow mapper: [x, y, z, radius] into `out` at `o`. */
     caster(out, o) {
         const s = this.mesh.geometry.boundingSphere, p = this.mesh.position;
         out[o] = p.x; out[o + 1] = p.y + s.center.y; out[o + 2] = p.z; out[o + 3] = s.radius;
+    }
+
+    /** Something said: the mouth moves for as long as it would take to say it. */
+    say(text) {
+        if (this.inst) this.inst.anim.talk = Math.min(4, 0.7 + String(text).length * 0.055);
     }
 
     /** Begin a blow (the right arm drawn back and thrown). False if one is still under way. */
@@ -136,6 +147,7 @@ export class PlayerModel {
             off = s.lie ? 0 : wrap(look - this.bodyYaw);
 
             a.time += dt;
+            if (a.talk > 0) a.talk = Math.max(0, a.talk - dt);
             a.move = ease(a.move, Math.min(1, s.speed / WALK), 10, dt);
             a.run = ease(a.run, Math.min(1, Math.max(0, (s.speed - WALK) / (SPRINT - WALK))), 6, dt);
             const gait = GAITS.quiddle;
