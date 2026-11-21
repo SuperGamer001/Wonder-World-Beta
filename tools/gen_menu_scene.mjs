@@ -52,7 +52,6 @@ import { TerrainGenerator } from '../src/scripts/workers/TerrainGenerator.js';
 import { GreedyMesher }     from '../src/scripts/workers/GreedyMesher.js';
 import { SmoothMesher }     from '../src/scripts/workers/SmoothMesher.js';
 import { computeSkylight }  from '../src/scripts/workers/Skylight.js';
-import { SMOOTH_REACH }     from '../src/scripts/engine/SmoothShape.js';
 import { UV_SCALE, NO_LAYER } from '../src/scripts/engine/MeshFormat.js';
 import { BLOCK_FACE_MAP, blockTextureLayers } from '../src/scripts/engine/BlockTextures.js';
 import { SKY_MAX, SKY_FALLOFF, SKY_MIN } from '../src/scripts/engine/Sun.js';
@@ -191,13 +190,13 @@ let trisIn = 0, trisOut = 0;
 const t1 = performance.now();
 for (const [cx, cz] of wanted) {
     const c = chunks.get(key(cx, cz)), v = voxels.get(key(cx, cz));
-    const nb = {}, corners = {}, far = CHUNK_SIZE - SMOOTH_REACH;
+    const nb = {}, diag = {};
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) nb[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
     for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        corners[key(dx, dz)] = chunks.get(key(cx + dx, cz + dz)).cornerBlock(dx > 0 ? 0 : far, dz > 0 ? 0 : far, SMOOTH_REACH);
+        diag[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
     }
     const yRange = { min: c.minFilledY, max: c.maxFilledY };
-    const geo = mesher.meshGroup(v, nb, ALL_FACES, yRange, smooth.prepare(v, nb, corners, yRange));
+    const geo = mesher.meshGroup(v, nb, ALL_FACES, yRange, smooth.prepare(v, nb, diag, yRange));
 
     // The sky light round this chunk, as the game's shader reads it: half a block out along the normal.
     const views = [], minY = [], maxY = [];

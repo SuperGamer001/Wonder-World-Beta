@@ -10,8 +10,20 @@
 - Your look from the last version is carried over as closely as it can be.
 - On a controller, LB and RB move between the Character screen's tabs, and LT and RT turn your Quiddle.
 
+### Terrain
+- Rebuilt how smooth terrain is shaped. The ground never reaches outside its own blocks, and on level ground placing or digging a block only changes the blocks right next to it.
+- Hillsides are smooth slopes instead of stairs: where the steps in the ground are close together, the ground runs in one even slope from each step to the next, and everywhere else the edge of every step is a gentle ramp instead of a steep drop. Diagonal slopes are smoother too.
+- Placing a block or digging a hole close to a step in a slope blends it into the slope. Elsewhere, blocks you place and holes you dig only change the ground right next to them. Small builds keep their shape, and wider platforms keep a flat top with gently rounded edges.
+- Every block of ground you put down shows: a single block on flat ground is a round mound as tall as the block, and walls and ridges one block wide stand their full height.
+- Steps in the ground are rounded slopes that meet the ground above and below smoothly, and a staircase of one-block steps is one even slope.
+- Holes you dig are rounded bowls.
+
+### Saving
+- Fixed builds not being saved at long render distances: a world's first save at render distance 16 was too large for the game to send, so nothing in it was kept. This happened every time in Flat worlds. Builds that were lost this way cannot be brought back.
+
 ### Water
 - The surface of water now sits a little lower than the top of its block.
+- Water now meets the shore smoothly: its surface runs on over a sloping beach until the ground rises out of it, with no edges of water floating beside the land.
 
 ### Beds
 - Sleeping is quicker: time moves on every second or two, by a slightly different amount each time.

@@ -16,6 +16,7 @@
  */
 import { OnlineSession, OnlineAuth, OnlineWorldClient, OnlineError } from './engine/net/OnlineSession.js';
 import * as codec from './engine/net/ChunkCodec.js';
+import { gentleRadius } from './engine/SmoothShape.js';
 import { contentHash, cleanCode, showCode, HARD_MAX_PLAYERS, PROTOCOL } from './engine/net/OnlineProtocol.js';
 
 const HERE = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : 'http://127.0.0.1:3000';
@@ -98,6 +99,7 @@ function describe(world) {
         seed: world.seed,
         worldGen: world.worldGen ?? 1,
         terrainStyle: world.terrainStyle === 'smooth' ? 'smooth' : 'blocky',
+        gentleRadius: gentleRadius(world.gentleRadius),
         gameMode: ['SURVIVAL', 'CREATIVE', 'SPECTATOR'].includes(world.gameMode) ? world.gameMode : 'SURVIVAL',
         difficulty: ['PEACEFUL', 'EASY', 'NORMAL', 'HARD'].includes(world.difficulty) ? world.difficulty : 'NORMAL',
         daylightCycle: world.daylightCycle !== false,
@@ -163,7 +165,7 @@ export const online = {
         const w = this.session?.world;
         if (!w) return null;
         return {
-            id: 'online', online: true, name: w.name, seed: w.seed, worldGen: w.worldGen, terrainStyle: w.terrainStyle,
+            id: 'online', online: true, name: w.name, seed: w.seed, worldGen: w.worldGen, terrainStyle: w.terrainStyle, gentleRadius: gentleRadius(w.gentleRadius),
             gameMode: w.gameMode, difficulty: w.difficulty, daylightCycle: w.daylightCycle, weather: w.weather,
             ...(w.flat ? { worldType: 'flat', flat: w.flat } : {}),
         };

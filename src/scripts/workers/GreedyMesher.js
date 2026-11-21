@@ -485,6 +485,8 @@ export class GreedyMesher {
         smooth?.emit?.(opaque);
         if (models && yMax >= yMin) this._emitModels(voxels, yMin, yMax, opaque, smooth);
         if (extra?.fluids && yMax >= yMin) this._emitFluids(voxels, yMin, yMax, transp, smooth ? smooth.occ : this._solid);
+        // Smooth worlds: standing water carried on over the ground of its shore, as far as that is under it.
+        if (smooth?.shore && yMax >= yMin) smooth.shore(transp);
         const sections = this._sortSections(opaque);
         this._orderTranslucent(transp);
 

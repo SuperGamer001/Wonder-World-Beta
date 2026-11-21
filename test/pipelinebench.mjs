@@ -18,7 +18,6 @@ import { TerrainGenerator } from '../src/scripts/workers/TerrainGenerator.js';
 import { GreedyMesher }     from '../src/scripts/workers/GreedyMesher.js';
 import { SmoothMesher }     from '../src/scripts/workers/SmoothMesher.js';
 import { computeSkylight }  from '../src/scripts/workers/Skylight.js';
-import { SMOOTH_REACH }     from '../src/scripts/engine/SmoothShape.js';
 import { connectivityOfRows } from '../src/scripts/engine/Visibility.js';
 
 const R    = Number(process.argv[2] ?? 2);
@@ -83,12 +82,8 @@ const job = ([cx, cz]) => {
     const c = chunks.get(key(cx, cz));
     const nb = {};
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) nb[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
-    const corners = {};
-    const far = CHUNK_SIZE - SMOOTH_REACH;
-    for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        corners[key(dx, dz)] = chunks.get(key(cx + dx, cz + dz))
-            .cornerBlock(dx > 0 ? 0 : far, dz > 0 ? 0 : far, SMOOTH_REACH);
-    }
+    const corners = {};   // the diagonal chunks, whole (as the worker hands them to the smooth mesher)
+    for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) corners[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
     return { v: voxels.get(key(cx, cz)), nb, corners, yRange: { min: c.minFilledY, max: c.maxFilledY } };
 };
 const jobs = inner.map(job);

@@ -35,7 +35,6 @@
 
 import { ChunkData, CHUNK_SIZE, CHUNK_SHIFT, CHUNK_MASK, CHUNK_SIZE_Y } from './ChunkData.js';
 import { WorldState }            from './WorldState.js';
-import { SMOOTH_REACH }          from './SmoothShape.js';
 
 const MAX_DISPATCH = 32;  // max new jobs queued per update() call
 
@@ -77,25 +76,6 @@ function _collectDiagonals(world, cx, cz, transferList) {
         transferList.push(snap.palette.buffer, snap.indices.buffer);
     }
     return diagonals;
-}
-
-/**
- * Smooth worlds only: the SMOOTH_REACH × SMOOTH_REACH columns of each diagonal
- * chunk nearest this chunk's corner. Smooth surfaces near a chunk corner read
- * voxels in the diagonal chunk; without them the two chunks would disagree
- * there and leave a crack.
- */
-function _collectCorners(world, cx, cz, transferList) {
-    const corners = {};
-    const far = CHUNK_SIZE - SMOOTH_REACH;
-    for (const [ddx, ddz] of DIAGONAL_OFFSETS) {
-        const nc = world.getChunk(cx + ddx, cz + ddz);
-        if (!nc?.generated) continue;
-        const block = nc.cornerBlock(ddx > 0 ? 0 : far, ddz > 0 ? 0 : far, SMOOTH_REACH);
-        corners[`${ddx},${ddz}`] = block;
-        transferList.push(block.buffer);
-    }
-    return corners;
 }
 
 export class ChunkManager {
@@ -302,22 +282,24 @@ export class ChunkManager {
         const cz = wz >> CHUNK_SHIFT;
         this.markDirty(cx, cz);
 
-        // How far a voxel's influence reaches across a seam: only the boundary
-        // faces in blocky worlds, SMOOTH_REACH blocks of shapes in smooth ones.
-        const m  = this.smooth ? SMOOTH_REACH : 1;
+        // Smooth worlds: a slope's shape reaches SMOOTH_REACH (16) blocks —
+        // into every chunk round it, which are all meshed again (with their
+        // light).
+        if (this.smooth) {
+            for (const [ddx, ddz] of ALL_OFFSETS) this.markDirty(cx + ddx, cz + ddz);
+            return;
+        }
+        // Blocky worlds: only the faces on a seam the edit is on.
         const lx = wx & CHUNK_MASK;
         const lz = wz & CHUNK_MASK;
-        const ex = lx < m ? -1 : lx >= CHUNK_SIZE - m ? 1 : 0;
-        const ez = lz < m ? -1 : lz >= CHUNK_SIZE - m ? 1 : 0;
+        const ex = lx < 1 ? -1 : lx >= CHUNK_SIZE - 1 ? 1 : 0;
+        const ez = lz < 1 ? -1 : lz >= CHUNK_SIZE - 1 ? 1 : 0;
         if (ex) this.markDirty(cx + ex, cz);
         if (ez) this.markDirty(cx, cz + ez);
-        // Smooth worlds: near a corner, the diagonal chunk's shapes read it too.
-        if (this.smooth && ex && ez) this.markDirty(cx + ex, cz + ez);
         // Sky light from the edit reaches SKY_MAX blocks — into every neighbour
         // at any position in a 16-wide chunk. Relight the ones not re-meshed above.
         for (const [ddx, ddz] of ALL_OFFSETS) {
-            const remeshed = (ex && ddx === ex && ddz === 0) || (ez && ddz === ez && ddx === 0) ||
-                             (this.smooth && ex && ez && ddx === ex && ddz === ez);
+            const remeshed = (ex && ddx === ex && ddz === 0) || (ez && ddz === ez && ddx === 0);
             if (!remeshed) this._requestLight(cx + ddx, cz + ddz);
         }
     }
@@ -445,9 +427,8 @@ export class ChunkManager {
             xfer.push(self.palette.buffer, self.indices.buffer);
             const neighbors = _collectNeighbors(this.world, cx, cz, xfer);
             const diagonals = _collectDiagonals(this.world, cx, cz, xfer);
-            const corners   = this.smooth ? _collectCorners(this.world, cx, cz, xfer) : undefined;
             seq = this._lightSeq(chunk);
-            return { job: { type: 'meshChunk', cx, cz, chunk: self, neighbors, diagonals, corners }, xfer };
+            return { job: { type: 'meshChunk', cx, cz, chunk: self, neighbors, diagonals }, xfer };
         };
         this.pool.dispatch(
             build,

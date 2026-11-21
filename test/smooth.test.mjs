@@ -1,6 +1,8 @@
 // Smooth-terrain invariants: voxel bounds, watertightness (including across
 // chunk edges and corners), collision matching the rendered surface, the
-// Mesh/Solid interaction rules, and the shape of the smoothing itself.
+// Mesh/Solid interaction rules, the shape of the smoothing itself, the user's
+// four rules (SmoothShape.js: inside its own block; always shows; smooth; only
+// its neighbours) on random ground, and water carried over a shore.
 import { GreedyMesher }  from '../src/scripts/workers/GreedyMesher.js';
 import { SmoothMesher }  from '../src/scripts/workers/SmoothMesher.js';
 import { BlockRegistry } from '../src/scripts/engine/BlockRegistry.js';
@@ -11,7 +13,7 @@ import {
 } from '../src/scripts/engine/ChunkData.js';
 import {
     SmoothTerrain, SmoothField, buildKindTable, describeVoxel, newShape, surfaceGrid, gridHeightAt,
-    KIND_EMPTY, KIND_CUBE, KIND_MESH, SMOOTH_REACH, SMOOTH_SPREAD, SMOOTH_SAMPLES, SMOOTH_CREST,
+    KIND_EMPTY, KIND_CUBE, KIND_MESH, SMOOTH_REACH, SMOOTH_SAMPLES, SMOOTH_CREST, GENTLE_DEFAULT, GENTLE_MAX, SLOPE_SEEK, SMOOTH_EDIT_REACH,
 } from '../src/scripts/engine/SmoothShape.js';
 
 const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WATER = 5, GLASS = 28, BRICKS = 27;
@@ -92,16 +94,6 @@ function filledRange(v) {
     return max < 0 ? { min: 0, max: 0 } : { min, max };
 }
 
-/** Same layout as ChunkData.cornerBlock. */
-function cornerBlock(v, x0, z0) {
-    const R = SMOOTH_REACH, out = new Uint16Array(R * R * CHUNK_SIZE_Y);
-    for (let bz = 0; bz < R; bz++)
-        for (let bx = 0; bx < R; bx++)
-            for (let ly = 0; ly < CHUNK_SIZE_Y; ly++)
-                out[(bx + bz * R) * CHUNK_SIZE_Y + ly] = v[voxelIndex(x0 + bx, ly, z0 + bz)];
-    return out;
-}
-
 // Chunks -1..2 on both axes: the island's four plus a ring of empty ones, so
 // every meshed chunk has real neighbours rather than the solid sentinel.
 const chunks = new Map();
@@ -118,8 +110,7 @@ function meshChunk(cx, cz, faces = [0, 1, 2, 3, 4, 5]) {
     const corners = {};
     for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
         const c = chunks.get(`${cx + dx},${cz + dz}`);
-        const far = CHUNK_SIZE - SMOOTH_REACH;
-        if (c) corners[`${dx},${dz}`] = cornerBlock(c, dx > 0 ? 0 : far, dz > 0 ? 0 : far);
+        if (c) corners[`${dx},${dz}`] = c;
     }
     const yRange = filledRange(v);
     const ctx = smooth.prepare(v, nb, corners, yRange);
@@ -158,12 +149,11 @@ function segHit(o, d, tri) {
     return t > 0 && t < 1 ? t : -1;
 }
 
-// ── 1. Every smooth triangle stays inside its column, and the ground ────────
-// A triangle is over one block's footprint and reaches no higher than the top
-// of the voxel it belongs to. Where the ground leans it may go below that
-// voxel, into the ground it stands on — by less than two blocks.
+// ── 1. Every smooth triangle stays inside its own block (rule 1) ────────────
+// A triangle is over one block's footprint and within one level: the top of
+// the voxel it belongs to and its bottom.
 
-/** Count the triangles that leave their column or go two blocks below the voxel their top is in. */
+/** Count the triangles that leave the block they are drawn in. */
 function outOfBounds(tris) {
     let bad = 0;
     for (const tri of tris) {
@@ -172,7 +162,7 @@ function outOfBounds(tris) {
         const hi = Math.max(tri[1], tri[4], tri[7]), cyl = Math.ceil(hi - e) - 1;
         for (let k = 0; k < 9; k += 3) {
             if (tri[k]     < cxl - e || tri[k]     > cxl + 1 + e ||
-                tri[k + 1] < cyl - 2 - e ||
+                tri[k + 1] < cyl - e ||
                 tri[k + 2] < czl - e || tri[k + 2] > czl + 1 + e) { bad++; break; }
         }
     }
@@ -187,26 +177,21 @@ function outOfBounds(tris) {
         tris += list.length;
         bad  += outOfBounds(list);
     }
-    check('smooth triangles never leave their column', tris > 0 && bad === 0, `${tris} tris, ${bad} outside`);
+    check('smooth triangles never leave their own block', tris > 0 && bad === 0, `${tris} tris, ${bad} outside`);
 
-    // The dip itself, from the shapes: only below an open-topped voxel, only
-    // into Mesh ground under it, never two whole blocks, and never upward.
+    // The same from the shapes: every corner, every sample of the top and the
+    // bottom of every voxel is between the bottom of its block and the top.
     const kt = buildKindTable(reg);
     const f = new SmoothField(kt, islandBlock, false), ff = new SmoothField(kt, islandBlock, true);
     const s = newShape();
-    let dipped = 0, wrong = 0, deepest = 0;
+    let shaped = 0, wrong = 0;
     for (let x = 4; x < 28; x++) for (let z = 4; z < 28; z++) for (let y = BASE_Y - 1; y < BASE_Y + 16; y++) {
         if (kt[islandBlock(x, y, z)] !== KIND_MESH || !describeVoxel(f, ff, x, y, z, s)) continue;
-        const lo = Math.min(...s.top.c), hi = Math.max(...s.top.c);
-        if (hi > 1) wrong++;
-        if (lo >= 0) continue;
-        dipped++;
-        deepest = Math.min(deepest, lo);
-        if (lo <= -2 || kt[islandBlock(x, y + 1, z)] !== KIND_EMPTY || kt[islandBlock(x, y - 1, z)] !== KIND_MESH ||
-            (lo < -1 && kt[islandBlock(x, y - 2, z)] !== KIND_MESH)) wrong++;
+        shaped++;
+        const t = surfaceGrid(s.top, false).h, b = surfaceGrid(s.bot, true).h;
+        if ([...s.top.c, ...s.bot.c].some(c => c < 0 || c > 1) || t.some(h => h < 0 || h > 1) || b.some(h => h < 0 || h > 1)) wrong++;
     }
-    check('a surface dips only into the ground it stands on, by less than two blocks', dipped > 10 && wrong === 0,
-          `${dipped} voxels dip, deepest ${deepest.toFixed(3)}, ${wrong} wrong`);
+    check('no surface leaves its own block', shaped > 100 && wrong === 0, `${shaped} shaped voxels, ${wrong} outside`);
 }
 
 // ── 2. Watertight across chunk edges and the shared corner ──────────────────
@@ -581,69 +566,70 @@ function surfaceY(t, w, x, z, fromY) {
     }
     check('a staircase of one-block steps renders as one straight slope', worst < 1e-9,
           `worst deviation ${worst.toExponential(2)}`);
+}
 
-    // Where the slope starts it leaves the flat ground tangentially, instead of
-    // at a sharp 45 degree crease: the first rendered segment is much flatter.
-    const y0 = surfaceY(hillTerrain, hillWorld, 5.0, 8.5, top);
-    const first = SMOOTH_SAMPLES[1][1];   // first sample along a curved edge
-    const y1 = surfaceY(hillTerrain, hillWorld, 5 + first, 8.5, top);
-    const footSlope = (y1 - y0) / first;
-    check('a ramp meets flat ground tangentially', footSlope > 0 && footSlope < 0.6,
-          `slope of the first segment ${footSlope.toFixed(3)} (a crease would be 1)`);
+{
+    // A step nothing leans into — the edge of a platform too narrow for a
+    // ramp (five wide) — is a shoulder across the block that ends: it leaves
+    // the level ground below without a crease (its normal at the foot is
+    // straight up), rounds over onto the level ground above the same way, and
+    // is three quarters of the way up half way across — full, not a slope
+    // that sags.
+    const terrace = (x, y, z) => y <= (x >= 0 && x < 5 ? 1 : 0) ? DIRT : AIR;
+    const s = shapeIn(terrace, 0, 1, 0);
+    const g = s && surfaceGrid(s.top, false, true);
+    const w = g ? g.us.length : 0, mid = g ? (g.vs.length >> 1) * w : 0;
+    const foot = g ? g.n[(mid) * 3 + 1] : 0, topN = g ? g.n[(mid + w - 1) * 3 + 1] : 0;
+    const half = g ? gridHeightAt(g, 0.5, 0.5) : 0;
+    check('a terrace step meets the level ground at its foot and its top without a crease', foot > 0.9999 && topN > 0.9999,
+          `normal y at the foot ${foot.toFixed(4)}, at the top ${topN.toFixed(4)}`);
+    check('a terrace step stands three quarters high half way across', half > 0.75 && half < 0.8, `half way ${half.toFixed(3)}`);
 }
 
 // ── 5a. Diagonal slopes ──────────────────────────────────────────────────────
 // Worlds made of plain functions, read through a collider: what it reports is
 // what is drawn (checked above).
 
-/** A collider over a world given as fn(x, y, z) → block id, y in world coordinates. */
-function colliderFor(fn) {
+/** A collider over a world given as fn(x, y, z) → block id, y in world coordinates; `gentle`: the world's gentle-ground radius. */
+function colliderFor(fn, gentle = GENTLE_DEFAULT) {
     const fake = {
         editVersion: 0,
         getChunk: () => FAKE_CHUNK,
     };
-    const t = new SmoothTerrain(fake, reg);
+    const t = new SmoothTerrain(fake, reg, gentle);
     t._block = fn;
     return { terrain: t, world: { getBlock: fn } };
 }
 const FAKE_CHUNK = { generated: true };
 
-/** Largest distance of the surface from `plane(x, z)` over a patch of ground. */
-function offPlane(fn, plane, x0, x1, z0, z1, fromY) {
-    const { terrain: t, world: w } = colliderFor(fn);
-    let worst = 0;
-    for (let i = 0; i <= 24; i++) for (let j = 0; j <= 24; j++) {
-        const x = x0 + (x1 - x0) * (i + 0.37) / 25, z = z0 + (z1 - z0) * (j + 0.61) / 25;
-        worst = Math.max(worst, Math.abs(surfaceY(t, w, x, z, fromY) - plane(x, z)));
-    }
-    return worst;
-}
-
 {
-    // A diagonal slope, where every step line is a zigzag: the corners along
-    // it used to be pinned to whole levels, which drew a row of dimples.
+    // A diagonal slope, where every step line is a zigzag: rounded off inside
+    // the blocks along it — never under the bottom of a block, never over its
+    // top. (That no wall shows on it is checked in section 7.)
     const diag = (x, y, z) => y <= Math.floor((x + z) / 2) ? DIRT : AIR;
-    const offDiag = offPlane(diag, (x, z) => (x + z - 1) / 2, 8, 20, 8, 20, 30);
-    check('diagonal steps 2 wide are one flat plane', offDiag < 2e-3, `furthest from the plane ${offDiag.toExponential(1)}`);
+    const { terrain: dt, world: dw } = colliderFor(diag);
+    let outside = 0;
+    for (let i = 0; i < 400; i++) {
+        const x = 8 + rand() * 12, z = 8 + rand() * 12, t = Math.floor((Math.floor(x) + Math.floor(z)) / 2);
+        const h = surfaceY(dt, dw, x, z, 30);
+        if (h < t - 1e-9 || h > t + 1 + 1e-9) outside++;
+    }
+    check('a diagonal slope stays within the blocks it is made of', outside === 0, `${outside} of 400 samples outside`);
 
-    // A slope that climbs a block in x and a block in z at once: every corner
-    // on it has ground two levels apart across it, which used to be a spike.
+    // A slope that climbs a block in x and a block in z at once (the Solid
+    // blocks buried in it, below).
     const steep = (x, y, z) => y <= x + z ? DIRT : AIR;
-    const offSteep = offPlane(steep, (x, z) => x + z - 1, 4, 12, 4, 12, 40);
-    check('a steep diagonal slope is one flat plane', offSteep < 1e-9, `furthest from the plane ${offSteep.toExponential(1)}`);
 
-    // The same hill standing on a built floor: its foot is a plane too, and
-    // nothing of the floor is uncovered at its foot.
+    // A diagonal hill standing on a built floor: nothing of the floor is
+    // uncovered at its foot.
     const onFloor = (x, y, z) => y < 0 ? BRICKS : y < 12 - Math.abs(x) - Math.abs(z) ? DIRT : AIR;
-    const offFloor = offPlane(onFloor, (x, z) => 12 - x - z, 2.1, 4.9, 2.1, 4.9, 16);
-    check('the side of a diagonal hill on a Solid floor is a plane', offFloor < 1e-9, `furthest from the plane ${offFloor.toExponential(1)}`);
     const { terrain: ft, world: fw } = colliderFor(onFloor);
     let under = 0;
     for (let x = -13; x <= 13; x += 0.25) for (let z = -13; z <= 13; z += 0.25) if (surfaceY(ft, fw, x + 0.01, z + 0.01, 16) < -1e-9) under++;
     check('no ground dips under the floor it stands on', under === 0, `${under} samples`);
-    // Its peak is a rounded cap on the slopes that meet under it, not a spike.
+    // Its peak reaches the top of its block (rule 2): a rounded cap, not a stub.
     const apex = surfaceY(ft, fw, 0.5, 0.5, 16);
-    check('the peak of a diagonal hill is a low cap', apex > 10 && apex <= 10 + SMOOTH_CREST + 1e-9, `apex at ${apex.toFixed(3)} on a hill 12 blocks high`);
+    check('the peak of a diagonal hill reaches the top of its block', Math.abs(apex - 12) < 1e-9, `apex at ${apex.toFixed(3)} on a hill 12 blocks high`);
 
     // A Solid block buried in such a slope, one block under the surface: the
     // ground over it does not come down through it (it is still there to
@@ -657,17 +643,79 @@ function offPlane(fn, plane, x0, x1, z0, z1, fromY) {
         check(`ground over a Solid block at ${bx},${bz} in a diagonal slope stays above it`, low >= by + 1 - 1e-9, `lowest ${low.toFixed(3)}, the block's top ${by + 1}`);
     }
 
-    // Nothing else leans. Steps along an axis stay what the edge rule makes
-    // them, whatever their width: level ground up to a one-block ramp.
-    for (const wide of [2, 3, 8]) {
-        const steps = (x, y, z) => y <= Math.floor(x / wide) ? DIRT : AIR;
-        const { terrain: at, world: aw } = colliderFor(steps);
-        const prof = [];
-        for (let i = 0; i <= wide; i++) prof.push(surfaceY(at, aw, 4 * wide + i, 0.5, 20) - 4);
-        const want = prof.map((_, i) => i === 0 ? 0 : 1);
-        check(`steps ${wide} wide along an axis are level ground and a ramp`, prof.every((h, i) => Math.abs(h - want[i]) < 1e-9), prof.map(h => h.toFixed(2)).join(' '));
+    // A slope of steps along an axis, for a gentle-ground radius R: steps up
+    // to R + 1 wide are one plane, from the edge of each step to the foot of
+    // the next; wider ones are a ramp R + 1 wide at the edge of each step and
+    // level beyond, however far off the next step is (the edge of a step is
+    // never steep). Every terrace ramps whole: none dips at its middle alone.
+    for (const [R, widths] of [[GENTLE_DEFAULT, [2, 3, 5, 6, 8, 12, 13, 20]], [1, [2, 3, 6]], [GENTLE_MAX, [6, 11, 12, 16]]]) {
+        for (const wide of widths) {
+            const steps = (x, y, z) => y <= Math.floor(x / wide) ? DIRT : AIR;
+            const { terrain: at, world: aw } = colliderFor(steps, R);
+            const kind = wide <= R + 1 ? 'one plane' : `a ramp ${R + 1} wide at each edge`;
+            const prof = [], want = [];
+            for (let i = 0; i <= 2 * wide; i++) {
+                const x = 4 * wide + i / 2;
+                prof.push(surfaceY(at, aw, x, 0.5 + (i % 3) * 0.2, 20) - 4);
+                want.push(wide <= R + 1 ? i / (2 * wide) : Math.min(1, i / (2 * (R + 1))));
+            }
+            check(`radius ${R}: steps ${wide} wide along an axis are ${kind}`, prof.every((h, i) => Math.abs(h - want[i]) < 1e-6), prof.map(h => h.toFixed(2)).join(' '));
+        }
     }
-    // So does the edge of a plateau, and the ground round a hole dug in it.
+    // A top with an edge each way — a platform built on level ground, a
+    // hilltop — keeps a level top: five wide or less, all of it (a few blocks
+    // put down are as the edge rule made them); wider, its middle third at
+    // least, at full height, its edges ramps no wider than a third of it.
+    for (const w of [3, 5, 8, 20]) {
+        const platform = (x, y, z) => y < 0 ? DIRT : y === 0 && x >= 0 && x < w && z >= 0 && z < w ? DIRT : AIR;
+        const { terrain: pt2, world: pw2 } = colliderFor(platform);
+        const across = [];
+        for (let x = 1; x < w - 1; x += 0.5) across.push([x, surfaceY(pt2, pw2, x, Math.floor(w / 2) + 0.5, 4)]);
+        const ok = across.every(([x, h]) => h <= 1 + 1e-9 && (w <= 5 || (x >= w / 3 && x <= 2 * w / 3) ? Math.abs(h - 1) < 1e-9 : true));
+        check(`a top ${w} wide with an edge each way keeps ${w <= 5 ? 'all of it level' : 'a level middle'}`, ok, across.map(([, h]) => h.toFixed(2)).join(' '));
+    }
+    // A block put down on a wide step of such a slope further from its edge
+    // than the radius, and a hole dug further than that from the foot of the
+    // step up (nearer, either is one end of a plane), leave the ramp as it was
+    // beyond their neighbours: neither runs on as a step does, and both are
+    // looked past.
+    {
+        const wide = 12, base = (x, y, z) => y <= Math.floor(x / wide) ? DIRT : AIR;
+        const heights = (fn) => {
+            const { terrain, world } = colliderFor(fn), out = new Map();
+            for (let x = 4 * wide - 3; x < 6 * wide; x++) for (let z = -6; z <= 6; z++) {
+                out.set(x + ',' + z, [0.1, 0.5, 0.9].map(u => surfaceY(terrain, world, x + u, z + 0.5, 14)).join());
+            }
+            return out;
+        };
+        const before = heights(base);
+        let moved = 0, edits = 0;
+        for (const [ex, put] of [[4 * wide + GENTLE_DEFAULT + 2, true], [5 * wide - GENTLE_DEFAULT - 3, false], [4 * wide + 9, true]]) {
+            const top = Math.floor(ex / wide);
+            const edited = (x, y, z) => x === ex && z === 0 && y === (put ? top + 1 : top) ? (put ? DIRT : AIR) : base(x, y, z);
+            edits++;
+            for (const [k, v] of heights(edited)) {
+                const [x, z] = k.split(',').map(Number);
+                if (Math.abs(x - ex) <= 1 && Math.abs(z) <= 1) continue;
+                if (v !== before.get(k)) moved++;
+            }
+        }
+        check('a hole dug or a block put down on a wide step, out of the radius of a step it would pair with, reshapes only its neighbours', edits === 3 && moved === 0, `${moved} columns further off changed`);
+    }
+    // A diagonal slope of steps two and three wide on each axis (the step
+    // lines zigzag) comes close to its plane: what is left is what rule 1
+    // makes of a zigzag, a ripple of a small fraction of a block.
+    for (const [c, most] of [[4, 0.15], [6, 0.1]]) {
+        const slope = (x, y, z) => y <= Math.floor((x + z) / c) ? DIRT : AIR;
+        const { terrain: dt2, world: dw2 } = colliderFor(slope);
+        const devs = [];
+        for (let x = 10; x < 22; x += 0.25) for (let z = 10; z < 22; z += 0.25) devs.push(surfaceY(dt2, dw2, x, z, 30) - (x + z) / c);
+        const mean = devs.reduce((a, b) => a + b, 0) / devs.length;
+        const worst = Math.max(...devs.map(d => Math.abs(d - mean)));
+        check(`a diagonal slope of steps ${c / 2} wide keeps within ${most} of its plane`, worst <= most, `farthest ${worst.toFixed(3)}`);
+    }
+    // The edge of a plateau, and the ground round a hole dug in it, stay what
+    // the edge rule makes them: nothing to lean between.
     const hole = (x, y, z) => y < 0 ? DIRT : y === 0 && !(x === 0 && z === 0) ? DIRT : AIR;
     const { terrain: ht, world: hw } = colliderFor(hole);
     const round = [[2, 0.5], [2, 2], [-1.5, 0.5], [0.5, 3]].map(([x, z]) => surfaceY(ht, hw, x, z, 4));
@@ -763,10 +811,10 @@ function offPlane(fn, plane, x0, x1, z0, z1, fromY) {
         const v = tchunks.get(`${cx},${cz}`);
         const nb = { '1,0': tchunks.get(`${cx + 1},${cz}`), '-1,0': tchunks.get(`${cx - 1},${cz}`),
                      '0,1': tchunks.get(`${cx},${cz + 1}`), '0,-1': tchunks.get(`${cx},${cz - 1}`) };
-        const corners = {}, far = CHUNK_SIZE - SMOOTH_REACH;
+        const corners = {};   // the diagonal chunks, whole
         for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
             const c = tchunks.get(`${cx + dx},${cz + dz}`);
-            if (c) corners[`${dx},${dz}`] = cornerBlock(c, dx > 0 ? 0 : far, dz > 0 ? 0 : far);
+            if (c) corners[`${dx},${dz}`] = c;
         }
         const yRange = filledRange(v);
         return greedy.meshGroup(v, nb, faces, yRange, smooth.prepare(v, nb, corners, yRange));
@@ -875,10 +923,10 @@ function offPlane(fn, plane, x0, x1, z0, z1, fromY) {
         const v = rchunks.get(`${cx},${cz}`);
         const nb = { '1,0': rchunks.get(`${cx + 1},${cz}`), '-1,0': rchunks.get(`${cx - 1},${cz}`),
                      '0,1': rchunks.get(`${cx},${cz + 1}`), '0,-1': rchunks.get(`${cx},${cz - 1}`) };
-        const corners = {}, far = CHUNK_SIZE - SMOOTH_REACH;
+        const corners = {};   // the diagonal chunks, whole
         for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
             const c = rchunks.get(`${cx + dx},${cz + dz}`);
-            if (c) corners[`${dx},${dz}`] = cornerBlock(c, dx > 0 ? 0 : far, dz > 0 ? 0 : far);
+            if (c) corners[`${dx},${dz}`] = c;
         }
         const yRange = filledRange(v);
         return greedy.meshGroup(v, nb, faces, yRange, smooth.prepare(v, nb, corners, yRange));
@@ -993,6 +1041,293 @@ function offPlane(fn, plane, x0, x1, z0, z1, fromY) {
     const blocky = walk(false, 1.5, 1, 4);
     check('blocky collision still stops at a one-block step', blocky.x < 4.8,
           `stopped at x=${blocky.x.toFixed(2)}`);
+}
+
+// ── 7. The rules, on random ground ──────────────────────────────────────────
+// Ground of random heights and terraced slopes (with water in the low places
+// of half of it), and blocks put down and dug out of it at random: every
+// surface stays inside its block (rule 1); every open top reaches the top of
+// its block, and a block put down always shows (rule 2); a step of one block
+// never leaves a wall but where a corner has ground higher and lower round it
+// at once (rule 3); and an edit changes the shape of no voxel but its
+// neighbours (rule 4).
+
+{
+    let rs = 2026;
+    const rr = () => (rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const kt = buildKindTable(reg);
+    const describer = (fn) => {
+        const f = new SmoothField(kt, fn, false), ff = new SmoothField(kt, fn, true);
+        const d = (x, y, z) => { const s = newShape(); return describeVoxel(f, ff, x, y, z, s) ? s : null; };
+        // Does the voxel's top lean into a slope at any corner (its height
+        // there is not the edge rule's)?
+        d.leans = (x, y, z) => [0, 1, 2, 3].some(i => f.corner(x + [0, 1, 1, 0][i], y, z + [0, 0, 1, 1][i]) !== f.top(x + [0, 1, 1, 0][i], y, z + [0, 0, 1, 1][i]));
+        return d;
+    };
+    const ground = (terraced) => {
+        const H = new Map(), E = new Map(), w = 2 + Math.floor(rr() * 7), dz = rr() < 0.5 ? 1 : 0;   // steps 2 … 8 wide: planes and ramps
+        for (let x = -3; x < 16; x++) for (let z = -3; z < 16; z++) {
+            H.set(x + ',' + z, terraced ? Math.floor((x + dz * z) / w) % 4 + (rr() < 0.08 ? 1 : 0) : Math.floor(rr() * 4));
+        }
+        const water = rr() < 0.5;
+        const fn = (x, y, z) => {
+            const e = E.get(`${x},${y},${z}`);
+            if (e !== undefined) return e;
+            const t = H.get(x + ',' + z) ?? 0;
+            if (y <= t) return y === t ? GRASS : DIRT;
+            return water && y <= 1 ? WATER : AIR;
+        };
+        return { fn, E };
+    };
+    const topOf = (fn, x, z) => { let y = 8; while (y > -4 && kt[fn(x, y, z)] !== KIND_MESH) y--; return y; };
+    // The column's surface (world y) at (u, v) of its top voxel.
+    const surfaceOf = (fn, x, z, u, v) => {
+        const y = topOf(fn, x, z), s = describer(fn)(x, y, z);
+        return y + (s && kt[fn(x, y + 1, z)] === KIND_EMPTY ? gridHeightAt(surfaceGrid(s.top, false), u, v) : 1);
+    };
+    const centreOf = (fn, x, z) => surfaceOf(fn, x, z, 0.5, 0.5);
+    const QUARTERS = [0, 0.25, 0.5, 0.75, 1];
+    const gridOf = (fn, x, z) => QUARTERS.flatMap(u => QUARTERS.map(v => surfaceOf(fn, x, z, u, v)));
+    // How far round an edit its effects are looked for: past the farthest it
+    // may reach. Further than three blocks off, only the levels next to the
+    // edit's (a corner's shape on a level reads that level and the two beside it).
+    const SEEN = SMOOTH_EDIT_REACH + 2;
+    const shapesNear = (fn, x0, z0, y0) => {
+        const d = describer(fn), out = new Map();
+        for (let x = x0 - SEEN; x <= x0 + SEEN; x++) for (let z = z0 - SEEN; z <= z0 + SEEN; z++) for (let y = -2; y <= 7; y++) {
+            if (Math.max(Math.abs(x - x0), Math.abs(z - z0)) > 3 && Math.abs(y - y0) > 1) continue;
+            if (kt[fn(x, y, z)] !== KIND_MESH) continue;
+            const s = d(x, y, z);
+            out.set(`${x},${y},${z}`, s ? surfaceGrid(s.top, false).h.join() + '|' + surfaceGrid(s.bot, true).h.join() : 'cube');
+        }
+        return out;
+    };
+    // Do the two columns beside the side from lattice (X, Z) one step along the
+    // other axis meet as one surface? Not asked where an end corner has ground
+    // two levels apart round it (there the higher ground keeps the corner).
+    const spread = (fn, X, Z) => {
+        const t = [topOf(fn, X - 1, Z - 1), topOf(fn, X, Z - 1), topOf(fn, X - 1, Z), topOf(fn, X, Z)];
+        return Math.max(...t) - Math.min(...t);
+    };
+    let tops = 0, low = 0, sloped = 0, flatSlope = 0, outside = 0, sides = 0, walls = 0, edits = 0, far = 0, reach = 0;
+    let placed = 0, rise = Infinity, placedSlope = 0, slopeRise = Infinity;
+    for (let t = 0; t < 80; t++) {
+        const { fn, E } = ground(t % 2 === 1);
+        const d = describer(fn);
+        for (let x = 1; x < 12; x++) for (let z = 1; z < 12; z++) {
+            for (let y = -1; y <= 5; y++) {
+                if (kt[fn(x, y, z)] !== KIND_MESH) continue;
+                const s = d(x, y, z);
+                if (!s) continue;
+                const g = surfaceGrid(s.top, false), b = surfaceGrid(s.bot, true);
+                if (g.h.some(h => h < 0 || h > 1) || b.h.some(h => h < 0 || h > 1)) outside++;
+                if (kt[fn(x, y + 1, z)] !== KIND_EMPTY) continue;
+                // A top on a slope (a corner leans) is part of the slope's
+                // plane, and need not reach the top of its block; it is never
+                // level (a gentle ramp may rise little across one block: at the
+                // largest radius, under a tenth). Any other reaches it somewhere.
+                if (d.leans(x, y, z)) { sloped++; if (Math.max(...g.h) - Math.min(...g.h) < 0.02) flatSlope++; }
+                else { tops++; if (Math.max(...g.h) < 1) low++; }
+            }
+            const ta = topOf(fn, x, z), sa = d(x, ta, z), ga = sa && surfaceGrid(sa.top, false);
+            for (const [nx, nz] of [[x + 1, z], [x, z + 1]]) {
+                const tb = topOf(fn, nx, nz);
+                if (Math.abs(ta - tb) > 1) continue;
+                const alongZ = nx !== x, X = x + 1, Z = z + 1;
+                if (alongZ ? spread(fn, X, z) > 1 || spread(fn, X, Z) > 1 : spread(fn, x, Z) > 1 || spread(fn, X, Z) > 1) continue;
+                const sb = d(nx, tb, nz), gb = sb && surfaceGrid(sb.top, false);
+                sides++;
+                for (const p of SMOOTH_SAMPLES[SMOOTH_SAMPLES.length - 1]) {
+                    const ha = ta + (ga ? (alongZ ? gridHeightAt(ga, 1, p) : gridHeightAt(ga, p, 1)) : 1);
+                    const hb = tb + (gb ? (alongZ ? gridHeightAt(gb, 0, p) : gridHeightAt(gb, p, 0)) : 1);
+                    if (Math.abs(ha - hb) > 1e-9) { walls++; break; }
+                }
+            }
+        }
+        for (let e = 0; e < 5; e++) {
+            const x = 3 + Math.floor(rr() * 7), z = 3 + Math.floor(rr() * 7), top = topOf(fn, x, z);
+            const put = rr() < 0.6, y = put ? top + 1 : top;
+            const before = shapesNear(fn, x, z, y), was = centreOf(fn, x, z), wasGrid = gridOf(fn, x, z);
+            E.set(`${x},${y},${z}`, put ? DIRT : AIR);
+            const after = shapesNear(fn, x, z, y);
+            edits++;
+            for (const [k, v] of after) {
+                if (!before.has(k) || before.get(k) === v) continue;
+                const [a, b, c] = k.split(',').map(Number);
+                const dist = Math.max(Math.abs(a - x), Math.abs(b - y), Math.abs(c - z));
+                if (dist > SMOOTH_EDIT_REACH) far++;
+                else if (dist > 1) reach++;
+            }
+            if (!put) continue;
+            // Put down on a slope, a block may become part of it (filling a
+            // gap in the edge of a step): it shows where it raises the slope.
+            // Anywhere else its column's middle rises well.
+            if (describer(fn).leans(x, y, z)) {
+                placedSlope++;
+                const now = gridOf(fn, x, z);
+                slopeRise = Math.min(slopeRise, Math.max(...now.map((h, i) => h - wasGrid[i])));
+            } else { placed++; rise = Math.min(rise, centreOf(fn, x, z) - was); }
+        }
+    }
+    check('rule 1: on random ground no surface leaves its block', tops > 3000 && outside === 0, `${outside} outside`);
+    check('rule 2: every open top off a slope reaches the top of its block somewhere', low === 0, `${low} of ${tops} never do`);
+    check('rule 2: no top on a slope is level', sloped > 300 && flatSlope === 0, `${flatSlope} of ${sloped} are`);
+    check('rule 2: a block put down off a slope always shows — the middle of its column rises well', placed > 100 && rise >= 0.35,
+          `${placed} put down, the least rise ${rise.toFixed(3)}`);
+    check('rule 2: a block put down on a slope raises it, by a quarter of a block or more somewhere', placedSlope >= 8 && slopeRise >= 0.25,
+          `${placedSlope} put down, the least rise ${slopeRise.toFixed(3)}`);
+    check('rule 3: a step of one block leaves no wall', sides > 3000 && walls === 0, `${walls} of ${sides} sides do`);
+    check(`rule 4: an edit changes nothing further than ${SMOOTH_EDIT_REACH} blocks off (the reach of a slope's lean)`, edits >= 400 && far === 0,
+          `${far} voxels further off changed, over ${edits} edits (${reach} between 2 and ${SMOOTH_EDIT_REACH} off)`);
+}
+
+// ── 7b. On level ground, an edit still changes only its neighbours ──────────
+// A block put down or dug out of ground with no slope in reach — a lone block,
+// a hole, a mound, a platform — reshapes the voxels next to it and no others.
+// (A hole dug within GENTLE_DEFAULT of ground standing higher, or a block
+// put down that near a hole, is the two ends of a slope: the ground between
+// them leans, as section 7 allows.)
+
+{
+    let rs = 77;
+    const rr = () => (rs = (rs * 1664525 + 1013904223) >>> 0) / 4294967296;
+    const kt = buildKindTable(reg);
+    let edits = 0, far = 0;
+    for (let t = 0; t < 60; t++) {
+        // A lone feature already there, and one edit out of a slope's reach of it.
+        const E = new Map();
+        const fx = Math.floor(rr() * 3), fz = Math.floor(rr() * 3), fw = 1 + Math.floor(rr() * 3);
+        const raised = rr() < 0.5;
+        const fn = (x, y, z) => {
+            const e = E.get(`${x},${y},${z}`);
+            if (e !== undefined) return e;
+            const inF = x >= fx && x < fx + fw && z >= fz && z < fz + fw;
+            if (raised && inF && y === 1) return DIRT;
+            if (!raised && inF && y === 0) return AIR;
+            return y <= 0 ? DIRT : AIR;
+        };
+        const shapes = () => {
+            const f = new SmoothField(kt, fn, false), ff = new SmoothField(kt, fn, true), out = new Map();
+            for (let x = -12; x <= 16; x++) for (let z = -12; z <= 16; z++) for (let y = -1; y <= 2; y++) {
+                if (kt[fn(x, y, z)] !== KIND_MESH) continue;
+                const s = newShape();
+                out.set(`${x},${y},${z}`, describeVoxel(f, ff, x, y, z, s) ? surfaceGrid(s.top, false).h.join() : 'cube');
+            }
+            return out;
+        };
+        let x, z;
+        // (Further than a corner can see from the feature's edge to the edit's.)
+        const away = GENTLE_DEFAULT + 3;
+        do { x = -9 + Math.floor(rr() * 21); z = -9 + Math.floor(rr() * 21); }
+        while (x > fx - away && x < fx + fw + away - 1 && z > fz - away && z < fz + fw + away - 1);
+        const put = rr() < 0.5;
+        const before = shapes();
+        E.set(`${x},${put ? 1 : 0},${z}`, put ? DIRT : AIR);
+        const after = shapes();
+        edits++;
+        for (const [k, v] of after) {
+            if (!before.has(k) || before.get(k) === v) continue;
+            const [a, b, c] = k.split(',').map(Number);
+            if (Math.max(Math.abs(a - x), Math.abs(c - z)) > 1) far++;
+        }
+    }
+    check('rule 4: on level ground an edit changes only its neighbours', edits === 60 && far === 0, `${far} voxels further off changed, over ${edits} edits`);
+}
+
+// ── 8. Water on a shore ─────────────────────────────────────────────────────
+// A lake with a shore that slopes up out of it, and a dry hole dug in the
+// shore beside it. The water's surface is carried on over the ground of the
+// shore wherever the ground is under it, and nowhere else: so the ground
+// comes up out of the water along a curve, and no edge of water hangs in the
+// air over the shore — nor over the ground running down into the dry hole.
+
+{
+    const LAKE = 100, W = 0.875;
+    const lakeTop = (x, z) => {
+        if (x === 12 && z === 7) return LAKE - 1;                       // a dry hole in the shore
+        const r = Math.hypot(x - 7.5, z - 7.5);
+        return r < 3.5 ? LAKE - 1 : r < 5.5 ? LAKE : LAKE + 1;
+    };
+    const isLake = (x, z) => Math.hypot(x - 7.5, z - 7.5) < 3.5;
+    const lake = (x, y, z) => {
+        if (x < 0 || x > 15 || z < 0 || z > 15 || y < 94) return AIR;
+        const t = lakeTop(x, z);
+        if (y <= t) return y === t ? GRASS : DIRT;
+        return y === LAKE && isLake(x, z) ? WATER : AIR;
+    };
+    const lchunks = new Map();
+    for (let cx = -1; cx <= 1; cx++) for (let cz = -1; cz <= 1; cz++) lchunks.set(`${cx},${cz}`, makeChunk(cx, cz, lake));
+    const v = lchunks.get('0,0');
+    const nb = { '1,0': lchunks.get('1,0'), '-1,0': lchunks.get('-1,0'), '0,1': lchunks.get('0,1'), '0,-1': lchunks.get('0,-1') };
+    const corners = {};   // the diagonal chunks, whole
+    for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) corners[`${dx},${dz}`] = lchunks.get(`${dx},${dz}`);
+    const yRange = filledRange(v);
+    const geo = greedy.meshGroup(v, nb, [0, 1, 2, 3, 4, 5], yRange, smooth.prepare(v, nb, corners, yRange));
+    const lw = new WorldState();
+    for (const [key, data] of lchunks) {
+        const [cx, cz] = key.split(',').map(Number);
+        const c = new ChunkData(cx, cz);
+        c.loadVoxels(data);
+        c.generated = true;
+        lw.setChunk(cx, cz, c);
+    }
+    const lt = new SmoothTerrain(lw, reg);
+    const landAt = (bx, bz, u, vv) => {
+        const sh = lt.shapeAt(bx, LAKE + WORLD_MIN_Y, bz);
+        return sh ? gridHeightAt(sh.top, Math.min(1, Math.max(0, u)), Math.min(1, Math.max(0, vv))) : 1;
+    };
+
+    // The pieces of water drawn over the shore: level, at the water's surface,
+    // over a column that is ground on the water's level.
+    const P = geo.transparentPositions, I = geo.transparentIndices, pieces = [];
+    for (let i = 0; i < I.length; i += 3) {
+        const a = I[i] * 3, b = I[i + 1] * 3, c = I[i + 2] * 3;
+        const ys = [P[a + 1], P[b + 1], P[c + 1]];
+        if (ys.some(y => Math.abs(y - (LAKE + W)) > 1e-4)) continue;
+        const cxz = [(P[a] + P[b] + P[c]) / 3, (P[a + 2] + P[b + 2] + P[c + 2]) / 3];
+        const bx = Math.floor(cxz[0]), bz = Math.floor(cxz[1]);
+        if (lakeTop(bx, bz) !== LAKE) continue;
+        const area = (P[b] - P[a]) * (P[c + 2] - P[a + 2]) - (P[b + 2] - P[a + 2]) * (P[c] - P[a]);
+        if (Math.abs(area) < 1e-12) continue;      // the second half of a piece that is a triangle
+        pieces.push({ bx, bz, p: [P[a], P[a + 2], P[b], P[b + 2], P[c], P[c + 2]] });
+    }
+    // Each piece over ground that is under the water's surface (or meets it).
+    let above = 0;
+    for (const { bx, bz, p } of pieces) {
+        for (let k = 0; k < 6; k += 2) if (landAt(bx, bz, p[k] - bx, p[k + 1] - bz) > W + 1e-4) { above++; break; }
+    }
+    check('shore water lies only over ground under its surface', pieces.length > 40 && above === 0, `${pieces.length} pieces, ${above} over higher ground`);
+
+    // Everywhere the shore is under the water's surface it is covered (no edge
+    // of water left hanging) — and next to the dry hole, the part nearer the
+    // hole is not (no water running on over ground that drops away dry).
+    const covered = (x, z) => pieces.some(({ p }) => {
+        const d = (ax, az, bx2, bz2) => (bx2 - ax) * (z - az) - (bz2 - az) * (x - ax);
+        const d1 = d(p[0], p[1], p[2], p[3]), d2 = d(p[2], p[3], p[4], p[5]), d3 = d(p[4], p[5], p[0], p[1]);
+        return (d1 >= -1e-9 && d2 >= -1e-9 && d3 >= -1e-9) || (d1 <= 1e-9 && d2 <= 1e-9 && d3 <= 1e-9);
+    });
+    let asked = 0, bare = 0, nearHole = 0, wetHole = 0;
+    for (let bx = 1; bx < 15; bx++) for (let bz = 1; bz < 15; bz++) {
+        if (lakeTop(bx, bz) !== LAKE) continue;
+        const byWater = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]].some(([dx, dz]) => isLake(bx + dx, bz + dz));
+        if (!byWater) continue;
+        const byHole = Math.abs(bx - 12) <= 1 && Math.abs(bz - 7) <= 1;
+        for (let i = 0; i < (byHole ? 100 : 12); i++) {
+            // Beside the hole, a fixed grid over the voxel; elsewhere at random.
+            const u = byHole ? 0.05 + (i % 10) * 0.1 : 0.02 + rand() * 0.96;
+            const vv = byHole ? 0.05 + Math.floor(i / 10) * 0.1 : 0.02 + rand() * 0.96;
+            if (landAt(bx, bz, u, vv) > W - 0.02) continue;
+            if (byHole) {
+                const toHole = Math.hypot(Math.max(0, Math.abs(bx + u - 12.5) - 0.5), Math.max(0, Math.abs(bz + vv - 7.5) - 0.5));
+                if (toHole < 0.15) { nearHole++; if (covered(bx + u, bz + vv)) wetHole++; }
+                continue;
+            }
+            asked++;
+            if (!covered(bx + u, bz + vv)) bare++;
+        }
+    }
+    check('the shore is covered wherever it is under the water', asked > 40 && bare === 0, `${bare} of ${asked} points bare`);
+    check('no water runs on over ground dropping into a dry hole', nearHole > 0 && wetHole === 0, `${wetHole} of ${nearHole} points by the hole wet`);
 }
 
 console.log(failures ? `\n${failures} FAILED` : '\nALL PASS');

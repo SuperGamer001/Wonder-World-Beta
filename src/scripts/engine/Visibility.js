@@ -35,8 +35,8 @@
  *     for a face on a chunk's edge is in the next chunk — so a chunk's section
  *     is drawn when it or the section beside it in any of the four chunks
  *     round it is reached;
- *   • one section more is drawn above the highest one reached: on a diagonal
- *     slope a smooth surface belongs to the voxel over the one it dips into;
+ *   • one section more is drawn above the highest one reached (a margin: a
+ *     smooth surface is inside its own voxel, and is drawn with its section);
  *   • a chunk draws everything from the lowest section it needs to the
  *     highest, in one range;
  *   • chunks not there yet, and levels outside a chunk's ground, are open.

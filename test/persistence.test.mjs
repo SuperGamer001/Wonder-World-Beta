@@ -242,6 +242,67 @@ check('mismatched world-height chunk is refused', badGot === 0, `has=${badGot}`)
     check('… with their filled band found again', compact === made.size, `${compact}/${made.size}`);
 }
 
+// ── A world's first save at render distance 16 ───────────────────────────────
+// Every loaded chunk goes in the first save: 33 × 33 = 1,089 of them at render
+// distance 16, all there at once in a Flat world. In one message that was
+// about 125 MB, over the server's limit of 100 MiB: the connection was dropped
+// and nothing was ever saved. Now it goes in batches under SAVE_BATCH_BYTES.
+{
+    const { WorldClient, SAVE_BATCH_BYTES } = await import('../src/scripts/engine/WorldClient.js');
+    const { ChunkData, voxelIndex, CHUNK_SIZE } = await import('../src/scripts/engine/ChunkData.js');
+    const w = await (await fetch(`${base}/api/worlds`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Flat, far', seed: 3, worldType: 'flat', flat: {} }),
+    })).json();
+    // A flat world's chunks: four layers and a block someone put down.
+    const flatRef = new Uint16Array(CHUNK_VOLUME);
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        flatRef[voxelIndex(lx, 188, lz)] = 19;
+        for (let ly = 189; ly <= 191; ly++) flatRef[voxelIndex(lx, ly, lz)] = 2;
+        flatRef[voxelIndex(lx, 192, lz)] = 1;
+    }
+    const all = new Map();
+    for (let cx = -17; cx <= 16; cx++) for (let cz = -17; cz <= 16; cz++) {
+        if (all.size >= 1100) break;
+        const c = new ChunkData(cx, cz);
+        c.loadVoxels(flatRef);
+        c.generated = true;
+        c.setVoxel(cx & 15, 193, cz & 15, 27);     // the build
+        all.set(`${cx},${cz}`, c);
+    }
+    const saver = new WorldClient(`ws://${host}:${port}`);
+    await saver.connect();
+    await saver.fetchManifest(w.id);
+    let sent = 0, biggest = 0;
+    const realSend = saver._ws.send.bind(saver._ws);
+    saver._ws.send = (buf) => { sent++; biggest = Math.max(biggest, buf.byteLength); realSend(buf); };
+    saver.saveChunks(w.id, { chunks: all }, true);
+    check('a save of 1,100 chunks goes in batches under the limit', sent > 1 && biggest <= SAVE_BATCH_BYTES,
+          `${sent} messages, the biggest ${(biggest / 1048576).toFixed(1)} MiB`);
+    let listed = 0;
+    for (let i = 0; i < 400 && listed < all.size; i++) {
+        await new Promise(r => setTimeout(r, 100));
+        const probe = new WorldClient(`ws://${host}:${port}`);
+        await probe.connect();
+        await probe.fetchManifest(w.id);
+        listed = probe.savedKeys?.size ?? 0;
+        probe.close();
+    }
+    const stillUp = saver.connected;
+    saver.close();
+    check('… every one of them is saved, and the connection stays up', listed === all.size && stillUp, `${listed}/${all.size} listed, connected ${stillUp}`);
+    const loader = new WorldClient(`ws://${host}:${port}`);
+    await loader.connect();
+    await loader.fetchManifest(w.id);
+    let builds = 0;
+    for (const [cx, cz] of [[-17, -17], [0, 0], [14, 16]]) {
+        const saved = await loader.loadChunk(w.id, cx, cz);
+        if (saved && ChunkData.deserialize(cx, cz, saved).getVoxel(cx & 15, 193, cz & 15) === 27) builds++;
+    }
+    loader.close();
+    check('… with what was built in them', builds === 3, `${builds}/3`);
+}
+
 ws.close();
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 // Let in-flight zlib threadpool work settle before exiting; calling

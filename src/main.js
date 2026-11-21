@@ -2110,6 +2110,9 @@ function startWorld(world) {
         // world's world.json; new worlds get TERRAIN_STYLE from server/server.js.
         // A world with no value predates the setting and was built blocky.
         terrainStyle: world.terrainStyle ?? 'blocky',
+        // Hidden too: the gentle-ground radius (world.json gentleRadius, 0 … 10;
+        // none: 4). How gentle a smooth world's slopes are; 0 loads it blocky.
+        gentle: world.gentleRadius,
         // The generator the world was made with (server.js WORLD_GEN); worlds
         // from before the field keep the old one (workers/legacy/).
         worldGen: world.worldGen ?? 1,

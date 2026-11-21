@@ -624,6 +624,11 @@ Every block that is not a source is only what its neighbours make it:
   alike: the surface slopes from the source down to nothing at the edge of
   the flow, with no step. Corners at a chunk's corner read the diagonal chunks
   (`extra.diagonals`, expanded before meshing only when the palette has a flow).
+- **It meets smooth ground along a curve.** Ground beside water comes down to
+  the bottom of its block at the water's edge, under the water's surface, and
+  the surface of standing water is drawn on over it as far as it stays under
+  (`SmoothMesher._emitShores`, see *Smooth Terrain*): no edge of water hangs in
+  the air beside the land.
 - **Buckets**: a bucket takes up the source looked at (the look goes through
   water otherwise: `_lookAtWater`); a water bucket puts one down.
 - **The player** is in water only under the surface of the block of it there,
@@ -728,6 +733,18 @@ loads. Worlds created before the setting existed have no value and load blocky,
 which is how they were built. Voxel data and the save format are identical in
 both styles, so a world can be switched back and forth freely.
 
+A second hidden setting, **`gentleRadius`** (a whole number 0 … 10, 4 by
+default: `GENTLE_RADIUS` in `server/server.js`, `GENTLE_DEFAULT` in
+`SmoothShape.js`), says how gentle a smooth world's slopes are: how far a
+corner on a hillside looks for the steps either side of it, and how wide a
+ramp the edge of a step becomes (see *Slopes*). **0 is a world of plain
+blocks**: it loads blocky, whatever its `terrainStyle`. It is in
+`world.json` too, on no settings screen, accepted by the same `PUT`, stamped
+into new worlds, and read only when the world loads; a world without one is 4.
+It travels `world.json` → `startWorldLoad` (`gentle`) → the workers' `init`,
+`SmoothTerrain` and `SmoothMesher`; an online guest is sent the host's
+(`Online.js` `describe`). `npm run shots -- --gentle N` makes its world with it.
+
 In a blocky world none of the code below runs: the worker builds no
 `SmoothMesher`, `ChunkManager.smooth` is false, and the physics/entity
 `smooth` collider is null.
@@ -746,146 +763,211 @@ Structures built from Mesh blocks (the house's stone frame) are smoothed too.
 
 ### Shape model (`engine/SmoothShape.js`)
 
-A deformed Mesh voxel is its unit cube cut from above by a smooth **top
-surface** and from below by a smooth **bottom surface**, both heightfields over
-the footprint. Each surface is pinned at
-the four vertical edges (corner heights), joined along each side by an **edge
-curve** (a monotone Hermite cubic), and filled in by a smoothstep-blended
-**Coons patch**. Three properties hold everything together; keep them:
+**The rules** (the user's, 2026-11-20, after the smoothing of 2026-11-17…19
+was taken back out; rule 4 widened for slopes on 2026-11-21, when the user
+found hillsides still looked like steps, and later that day the edges of
+wide steps made gentle: "by default … it flattens out and has a steep slope
+at the end … the slopes just need to always be smooth at the edges" — and
+then of every step, after "a bunch of steep slopes like in the sand image"
+where the ground did not rise again beyond an edge).
+Everything below is built to keep them, and `test/smooth.test.mjs` checks
+each on random ground:
 
-1. **Nothing leaves the ground.** Corner heights are at most 1, edge curves
-   are monotone (Fritsch–Carlson slope limits) so they never overshoot their
-   ends, and interior samples are clamped. A top surface never rises into the
-   air over its voxel; on a diagonal slope (below) it may dip under its own
-   voxel, by at most a block, into Mesh ground it stands on.
-2. **Neighbours meet exactly.** Everything an edge curve depends on (its two
-   corner heights and slopes, whether it carries a crest, whether it is drawn
-   straight) is computed from the edge's own neighbourhood, never from the
-   voxel asking, so both voxels sharing a side draw it bit for bit the same.
-   Boundary samples come from `edgeSample` — the polyline through the edge's
-   own samples — never from the patch formula.
-3. **Surfaces are C1 across voxels.** Smoothstep has zero slope at 0 and 1, so
-   the slope across a side depends only on that side's two corner slopes.
+1. **Inside its own block.** A voxel's top and bottom are heights in [0, 1] of
+   the voxel: nothing of it is drawn, stood on or aimed at outside its cube.
+   No surface dips into the block under it or rises into the cell over it.
+2. **It always shows.** Every open top off a slope reaches the top of its
+   block somewhere — at a corner it shares with ground as high, or, where
+   every corner drops (a lone block, a ridge one wide), at a crest the full
+   height of the block. A top on a slope is part of the slope's plane and is
+   never level. A block put down off a slope raises the middle of its column
+   by at least 0.4 of a block (the least, at the outer corner of a group: its
+   one raised corner at full height, the rest falling away), and by a whole
+   block on flat ground; put down on a slope it raises the slope by a quarter
+   of a block or more somewhere in its column (filling a gap in the edge of a
+   step, it becomes part of the slope, and its middle may rise as little as a
+   tenth).
+3. **As smooth as it can be.** A slope of steps is one plane from the edge of
+   each step to the foot of the next where they are within the gentle radius;
+   elsewhere the edge of every step down is a ramp as wide as the radius and
+   one more, with level ground beyond — whether the ground rises again or not
+   — and the edges of a top that drops away on both sides (a hilltop, a
+   plateau, a platform) ramps at most a third of it wide, so it keeps a level
+   middle (see *Slopes*). A step nothing leans into — the edge of a top five
+   wide or less, the rim of a hole — is a slope across the block that ends,
+   which leaves the ground at its foot and rounds onto the ground at its top
+   without a crease; a staircase of one-block steps is one plane; corners,
+   holes and the ends of ridges are round. A step of one block never leaves a wall, except at a corner with
+   ground higher and lower round it at once.
+4. **Only its neighbours — on level ground.** A voxel's shape is worked out
+   from the 3 × 3 columns round it, on its level and the ones above and below,
+   and on level ground from nothing further: a block put down or dug out there
+   reshapes it and its eight neighbours, and no others. On a slope a corner
+   looks along it for the steps either side, so an edit there can reshape the
+   slope round it — up to `SMOOTH_EDIT_REACH` (15) blocks away, though in
+   practice within the radius of the step it pairs with.
 
-Corner heights (the edge rule), for the four voxels around a vertical edge at
-one level:
+What rule 1 costs: ground two or more above the ground beside it cannot slope
+down to it inside its own block, so the rest is a wall (a cliff, a pillar, the
+side of a hole two deep); where a corner has ground higher and lower round
+it — a slope that climbs in x and in z at once, as many mountainsides and sea
+cliffs do — the higher ground keeps the corner, and a triangle of wall shows on
+the lower side of every block: such a slope is a sawtooth. (Meeting half way at
+those corners was tried: every slope with a drop beside it, the side of a
+staircase, broke into tiles, and blocks put down there showed less.) And on a
+diagonal slope, whose step lines zigzag, two corners of every tooth are held
+at a whole level, so the plane keeps a ripple: about an eighth of a block on a
+slope of steps two wide on each axis, a twelfth at three; a slope of one-block
+steps on both axes (the sawtooth above) cannot lean at all.
+
+**The model.** A deformed Mesh voxel is its unit cube cut from above by a
+smooth **top surface** and from below by a smooth **bottom surface**, both
+heightfields over the footprint, each pinned at the four vertical edges
+(corner heights), joined along each side by an **edge curve**, and filled in by
+a smoothstep-blended **Coons patch**. Two voxels sharing a side compute its
+curve from the same columns, bit for bit; boundary samples come from
+`edgeSample` (the polyline through the edge's own samples), never from the
+patch formula.
+
+**Corner heights** (the edge rule), for the four voxels round a vertical edge
+at one level:
 
 - a Solid block among them, with another block beside it (of either kind) →
-  edge is full (`t=1, b=0`), so terrain meets a cube flush and a placed Solid
-  block reads as part of the terrain. A Solid block that only touches the
-  ground corner to corner, with nothing beside it, does not count: ground
-  reached up across the diagonal to the block's corner in a spike
-- any of them has a block directly above → `t = 1`; directly below → `b = 0`
-- all four filled → `t = 1, b = 0` (flat interior)
-- otherwise the corner drops (`t = 0`) — **including inside corners**, which is
-  what keeps diagonal terrace edges from becoming a sawtooth
-- `b > t` (thin floating sheet) → both meet at 0.5
+  full (`t=1, b=0`): terrain meets a cube flush. A Solid block that only
+  touches the ground corner to corner, with nothing beside it, does not count
+- any of them has a block directly above → `t = 1`: the foot of higher ground,
+  at the same height as the higher voxel's own corner (the bottom of its block)
+- directly below → `b = 0`; all four filled → `t = 1, b = 0` (level ground)
+- otherwise the corner drops (`t = 0`): the ground beside goes lower, and the
+  voxel comes down to the bottom of its block to meet it
+- `b > t` (a sheet with air above and below) → both meet at ½.
 
-"Filled" means non-air and non-liquid, so the sea floor smooths like dry land.
-A plant (a `soft` model) is not filled either: the ground runs on under it.
+"Filled" means neither air, a liquid nor a plant (`soft`): water is open
+ground, so a lake's bed smooths like dry land, and the ground runs on under a
+flower. Every height is 0, ½ or 1.
 
-**Diagonal steps.** Those heights alone pin every corner along a step line to
-a whole level. On a slope running diagonally the step lines are zigzags, so it
-came out as a row of dimples — each block a cube with a corner cut off and a
-triangle of wall beside it — and a lone block on its peak as a spike. Two
-cases are therefore one *sheet* across the levels, a corner on it shared by
-the voxels of all of them (`SmoothField.top`, `at`, `delta`, `_join2`):
+**Edge curves.** Level between corners of one height. Between a dropped
+corner and a full one the edge rises across the block, as its own
+neighbourhood says — the two columns beyond its high end, past the voxels
+either side of it (`SmoothField._rising`), which both voxels see: both going
+on upward (a staircase) → a straight line; neither (the ground levels off: the
+top of a terrace, a mound, a plateau's edge) → a **shoulder**,
+`(1 − (1 − s)³)²`, level at foot and top and three quarters of the way up half
+way across (a smoothstep keeps half); one of each → half way between (`prof`,
+1 straight … 0 shoulder). Where a staircase meets level ground the two sides of
+the line slope differently: a crease, the one place a slope bends sharply. An
+edge beside a sheet with air under it is straight (`thin`, decided from the
+voxels either side). No curve leaves the heights of its ends.
 
-- The sheet at a lattice point has a **base level**: all four voxels round the
-  point are Mesh there, at least one is open above, and no Solid block stands
-  on any of them (`AT_SHEET`). A floor with a Solid block in it counts as a
-  base too, for the first case (`_floor`), so a hill on a built floor has no
-  teeth round its foot.
-- **One block up per block, on the diagonal** (columns stepping 0, 1, 1, 2
-  round the point). The highest column comes down to the lowest there: its
-  corner is at −1, a whole block below its own voxel, in the ground it stands
-  on. All four meet in one point and the slope is a plane. Only when the high
-  ground is diagonal to the low; right beside it, it stays a wall. And never
-  through a Solid block: where one is buried in the slope the ground over it
-  stays up, and the block's corner stands out of the hill (it was hidden
-  inside the slope, and still stopped the player).
-- **Steps two blocks wide on the diagonal.** The tip of each tooth of the
-  zigzag is lowered by half a block (`delta`): ½ from the base level, −½ from
-  the level above — one height, so both draw the same edge. `delta` is looked
-  for along the four lattice lines through the point (x, z, both diagonals,
-  `SMOOTH_SPREAD` 2 steps each way): a drop one step one way and higher ground
-  two steps the other, at a point with ground standing on the base. In 1024ths,
-  so `1 − delta` and `−delta` name exactly one height.
+**Slopes** (`SmoothField.lean`). A corner of level ground — all four voxels
+round it filled, nothing above them (`C_LEVEL`) — looks along each lattice
+line through it (x, z and both diagonals) for the edge of a step down (a
+dropped corner, `C_DOWN`) one way and the foot of a step up (`C_UP`) the
+other, `down + up` apart, with the world's gentle radius R (`gentleRadius`):
 
-**Nothing else leans.** Flat ground, steps along x or z of any width, the edge
-of a plateau and the ground round a dug block are exactly what the edge rule
-makes them. (A version that leaned every terrace up to four blocks wide into a
-slope, and rounded every edge off over four blocks, changed the look of all
-terrain and was taken out again; this is what was kept of it.)
+- **The first met each way, both in reach** (`down + up ≤ R + 1`): the corner
+  lies `down / (down + up)` of the way up between them. A terrace that narrow
+  is one plane with its neighbours — and a block put down near the edge of a
+  step is one end of such a plane (which the user liked: "when I place a
+  block on a slope, the slope smoothes out nicely").
+- **Else the steps the ground is made of**, up to `SLOPE_SEEK` (10) corners
+  away: a step counts only if it runs on beyond where it is met (`_runsOn`:
+  `UP_RUN` − 1 more corners of higher ground, `DOWN_RUN` − 1 of lower — not
+  level ground on its level again, which is the far side of a pit up to three
+  wide), and what does not — a block put down, a hole dug, the inside of it —
+  is looked past. Then:
+  - an edge one way, and the foot of a step up or nothing the other: the edge
+    is a ramp R + 1 wide, `down / (R + 1)` and 1 beyond (or the plane to the
+    foot of the step up, if that is nearer) — whether the ground rises again
+    or not;
+  - an edge each way, `p` across (a hilltop, a plateau, a platform): ramps
+    `min(R + 1, ⌊p / 3⌋)` wide (R + 1 past `SLOPE_SEEK` + 1, which not every
+    corner on it sees across), so a top keeps a level middle third and stands
+    its full height; one too narrow for a ramp two wide — five or less, a few
+    blocks put down — does not lean.
 
-Corner slopes (`SmoothField.cornerSlope`): the sheet slope comes from the
-surface heights on the neighbouring lattice lines, found **across levels**
-(`topCrossNear`), so a staircase of one-block steps renders as one straight
-slope rather than a row of S-bends. It is then limited by every stretch of
-visible top surface running from that corner *at that height* — on this level
-or on another whose surface is at the same height there — so every voxel at
-the corner agrees on it. A stretch that is covered (the surface continues on
-another level) does not count, or it would flatten the staircase again.
+  Every terrace and top ramps whole. (The ramp first came only from a step up
+  within reach, which a placed block gave and a wide natural terrace did not:
+  it flattened out and ended in a steep step; then only where the ground rose
+  again within 12 blocks, which a sand flat, a hilltop and a plateau do not.)
+- The lines that find a slope are averaged — past the ramp a line says 1, or
+  the shorter-stepped diagonals had the say alone there and a diagonal slope
+  dipped at the top of each ramp — and with none a corner stays at 1.
 
-Thin features (**crests**): a voxel whose four top corners all drop (by the
-edge rule) — a one-wide line, bend, T, cross or ring, or a lone block — would
-flatten away. It
-becomes a *crest voxel* instead: a rounded crest runs from its centre to the
-middle of every side it shares with a neighbour. A side carries the crest (a
-hump in its edge curve, `SMOOTH_CREST` high at its middle) when **both** voxels beside it
-are open-topped Mesh voxels on the same level **and either one** is a crest
-voxel. That test is symmetric, so both voxels always agree, and thin features
-join up: a ring with no middle block is one continuous loop, a plus is four
-arms meeting in a raised centre, a line end gets a rounded cap, a lone block a
-low mound, and a thin arm flows into the wider ground it is attached to (that
-ground voxel carries the crest on its shared side too). Diagonal neighbours do
-not join: they share only a corner line, so a join there could only be a
-zero-width pinch.
+- A diagonal line that crosses a zigzag step line between two of its corners
+  counts half a step less there (`_seek`: both corners beside the line just
+  before are past the step too). Measured at the corner beyond, every
+  diagonal slope leaned half a block wrong.
+- Nothing leans toward water (a shore stays level to its edge, which leaning
+  would sink under the water's surface) or up to a Solid block (a tree trunk,
+  a wall: the ground would dip toward every tree near the edge of a step).
+  Such corners stop a line (`SPAN_WET`, `SPAN_CUBE` in the packed span).
+- A *tooth* — a voxel whose other three corners drop, the outer corner of a
+  group — keeps at least half of its one raised corner (`TOOTH_LEAN`), so a
+  block put down there still stands out; unless it is one of a row of teeth
+  along the other diagonal, as a diagonal slope's zigzag is, which lean as
+  far as the slope does. (Kept at full height, every tooth of a slanting step
+  line was a little pyramid: a gentle hillside was rows of bumps.)
+- Crests are decided by the edge rule's corners, never the lean, and the
+  bottoms do not lean.
+- A hole dug within R + 1 of ground standing higher, or a block put down that
+  near the edge of a step, is the two ends of a slope: the ground between them
+  leans. Further off, either reshapes only its neighbours (holes and blocks
+  narrower than a step's run are looked past); blocks put down together into
+  a top wider than five, or a pit wider than three, are ground like any other
+  and round off at their edges.
+- Ground under a Solid block (a tree trunk, a cactus) stays at full height
+  where it meets it — lower, there would be a gap under the block, whose face
+  is not drawn against ground — so on a ramp it rises in a little cone round
+  the block's foot.
 
-A crest is **`SMOOTH_CREST` (0.6) of a block high**, with the profile
-`(1 − (2d)³)²` for distance `d` to the crest lines: level on top, 0 with zero
-slope at unlinked sides (so it never disturbs a neighbour), and still half its
-height two thirds of the way out. From the centre of the voxel `d` is the
-4-norm, so a lone block fills its square. It used to stand the whole block
-high on a bell that had lost half its height half way out — one block placed
-on the ground was a spike. At the peak of a diagonal hill the corners are a
-block down, and the crest rises `SMOOTH_CREST` over them: a rounded cap on the
-slopes that meet under it.
+**Patches.** The smoothstep Coons patch, with two exact forms that are fuller:
+a top with one corner up and three down (the outer corner of a plateau, each
+block of a two-by-two) is the product of its two edges that rise to that
+corner; one with one corner down (an inner corner, the rim of a hole) the same
+upside down. Both are exactly their four edges on the sides, so either joins
+the patch next to it.
 
-Bottoms use the same edge rule through a second `SmoothField` that sees the
-world upside down (`flipped`), so `shape.bot.c` holds `1 − bottom height`.
-Bottoms have no diagonal sheets.
+**Crests.** A top whose four corners all drop — a lone block, a ridge, ring or
+bend one block wide, the end of an arm — becomes a *crest voxel*: a rounded
+ridge at the full height of the block (`SMOOTH_CREST` = 1) from its centre to
+the middle of every side it shares with another open top on its level, with
+the profile `(1 − (2d)³)²` for distance `d` to the crest lines (the 4-norm from
+the centre, so a lone block is a dome that fills its square). A side both of
+whose corners drop, between two open tops on one level, carries the crest
+across it as a hump in its edge curve, full height in its middle — decided by
+that side's own corners, so both voxels agree and it reads nothing further: a
+ring with no middle is one loop, a plus four arms meeting in a raised centre,
+and a thin arm runs on into the wide ground it is joined to.
 
-A **sheet with air on both sides** (a floating slab, a one-block bridge) shows
-its top and its bottom, and they must not cross. Its top edges are drawn
-straight like bottom edges (`thin`, decided per edge from the voxels either
-side, so they agree), both surfaces are sampled at the same places, and the
-bottom is split into triangles the way the top is (`surfaceGrid`'s `like`).
+**Bottoms** follow the same edge rule through a second `SmoothField` that sees
+the world upside down (`flipped`; `shape.bot.c` holds `1 − bottom height`),
+with straight edges (they are rarely seen) and their own crests. A **sheet with
+air on both sides** shows its top and its bottom, which must not cross: its top
+edges are straight like its bottom's, both are sampled at the same places, and
+the bottom is split into triangles as the top is (`surfaceGrid`'s `like`).
 
-A Mesh voxel with a block both above and below is always a full cube (fast path),
-and so is the flat interior of terrain. Full-cube Mesh voxels stay in the greedy
-pass, so flat ground is still merged into large quads.
+A Mesh voxel with a block above and below is a full cube (fast path), and so is
+the level interior of terrain; both stay in the greedy pass.
 
-Cost controls, both in `SmoothShape.js`:
+**Sampling** (`SMOOTH_SAMPLES`, nested): `[0, 1]` for a straight or level
+edge, halves for a patch whose corners are well out of one plane with straight
+edges all round (`TWIST_SAMPLED`: one corner up or down — as two triangles it
+was folded along a crease across the block), quarters for a shoulder (half way
+across is a sample, so a step is drawn as high there as it is), eighths for an
+edge that carries a crest and for a crest voxel. A patch samples each axis at
+the finer of its two edges' sets. Normals come from the patch itself
+(`patchAt`), so shading is smooth between the samples; a top only a little
+out of plane (most of a diagonal slope) is two triangles, within a fourteenth
+of a block of its patch.
 
-- `SMOOTH_SAMPLES` — where edges and patch axes are sampled: `[0, 1]` for a
-  straight edge, thirds for a curved one, sixths for one that carries a crest
-  (so the crest is drawn at full height and a mound is round). The sets are **nested**: a patch samples each axis at its finest
-  edge's set, and `edgeSample` evaluates any extra sample on the edge's own
-  polyline, so voxels sampling a shared edge at different resolutions still
-  draw the same line — no cracks, at worst a T-junction on a straight segment.
-  Flat and evenly sloped patches stay 2 triangles; crest voxels take 72.
-- `SMOOTH_MIN_BEND` (0.05 blocks) — an edge bending less than this is drawn
-  straight. Bottoms (cave ceilings, overhang undersides) are always straight;
-  otherwise they cost as many triangles as all the visible terrain.
-
-Measured on generated terrain (`npm run bench:pipeline`): about 2.7× the
-triangles of the blocky mesh (3.9k vs 1.5k a chunk round the bench's spawn)
-and 9–10 ms to mesh a chunk. `at`, `delta`, `top` and the corner slopes are
-memoised per lattice cell, in flat arrays re-based to the levels a job's chunk
-has ground on (`rebase`). Straightening loses geometry only; normals are
-always computed from the unstraightened surface (`es` slopes), so lighting
-stays smooth either way.
+**Cost** (`npm run bench:pipeline`, the 25 chunks round the bench's spawn):
+about 5,600 opaque triangles a chunk (blocky 1,500; 0.2.0's smooth terrain
+3,900), and meshing a smooth chunk takes about 2.8 times a blocky one (on
+2026-11-21 the laptop ran 10.4 ms against 3.7 — half its usual speed; the
+leaning is about a twentieth of it). `SmoothField` keeps the corner spans and
+leans, in flat arrays re-based to the levels a job's chunk has ground on
+(`rebase`).
 
 ### Meshing (`workers/SmoothMesher.js`)
 
@@ -894,11 +976,12 @@ shapes are worked out once, when they are emitted). Deformed ones are flagged
 in `partial`, skipped by `GreedyMesher`, and emitted into the chunk's opaque
 geometry: a sampled top patch, a sampled bottom patch, and a strip on each open
 side between the two edge curves. `meshGroup(…, smooth)` takes
-`{ occ, partial, emit }`; without it the greedy path is exactly the blocky one.
+`{ occ, partial, emit, shore }`; without it the greedy path is exactly the blocky one.
 
 - **Walls between columns** (`_emitWall`). Where two columns do not draw the
-  same line along the edge between them — one is a wall, or its corner is
-  pinned by a Solid block — the higher one's side shows above the lower one's
+  same line along the edge between them — a step of two or more, a corner
+  with higher and lower ground round it, ground pinned by a Solid block — the
+  higher one's side shows above the lower one's
   edge. The lower one's top voxel draws it, from its own top edge up to the
   top of its level (above that its column is air, and the higher column's own
   faces and strips take over). Nothing in the shape rules therefore has to
@@ -908,10 +991,8 @@ side between the two edge curves. `meshGroup(…, smooth)` takes
   drawn only where its upper line is above its lower one, and a stretch where
   they cross ends in a point on both, so it leaves no crack and nothing pokes
   out.
-- A voxel a surface dips into stays a cube in the greedy pass: every face of
-  it beside the dip is against more ground, and is never drawn. Texture
-  heights go two tiles up (`y + 2`) on side-textured patches and strips, since
-  a packed texture coordinate cannot be below 0.
+- Texture heights go two tiles up (`y + 2`) on side-textured patches and
+  strips, as they always have.
 - **Every Mesh voxel is an occluder** (`occ`), including deformed ones: the
   greedy pass never draws a face between two Mesh voxels. On one level they
   draw identical edge curves along the side they share; where a voxel's top
@@ -919,6 +1000,19 @@ side between the two edge curves. `meshGroup(…, smooth)` takes
   wall, drawn as above.
 - **Transparent faces are never drawn against Mesh voxels.** Drawing water faces
   there would double-tint the sea floor wherever voxels are partially filled.
+- **Water on a shore** (`_emitShores`). Ground beside water comes down to the
+  bottom of its block at the water's edge (water is open ground to it), under
+  the water's surface (`WATER_SURFACE`). So the water's surface is drawn on
+  over the ground, at its height, wherever the ground is under it: each
+  triangle of the ground's top cut to where it is lower than the water, into
+  the transparent mesh, twice like all water. The shoreline is where the ground
+  comes up out of the water — a curve across the block, the same in both
+  blocks either side of a seam — and the edge of the water's own block, which
+  hung in the air over the ground sloping away under it, is covered. Only
+  standing water open to the sky, on the voxel's level, beside it or at a
+  corner; and only on the part of the voxel nearer that water than any dry
+  open ground beside it, so it does not run on over ground dropping into a
+  dry hole.
 - **Smooth shading:** each patch vertex carries the surface normal there (the
   `normals` attribute), and the chunk shader lights every pixel from the
   interpolated normal (see *Lighting*). Neighbours compute the same normal along
@@ -972,23 +1066,24 @@ along a ragged line.
 
 ### Chunk edges
 
-A voxel's shape reads up to `SMOOTH_REACH` (`SMOOTH_SPREAD + 2` = 4) blocks
-away horizontally — corner slopes look one lattice line past the corners, and
-each of those `SMOOTH_SPREAD` lines further for a diagonal step — **including
-into the diagonal chunks**. In smooth worlds `ChunkManager`:
+A voxel's shape reads the columns next to it, and on a slope a corner's lean
+looks up to `SLOPE_SEEK` + `DOWN_RUN` − 1 (14) corners further (rule 4); the
+wall a voxel draws for the ground beside it follows that ground's shape. So
+the smooth pass reads `SMOOTH_REACH` (16) blocks past a chunk: **the whole of
+the eight chunks round it**. A mesh job carries them all anyway (`neighbors`,
+and `diagonals` for the light), and the worker hands the four diagonals,
+expanded, to the smooth mesher too. (Mesh jobs used to carry a block of
+columns from each diagonal chunk besides, `corners`, copied on the main
+thread for every job.) In smooth worlds `ChunkManager`:
 
-- sends `corners`: a `SMOOTH_REACH × SMOOTH_REACH` block of columns from each
-  diagonal chunk (`ChunkData.cornerBlock`) with each mesh job
-- re-meshes all eight neighbours when a chunk loads, diagonals included (a
-  diagonal neighbour deforms voxels near the shared corner); blocky worlds
-  only relight the diagonals. See *Re-mesh on Neighbour Load* for how these
-  are coalesced.
-- `markEdited` re-meshes a neighbouring chunk for an edit within
-  `SMOOTH_REACH` of the seam, and the diagonal chunk near a corner
+- re-meshes all eight neighbours when a chunk loads, diagonals included;
+  blocky worlds only relight the diagonals. See *Re-mesh on Neighbour Load*
+  for how these are coalesced.
+- `markEdited` re-meshes all eight chunks round an edit (with their light):
+  an edit anywhere in a chunk can reach every one of them.
 
 Missing neighbours read as `SENTINEL` (a filled cube) on both sides, just as in
-blocky meshing. In the worker, `SmoothField` memoises edge spans and corner
-slopes in flat typed arrays sized to the chunk plus that reach.
+blocky meshing.
 
 ### Collision
 
@@ -996,17 +1091,16 @@ slopes in flat typed arrays sized to the chunk plus that reach.
 the mesher uses — the same sampled grids and the same triangulation — so what
 you collide with is what is drawn. A box hits a deformed voxel when the highest
 point of its top surface under the box footprint is above the box bottom (exact,
-by clipping each triangle to the footprint, allocation-free). A voxel under
-ground whose surface dips into it (a diagonal slope) is cut to that surface:
-its shape is the same grid, in its own terms (`_build`).
+by clipping each triangle to the footprint, allocation-free). Every shape is
+inside its own voxel, so no voxel is cut to another's surface.
 
 Shapes and what they are worked out from are cached **chunk by chunk**, and a
 change drops only the chunk it happened in and the eight round it
 (`WorldState.changeLog` — the chunk of each of the last 256 changes, with
 `changeSeq` counting them; `editVersion` still says that something changed).
-Nothing reads further than `SMOOTH_REACH`. Dropping everything on every edit
-and chunk load had the player's and every mob's footing worked out again each
-frame while chunks streamed in.
+Nothing reads further than `SMOOTH_REACH` (16) away, inside the eight.
+Dropping everything on every edit and chunk load had the player's and every
+mob's footing worked out again each frame while chunks streamed in.
 
 `PlayerPhysics` adds `STEP_HEIGHT` (0.6) step-up for blocked grounded moves and
 `SNAP_DOWN` (0.6) to keep the player on a descending slope. Both stay below one
@@ -1018,9 +1112,7 @@ against the shape.
 `_inDrawn` in `world.js`). The ray still steps from voxel to voxel, but a
 Mesh voxel is only met where the ray, on its way through it, comes to a point
 inside its shape (tried every 0.04 of a block): it passes over the cut-away
-part of a slope to whatever is behind. Ground met from above under a Mesh
-voxel is that voxel's own surface, dipped under it on a diagonal slope, and is
-that block. The block looked at glows (see *The block under the crosshair*).
+part of a slope to whatever is behind. The block looked at glows (see *The block under the crosshair*).
 
 ---
 
@@ -1226,6 +1318,7 @@ All communication uses `postMessage`. Typed array buffers are transferred (zero-
 ```js
 { type: 'init', seed: number, blockRegistry: object[], biomes: object[], blockFaceMap: object,
   terrainStyle: 'blocky' | 'smooth',
+  gentle: number,          // the world's gentle-ground radius (smooth worlds; see Slopes)
   flat: object | null,     // a Flat world's settings (see Flat worlds), else null
   terrain: object[],       // data/terrain definitions (geology.json)
   worldGen: number,        // the world's generator version; missing = 1 (legacy/)
@@ -1264,9 +1357,8 @@ band and clearing just the rows a previous job left outside it.
     chunk: { palette: Uint16Array, indices: Uint8Array, minY, maxY },
     neighbors: { "1,0": <same shape>, ... },   // four horizontal keys only:
                                                // "1,0" "-1,0" "0,1" "0,-1"
-    diagonals: { "1,1": <same shape>, ... },   // the four diagonal chunks, for sky light
-    corners: { "1,1": Uint16Array, ... },      // smooth worlds only: the diagonal
-                                               // chunks' SMOOTH_REACH² (4 × 4) corner columns
+    diagonals: { "1,1": <same shape>, ... },   // the four diagonal chunks: sky light, and in
+                                               // smooth worlds the shapes (SMOOTH_REACH 16)
 }
 // every palette + indices buffer is transferred
 ```
@@ -2416,8 +2508,7 @@ from where the camera is, not from where it looks, so turning costs nothing.
   open cell in front of it, which for a face on a chunk's edge is in the next
   chunk: a section is drawn when it, or the one beside it in any of the four
   chunks round it, is reached. One section more is drawn above the highest
-  reached: on a diagonal slope a smooth surface belongs to the voxel over the
-  one it dips into. A chunk draws everything from its lowest section needed to
+  reached (a margin: a smooth surface is inside its own voxel). A chunk draws everything from its lowest section needed to
   its highest, as one range. Chunks not there yet are open.
 - **Only in the open.** Sight is followed through open cells, so a spectator
   flying through rock — who looks out through it — gets everything drawn
@@ -2624,9 +2715,9 @@ result = texture × (sky + torch × shade × max(0, 1 − luminance(sky)))
     Opaque cells hold their brightest open neighbour, so interpolation never pulls
     a surface toward black and smooth slopes (which cut through opaque cells) get
     the light of the air above. One with no open neighbour takes what the opaque
-    cell over it holds, or the one over that: on a diagonal slope the surface
-    over a block is in the block under it, which would otherwise be a dark
-    spot. Block light does the same.
+    cell over it holds, or the one over that: a surface cut down toward the
+    bottom of its block can lie in a cell with ground all round it, which
+    would otherwise be a dark spot. Block light does the same.
   - The shader samples it, in chunk-local coordinates (`vLocal`, `uLightY`),
     half a block in front of the surface along the normal. The normal is never
     turned toward the camera: a smooth normal can lean a little away from it
@@ -2680,9 +2771,8 @@ cube reads as a lit cube and a piece of a hillside as that piece.
   white used to say); a slow breath, steady with Reduce Motion.
 - A fragment is the block's when a point just under its surface
   (`position − normal × 0.02`) is inside the voxel: that leaves out the face
-  of a neighbour lying against it. For a fragment that faces up the voxel
-  reaches a block further down, since ground on a diagonal slope dips under
-  its own voxel. The position is `vLocal + uChunkRel`, exact however far out
+  of a neighbour lying against it (smooth ground never leaves its own block).
+  The position is `vLocal + uChunkRel`, exact however far out
   the player is.
 - Chunks only (`CHUNK_FRAG`, `CHUNK_TRANSP_FRAG`): far terrain shares
   `CHUNK_COMMON` but does not call it — its `vLocal` is a tile's.
@@ -4313,7 +4403,7 @@ flat; and then, for a while, a world loaded for the purpose — the workers and
 a few hundred chunks generated, meshed and lit, to look at two views of it.)
 
 - **It is a model, baked once** (`npm run menuscene` → `data/menu/scene.glb`,
-  19.5 MB). The tool generates the real terrain round a spot on a seed with the
+  18.0 MB). The tool generates the real terrain round a spot on a seed with the
   game's own generator, smooth mesher and sky-light solver — real chunks only,
   out to 17 of them, and no far terrain — and writes what the menu's cameras
   can see as one binary glTF with the block textures inside it. The menu loads
@@ -4325,8 +4415,8 @@ a few hundred chunks generated, meshed and lit, to look at two views of it.)
   2560 × 1440, and 23 places on the way between them at 1280 × 720): a depth
   picture, then every triangle asked whether any of it is at the front
   (`visible`). What is hidden from all of them — the far side of every ridge,
-  the land behind a house, nearly all of every cave — is left out: about 490
-  thousand triangles are kept of nearly 4 million. So **the views are part of
+  the land behind a house, nearly all of every cave — is left out: about 460
+  thousand triangles are kept of 4.6 million. So **the views are part of
   the bake**: move a camera (`SCENE`, at the top of the tool) and bake again.
   `--all` keeps every face the sky lights instead — the whole place, to look
   round in a viewer, at many times the size.
@@ -4834,7 +4924,18 @@ Measured on 225 chunks of real terrain, cold process:
 Entries are replaced wholesale rather than mutated in place, so a reader always
 sees a consistent region and cache hits need no lock. `npm run bench:load`
 re-runs this measurement; `test/persistence.test.mjs` covers round-trip fidelity,
-the legacy format, and the wrong-world-height rejection.
+the legacy format, the wrong-world-height rejection, and a first save at render
+distance 16.
+
+**A save goes in messages of at most 8 MB** (`SAVE_BATCH_BYTES` in
+`engine/WorldClient.js`, about seventy chunks each). It used to be one message
+of every loaded chunk, and the server's WebSocket takes nothing over 100 MiB
+(the `ws` default): past about 900 chunks at once — the first save of a world
+at render distance 16, 1,089 chunks of 115 KB — the server dropped the
+connection, nothing was saved, and every later save sent everything again.
+A Flat world generates so fast that all of them were loaded by its first save,
+so builds in a Flat world were never kept at that distance (2026-11-21); a
+normal world met it only after flying far enough, fast enough.
 
 ### Updates
 
@@ -4960,7 +5061,7 @@ New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 
 | Command | What it does |
 |---|---|
-| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
+| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants and the four rules of its shape on random ground, water carried over a shore, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
 | `npm run bench:load` | Saves 225 chunks of real terrain, then times a cold re-open against generating them fresh. |
 | `npm run bench:pipeline [radius] [seed]` | Times each worker stage (generate, compress, mesh blocky/smooth, section connectivity, light) on real terrain and prints a hash of each stage's output — compare hashes before and after an optimisation to prove it changed nothing else. |
 | `npm run bench:render [scenario …]` | Runs the real game on the real GPU (headless, vsync and frame cap off) and prints fps, frame-time percentiles, main-thread tick time, draw calls, heap and shadow redraws for each graphics preset, a thunderstorm, the Normal preset with twenty mobs round the camera (`mobs`: how many were posed, and how often the whole shadow map was copied for them) a fly-over that streams terrain in, and a walk (`walk`: on foot in Survival at the Normal preset, round a slow circle among a dozen mobs, by a made-up controller: the body, the hands, footsteps and the land streaming in as a player has them). `preset+key=value` changes one setting (`normal+shadows=off`) to price it, and `fly+key=value` and `walk+key=value` do the same for those. `BENCH_PROFILE=1` adds a main-thread CPU profile with the longest busy stretches, `BENCH_UNMIN=1` serves unminified Three.js so the profile names its functions, `BENCH_TRACE=1` breaks down every main-thread task over `BENCH_TRACE_MS` (50), and `BENCH_VSYNC=1` keeps 60 Hz pacing — the test for hitches as a player sees them, since with the cap off the main thread stalls waiting for the GPU — and `BENCH_EVAL="window.__wwMemory()"` prints, after each scenario, where the world's memory is (voxels, light volumes, chunk geometry on the GPU) and how many chunk meshes are visible. Laptop results swing with heat and background load: compare runs made in one session, and prefer `BROWSER=<chrome.exe>` — headless Edge can be marked hidden (no frames) when the display is off. |
@@ -4974,22 +5075,36 @@ New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 | `npm run blocktex [-- name …]` | Repaints the block textures (`tools/gen_block_textures.py`; Python with Pillow and numpy). See *Block System*. |
 | `npm run decor` | Writes the blocks that come in families, with their items and recipes (`tools/gen_decor.mjs`); `npm run decortex [-- name …]` paints their textures. See *Blocks that are not cubes*. |
 | `npm run test:decor` | The real game (the screenshot tool, on the GPU) with `test/decor.live.js` run in its page: a player who looks at things and uses them, through a made-up controller — so **no pointer lock, and nobody's mouse is taken**. A door opened, looked through and shut — with its own sounds, and a gate's — put down with its top and broken as one; slabs low, high and made whole; stairs and a wall slab turned right; a chair (which rests the player); an open curtain shut through its gap; a bed slept in at night and by day — the clock cut forward a step at a time, every two seconds or less, by different amounts, each time with the screen fully dark, waking at sunrise and at sunset, energy, health and hunger as they should be, and a sapling grown meanwhile; a pot planted; a cake bitten; a ladder that comes down with its wall; a bucket emptied, the water running, and draining when it is taken up; a fire lit, spreading and burning out; a bomb and its crater; a sapling grown; stairs walked up, a ladder climbed, a fence not jumped; the map. The last line says how many failed. `--eval-file <js>` runs any such script before a screenshot. |
-| `npm run shots -- [--seed N] [--only a,b] [--preset normal/far/classic] [--far chunks] [--terrain blocky] [--mobs] [--pitch r] [--cull-check]` | Finds a mountain range, river valley, lake, coast, fjord and a dozen biomes on the seed's geography, flies the real game (GPU) to each, and screenshots it (into the system temp folder unless `--out` says otherwise); reports each view's load time and draw calls. `panorama`, `far-range` and `edge` look into the distance, for Far Terrain (`--far` overrides the preset's: normal 16, far 64, classic off). `sky` looks up from over the trees: with `--weather <type>`, `--hours <0-24>` and `--clouds fast|fancy` it is the way to look at the clouds. `--eval "<js>"` runs something in the page before each picture (open a menu, stand a mob in front of the camera, say something in the chat). `--mobs` stands one of every mob in front of each view. `--cull-check` draws each view — and looking down from it, and from inside the caves under it — with and without leaving out what the camera cannot see, and fails if a patch of pixels differs or more pinholes open onto the sky (see *What the camera cannot see*; best with `--preset classic`). |
+| `npm run shots -- [--seed N] [--only a,b] [--preset normal/far/classic] [--far chunks] [--terrain blocky] [--gentle 0-10] [--mobs] [--pitch r] [--cull-check]` | Finds a mountain range, river valley, lake, coast, fjord and a dozen biomes on the seed's geography, flies the real game (GPU) to each, and screenshots it (into the system temp folder unless `--out` says otherwise); reports each view's load time and draw calls. `panorama`, `far-range` and `edge` look into the distance, for Far Terrain (`--far` overrides the preset's: normal 16, far 64, classic off). `sky` looks up from over the trees: with `--weather <type>`, `--hours <0-24>` and `--clouds fast|fancy` it is the way to look at the clouds. `--eval "<js>"` runs something in the page before each picture (open a menu, stand a mob in front of the camera, say something in the chat). `--mobs` stands one of every mob in front of each view. `--terrain` and `--gentle` set the world's hidden terrain style and gentle-ground radius. `--cull-check` draws each view — and looking down from it, and from inside the caves under it — with and without leaving out what the camera cannot see, and fails if a patch of pixels differs or more pinholes open onto the sky (see *What the camera cannot see*; best with `--preset classic`). |
 | `npm run test:online:e2e` | Two real games in a headless browser, one world, through a stand-in for Ably (`test/fakeAbly.mjs`, in the test's own process; each page reaches it over a WebSocket) and with a made-up key: two of the game's own servers (the host's machine and the guest's), the host's world opened online from the game, joined by the code, and checks that each sees the other, that what the host had built reaches the guest, that building goes both ways, that what each says in the chat reaches the other, that a guest's command is refused until the host makes them an operator and is then run by the host's game (the clock, a player's mode, what they are handed), that the host's lightning strikes the same place in the guest's game and its tornado stands where the host's does, that a blow from one player hurts the other in their own game and does not once the host has turned PvP off, that each game knows who the operators are, that a block out of reach is put back, and that the guest's place and far-off building are kept on the host's disk. Also that Ably's real SDK loads in the page. `npm test` runs `test/online.test.mjs`: the token service (its signing checked against Ably's own SDK) and rooms of two to four games. `npm run test:online:live` asks the same of Ably itself — three games in a room, and everything a guest's token must be refused — with a key in `WW_ABLY_KEY` (it is not part of `npm test`: it needs the key and the network, and spends a few hundred messages). |
 | `npm run test:smoke` | Boots the server, drives the real game in headless Edge/Chrome into a smooth world (the default) and then one switched to blocky, and fails on any console error, page exception, failed request, or a world loading in the wrong terrain style. Then (`update-ui.test.mjs`) the question about an update through its answers: asked before the title, Not Now, the download page, a download followed to its install, and online play off meanwhile. Then (`releasenotes-ui.test.mjs`, which tells the server to be the version `ReleaseNotes.txt` names: `WW_APP_VERSION`) the release notes: up by themselves for a newer version than was played last, not again, not for an older one, and from Settings. Then (`worldfile-ui.test.mjs`) the list of worlds: a world made behind the page's back turns up by itself, an unchanged list is not drawn again, Export asks where and writes the file, Import World scans a file and adds it only on Yes. Then (`play.test.mjs`, on `playHarness.mjs`) the game played with a mouse and keys in a flat survival world, **with the pointer really locked** — headless Chromium gives pointer lock to a focused page, and keys sent through the debugger take the browser's own path, Esc included: a click takes the pointer; the inventory closed by its button, by Esc and by E goes back to playing and not to the pause menu; dying shows no pause menu and Respawn plays on; armor goes only where it is worn; a recipe stays chosen through crafts and a table makes what hands do; a chest opens as storage, keeps what is put in it on the server and spills it when broken; a pickaxe is no quicker through wood and an axe is; a penned pig cannot be struck through its wall, nor built into. Set `BROWSER=<path>` to pick the browser, and `SMOKE_SHOTS=<dir>` to save a screenshot of each world. |
 
 `test/smooth.test.mjs` checks the smooth-terrain rules directly: every smooth
-triangle stays inside its column and faces out of the solid, and a surface
-dips only into the ground it stands on; the surface is closed across chunk
-seams and corners (ray parity, with rays aimed at the shared corner); the
-collider's surface equals the rendered one; Mesh/Solid interaction; the
-smoothing itself (straight staircases, tangential ramp feet, continuous
-ridges, low mounds, dropped inside corners, matching normals at seams);
-**diagonal slopes** (two-wide diagonal steps and a slope climbing in x and z
-at once are flat planes, also standing on a Solid floor, with a low cap for a
-peak; and nothing else leans — steps along an axis, a plateau's edge and the
-ground round a dug block are as the edge rule makes them; no dip opens into a
-pocket under the ground beside it); thin features joining up (a ring with no
+triangle stays inside its own block and faces out of the solid; the surface is
+closed across chunk seams and corners (ray parity, with rays aimed at the
+shared corner); the collider's surface equals the rendered one; Mesh/Solid
+interaction; the smoothing itself (a lone block a dome the full height of its
+block, straight staircases, a terrace step that meets the ground at its foot
+and its top without a crease and stands three quarters high half way across,
+continuous ridges at full height, dropped inside corners, matching normals at
+seams, a diagonal slope inside its blocks, the peak of a diagonal hill at the
+top of its block, nothing dipping into a floor or a pocket under the ground
+beside it); **the four rules on random ground** — eighty patches of random
+heights and of terraces, half with water, and four hundred blocks put down
+and dug out of them: no surface outside its block, every open top reaching the
+top of its block, a block put down raising the middle of its column by 0.35 or
+more, no wall between columns a step apart unless a corner has ground higher
+and lower round it, no voxel further than `SMOOTH_EDIT_REACH` from an edit
+changing shape, and on level ground none but its neighbours; for gentle radii
+1, 4 and 10, slopes of steps up to the radius and one more wide one plane,
+wider ones a ramp of that width at each edge however wide; a top with an edge
+each way level on top (five wide or less, all of it; wider, its middle
+third); a block put down or a hole dug on a wide step out of reach of a step
+it pairs with changing only its neighbours; and
+diagonal slopes within an eighth of a block of their plane;
+**water on a shore** — a lake whose shore slopes up out of it, with a dry hole
+dug in the shore: water drawn only over ground under its surface, all of that
+ground covered, none of the ground dropping into the hole; thin features joining up (a ring with no
 middle, a plus, an L, a T, an arm attached to wider ground), with the full
 bounds/closed/winding/collision battery run on a scene of them including one
 across a chunk corner — and again on **rough ground**: columns of any height
@@ -5050,7 +5165,7 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 |---|---|---|
 | Lighting | Moving sun/moon, propagated sky and block light (torches, lanterns, lamps), held light, weather tint, eye adaptation | Coloured block light (one warm colour for now), dim dropped-item sprites, light for dropped torches |
 | Weather | Visual + audio + light gameplay (ice, wind, lightning, tornado pull) | Snow accumulating on the ground, lightning fires, tornado block damage |
-| Water | Sources, flows of seven levels and falls; it drains when its source goes; drawn as one sloping sheet; with Surfaces on Detailed it reflects the sky and clouds, ripples, runs, foams and glints | Detailed water reflects only the sky and the clouds: no terrain, no mobs (nothing reads the depth buffer or the screen). Nor does it read depth for how deep it is: a shallow beach and a deep sea are the same colour looked at from the same angle, and there is no foam along a shore. Flowing water's ripples follow each block's own slope, so they turn block by block. The waves are shading only: the surface does not move. It does not push what is in it, and nothing floats. It does not seek the nearest way down: it spreads evenly. A flow stops at the edge of the loaded land until something there changes. Every game works it out for itself, so two players can for a moment see different water; a block of it a guest's game made and the host's did not is put right only by the next change near it. No sound of its own when it runs |
+| Water | Sources, flows of seven levels and falls; it drains when its source goes; drawn as one sloping sheet; with Surfaces on Detailed it reflects the sky and clouds, ripples, runs, foams and glints | Detailed water reflects only the sky and the clouds: no terrain, no mobs (nothing reads the depth buffer or the screen). Nor does it read depth for how deep it is: a shallow beach and a deep sea are the same colour looked at from the same angle, and there is no foam along a shore. Only standing water is carried over a smooth shore, not flowing water, and the player standing on the shore under it is not in water. Flowing water's ripples follow each block's own slope, so they turn block by block. The waves are shading only: the surface does not move. It does not push what is in it, and nothing floats. It does not seek the nearest way down: it spreads evenly. A flow stops at the edge of the loaded land until something there changes. Every game works it out for itself, so two players can for a moment see different water; a block of it a guest's game made and the host's did not is put right only by the next change near it. No sound of its own when it runs |
 | Blocks that are not cubes | Slabs, wall slabs, stairs, fences, walls, gates, doors, ladders, beds, furniture, paintings, curtains, bunting, pots, plants: 290 blocks in families, one description for drawing, collision and the crosshair | A fence does not join a wall slab; a sofa's corner is one sofa turned, not a corner piece of its own. Put down against the top of a lower slab, a block goes in the block above, with a gap. What a model hides of its neighbours' faces is still drawn (a little overdraw). In a smooth world the ground under a slab or a fence is squared off, as under any block |
 | Fire, bombs, trees | Run by the game of the player nearest; fire spreads and burns out, bombs chain, saplings grow | Nothing burns or grows where no player is within 56 blocks. A blast's crater is the same ragged ball whatever it is in (no block resists it but bedrock and water). No smoke, no sparks; the explosion borrows the thunder. A fire can take a forest: only rain, water or running out of things to burn stops it |
 | Beds, chairs, the map | A bed is lain in and a chair sat in, for real; a bed is a respawn point, and sleeping in it cuts the clock forward an hour or so every second or two, with the eyes shut, with the world brought up to the new time; a seat rests whoever sits in it; a map shows the generated land with markers | A cut brings forward water, fire, saplings, bombs, dropped items, the weather and the clouds in full, but the mobs only by their last `FAST_MOST` (30) seconds — a sleeper wakes to animals that have wandered half a minute, not a night; and only round this game's player. There is no farmland, nor anything else that grows but saplings. Lying down, the body's shading takes its light as if it stood up. Mobs do not sit. The map does not show what players have built or dug, has no names on it, and is drawn afresh each time it is opened |
@@ -5060,7 +5175,7 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 | Mobs | Six kinds with jointed, skinned limbs, variants, and gaits that plant their feet; A* paths, jumps, no walking into pits; passive or defensive; voices; struck where their bodies are; kept with the world when left behind; hurt by falls; pushed by whoever they stand in, and pushing | A push only moves bodies apart, by their boxes (a cow's is shorter than the cow); a player in another game pushes a mob from where that game last heard they were. A fall hurts by its height alone: nothing softens it but water (no hay bale, no slowing fall). A mob left behind wakes idle (what it was doing is not kept), and one in a chunk a guest never loads waits there. Hands that hold things (a player's too: what they hold is not shown); ears and tails that hang by their weight; a gallop; feet that find the height of the ground on a slope (they are placed on the level the mob stands at); spawning by biome (`spawnRules.biomes` is not enforced yet); herds that keep together; Quiddle villages, trades and talk; mobs that are hostile unprovoked |
 | Playing together | Split screen (2–4, a controller each) and other machines on the network, in one session a world; blocks, players, chests, the mobs (each run by the game of the player nearest it), and the host's clock and weather are shared | A mob changing hands starts afresh in its new game: what it was doing (fleeing, a fight) is forgotten, and its health is the only thing it brings. Two players moving things in one chest in the same instant can cross: the later word stands. Dropped items are each game's own (a mob's drops go to whoever killed it; what a player throws down the others do not see). Each pane of a split screen is a whole game — its own chunks, meshes and workers — so two cost twice the memory. When the host leaves, the session ends. Chat needs a keyboard: a split screen's further panes, which are a controller each, can read it and not write it |
 | Dying | The death screen, then Respawn at the world's spawn | "Your things are lying where you fell" is not true yet: armor is dropped, and a `_death_pack_` item in place of everything else, which holds nothing (`EntityManager.spawnDeathPack`) — what was carried is lost |
-| Menu scene | A model baked from real terrain (19.5 MB, 490 thousand triangles): two views of it and the way between them | Only what those cameras see is in it, so a new view means a new bake, and a screen wider than 16:9 is cropped, not widened. One afternoon's light: no weather, no shadows, still water. The animals graze but do not walk. It does not follow the game: after a change to the generator, the mesher or a block texture it goes on looking as the game did until it is baked again |
+| Menu scene | A model baked from real terrain (18.0 MB, 460 thousand triangles): two views of it and the way between them | Only what those cameras see is in it, so a new view means a new bake, and a screen wider than 16:9 is cropped, not widened. One afternoon's light: no weather, no shadows, still water. The animals graze but do not walk. It does not follow the game: after a change to the generator, the mesher or a block texture it goes on looking as the game did until it is baked again |
 | Sound | Footsteps, blocks, animals, ambience and rain from files made by a script; wind and thunder made as they happen; menu music | The voices are built, not recorded (a cow is a larynx and a mouth in arithmetic): recordings dropped in under the same names replace them. No music in the world itself. Nothing is muffled by walls; other players' footsteps are not heard |
 | World generation | Continents, mountain belts, rivers and creeks at sea level, elevated lakes, fjords, cliffs, mesas, 28 biomes chosen after the terrain, six kinds of cave | Waterfalls (rivers all run at sea level, so none are needed yet — a spring feature would add them; water itself now falls); small plants are by ground and biome name in code (`SMALL_PLANTS`), not in the biome files, and existing chunks do not gain them; per-biome grass tint; mobs spawning by biome (entity `spawnRules.biomes` is not enforced yet) |
 | Far terrain | The geography as a heightfield, with trees and buildings as boxes in the two nearest levels (thinned in woods) and the surfaces of chunks the player has changed; no caves or overhangs; a river narrower than a cell shows only where a sample falls in it; a new level of detail pops in when tiles swap, and trees become a tinted canopy at the third level | Blend (geomorph) between levels; a changed chunk shows only its highest blocks (a bridge is a wall down to the ground) |
@@ -5076,13 +5191,13 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 | Clouds | Simple: the cloud field, smooth. Detailed: lobed heaps lit from the side | The Detailed look was judged from screenshots of four skies (part cloud at midday, overcast, sunset) on integrated graphics and its cost was not measured: `npm run bench:render` with `pro+clouds=fast` prices it. At a low angle a little of the sampling pattern shows at a cloud's edge. Rain and cloud shadows still come from the field as it is, so the edge of a Detailed cloud and the edge of its rain can be a few blocks apart |
 | The block under the crosshair | A glow on the block as it is drawn; the look passes over the cut-away part of a smooth voxel | Placing against smooth ground still goes by the face of the voxel the look came in by, not by the slope's own direction (a block that is not a cube is met on its own faces) |
 | See-through blocks | Leaves and glass are cutouts in the opaque pass; water and ice are blended, ordered exactly along each axis and chunk by chunk | Between axes the order is fixed (horizontal faces first), so the side of an ice block standing in water can blend in the wrong order; glass is clear with a frame, not tinted; nothing but terrain is veiled by cloud (mobs, items, rain) |
-| Smooth terrain | Diagonal slopes of one block or half a block a block are planes; a lone block is a low mound; ground of different kinds blends along a ragged line, and a lone block keeps its face; shading is smooth | A gentle slope is still terraces joined by one-block ramps (leaning every terrace was tried and taken out: it changed the look of all terrain); diagonal steps three or more wide still zigzag; a step of two blocks right beside low ground is a wall, so ground steeper than the diagonal breaks into teeth; a slope between an axis and a diagonal is close to a plane, not one |
+| Smooth terrain | The user's four rules (2026-11-20; rule 4 widened for slopes 2026-11-21, and the edges of slopes made gentle the same day): every shape inside its own block, every top off a slope reaching the top of its block (a lone block a full dome), a slope of steps one plane where its steps are within the gentle radius and one more apart (a staircase too) and a ramp that wide at the edge of every other step (a third of a hilltop or a platform at most), the edges of tops five wide or less rounded inside the block that ends, and on level ground nothing read further than the columns next to a voxel; a hidden per-world gentle radius (`gentleRadius`, 0 … 10, 4; 0 is plain blocks); ground of different kinds blends along a ragged line, and a lone block keeps its face; shading is smooth | A ramp is straight, with a gentle crease where it meets the level ground above it. A diagonal slope keeps a ripple (rule 1 holds two corners of each tooth of its zigzag at a whole level): an eighth of a block where its steps are two wide, a tenth where a slanted step line zigzags across a ramp. A slope that climbs in x and in z at once a block a block — many mountainsides and sea cliffs — is a sawtooth: each block keeps a dropped corner and a triangle of wall shows below it (rule 1 leaves no room for it to be a plane). Ground two or more above the ground beside it is a wall under a rounded edge. Where a staircase meets level ground there is a crease. A block put down within the radius of a step's edge, or a hole dug that near the foot of a step up, reshapes the slope between them; a block put down into a gap in the edge of a step becomes part of the slope, its middle rising as little as a tenth of a block. Blocks put down together into a top wider than five round off at its edges like a hilltop (they cannot be told from one), and on a ramp the ground rises in a little cone round a tree trunk or a cactus (it must meet a Solid block at full height). An edit re-meshes all eight chunks round it. The radius is read when a world loads: changing it reshapes the whole world, and no screen offers it |
 | Controller | Play and every menu, analog movement, no pointer lock needed; names typed on a keypad | No rumble; no remapping; the other text boxes (a world's name, the creative search, a network address) still need a keyboard; sensitivity is shared with the mouse |
 | Textures | 32 × 32, painted by a script, mipmapped; item icons 64 × 64, painted by a script in the look of the hand-drawn meats | Block textures repeat every block (hidden by the shader's large-scale variation, not removed). 185 of the 255 texture layers are used: paintings of several blocks are 16 texels to a block to fit |
 | Draw calls | ~105 at render distance 8 and ~280 on Pro, looking at the horizon — one opaque + one transparent mesh per chunk, each a draw. What a draw costs is now mostly its own GL calls (bind the vertex array and the light texture, one `uChunk` upload, draw). On integrated graphics Pro is still the preset limited by its triangles (1.1 M now, 2.1 M before the caves were left out) | Merge chunks into 2×2 regions (one light volume per region) — about a quarter of the draws |
 | Pixels | What a frame costs on integrated graphics is mostly its pixels (*Where a frame goes*): half the resolution more than doubles Classic's frame rate. The drawing buffer follows the screen's pixel ratio up to 2, so a laptop at 150–200% scaling draws two to four times the pixels of a 1080p panel at every preset, Simple included | Resolution that follows the frame time, or a cap on the pixel count rather than on the ratio — both change how sharp the picture is, so they are choices to make, not optimisations. Cheaper sky-light lookup (it is the dearest single thing in the chunk shader) |
 | Memory | Chunk geometry is the largest holder: ~330 KB a chunk on the GPU, 107 MB at render distance 8 and 275 MB on Pro (`__wwMemory()`), then voxels (55 MB on Pro) and light volumes | Quantise positions (they are floats, half of each vertex); fewer cave triangles (below) |
-| Smooth meshing | 7–8 ms a chunk, nearly all of it the smooth-shape pass now that the greedy sweep reads only the cells with faces; each voxel is described once (`prepare` only looks at its corners) | `topCrossNear` reads five levels for every slope; inline `SmoothField.get` for in-chunk reads |
+| Smooth meshing | About 5,600 opaque triangles a chunk (0.2.0: 3,900), meshing in about 2.8 times a blocky chunk's time: folds in halves, shoulders in quarters, crests in eighths | Fewer samples where a shoulder is seen from far off; inline `SmoothField.get` for in-chunk reads |
 | Chunk transfer | Palette snapshot, copied per job | `SharedArrayBuffer` voxel store (needs COOP/COEP headers on the server) |
 | World files | Export and Import World: one `.wwworld` file, scanned before it is taken in | An import is read into memory whole, twice (scan, then import): a streamed scan would lift the 2 GB limit. A controller cannot open the "where is it?" window (a browser wants a click or a key for that). A world exported while it is being played holds what had been saved so far. The desktop app's own save window has not been tried by hand |
 | Code signing | Unsigned — SmartScreen warns | OV/EV certificate or Azure Trusted Signing |

@@ -32,7 +32,7 @@ import { raycast }                           from './engine/Raycast.js';
 import { WaterSimulator }                    from './engine/WaterSimulator.js';
 import { EntityManager }                     from './engine/EntityManager.js';
 import { CraftingSystem }                    from './engine/CraftingSystem.js';
-import { SmoothTerrain }                     from './engine/SmoothShape.js';
+import { SmoothTerrain, gentleRadius }       from './engine/SmoothShape.js';
 import { Geography }                         from './workers/Geography.js';
 import { BiomeSet }                          from './workers/Biomes.js';
 import { normaliseFlat }                     from './engine/FlatWorld.js';
@@ -121,6 +121,11 @@ let _wasLocked     = false;
 // world. 'blocky' below is only the no-world / unrecorded fallback; new worlds
 // get their style from TERRAIN_STYLE in server/server.js.
 let _terrainStyle  = 'blocky';
+// The world's hidden gentle-ground radius (world.json `gentleRadius`, 0 … 10,
+// 4 when it has none): how far a smooth slope's corners look for the steps
+// either side, and how wide a ramp the edge of a step becomes (SmoothShape.js,
+// "Slopes"). 0 is a world of plain blocks: it loads blocky.
+let _gentle        = 4;
 let _smooth        = null;   // SmoothTerrain collider — smooth worlds only
 // The world generator version the world was made with (TerrainGenerator.js
 // WORLD_GEN; 1 = workers/legacy/). From the world's world.json.
@@ -510,10 +515,8 @@ vec3 glow(vec3 c, vec3 n) {
 vec3 selectGlow(vec3 c, vec3 n) {
     if (uSelect.w <= 0.0) return c;
     vec3 q = vLocal + uChunkRel - n * 0.02 - uSelect.xyz;
-    // Ground on a diagonal slope dips under its own voxel, by a block at most
-    // (SmoothShape.js): what faces up below the block, in its column, is its too.
-    float lo = n.y > 0.35 ? -1.0 : 0.0;
-    if (q.x < 0.0 || q.z < 0.0 || q.y < lo || any(greaterThan(q, vec3(1.0)))) return c;
+    // (Smooth ground never leaves its own block: SmoothShape.js, rule 1.)
+    if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return c;
     // How near the edge of the face: the two axes the face lies along.
     vec3 d = min(q, 1.0 - q), a = abs(n);
     float e = a.y >= a.x && a.y >= a.z ? min(d.x, d.z) : a.x >= a.z ? min(d.y, d.z) : min(d.x, d.y);
@@ -1350,7 +1353,7 @@ document.addEventListener('DOMContentLoaded', () => {
 document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     const {
         gamepackData = {}, worldId = null, worldSeed = null, worldName = '',
-        playerPos = null, gameMode = 'SURVIVAL', terrainStyle = 'blocky',
+        playerPos = null, gameMode = 'SURVIVAL', terrainStyle = 'blocky', gentle = undefined,
         daylightCycle = true, weather = 'dynamic', worldGen = 1, flat = null,
         guest = false, stateKey = '', stateKeyOld = '', workers = 0, online: viaOnline = false, pvp = true,
     } = e.data ?? {};
@@ -1377,7 +1380,8 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     _worldSpawn = null;      // (the saved state, read below, says where it is if it was ever found)
 
     _gameMode = gameMode;
-    _terrainStyle = terrainStyle === 'smooth' ? 'smooth' : 'blocky';
+    _gentle = gentleRadius(gentle);
+    _terrainStyle = terrainStyle === 'smooth' && _gentle > 0 ? 'smooth' : 'blocky';
     _worldGen = worldGen;
 
     // Reset survivals stats to safe defaults; will be overwritten by saved state below.
@@ -1393,7 +1397,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     worldState = new WorldState();
     if (worldSeed != null) worldState.seed = worldSeed;
 
-    _smooth    = _terrainStyle === 'smooth' ? new SmoothTerrain(worldState, _blockReg) : null;
+    _smooth    = _terrainStyle === 'smooth' ? new SmoothTerrain(worldState, _blockReg, _gentle) : null;
     _physics   = new PlayerPhysics(worldState, _blockReg);
     _physics.smooth = _smooth;
     _inventory = new Inventory(100);
@@ -1452,6 +1456,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
         biomes:        gamepackData.biomes ?? [],
         blockFaceMap:  _faceMap,
         terrainStyle:  _terrainStyle,
+        gentle:        _gentle,
         terrain:       gamepackData.terrain ?? [],
         worldGen:      _worldGen,
         farPalette:    _farPalette(_blockReg),
@@ -1590,7 +1595,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     chunkManager.ready = true;
 
     console.log('[world] Loaded — seed:', worldState.seed, '— mode:', _gameMode,
-                '— terrain:', _terrainStyle, '— workers:', workerPool.workerCount);
+                '— terrain:', _terrainStyle + (_terrainStyle === 'smooth' ? ` (gentle ${_gentle})` : ''), '— workers:', workerPool.workerCount);
 });
 
 /**
@@ -1776,6 +1781,7 @@ document.addEventListener('WorldJS_quitWorld', () => {
     _blockReg = _itemReg = _physics = _inventory = _water = _entities = _crafting = null;
     _smooth = null;
     _terrainStyle = 'blocky';
+    _gentle = 4;
     _worldGen = 1;
 
     // Drop the HUD's cached handles and last-written values so the next world
@@ -4417,8 +4423,7 @@ function _applyDrawRange(entry) {
     if (entry.drawHi < entry.drawLo) { entry.drawStart = 0; entry.drawCount = 0; return; }
     entry.drawStart = s[entry.drawLo];
     entry.drawCount = s[entry.drawHi + 1] - entry.drawStart;
-    // A smooth surface may dip a block and a half under its own voxel.
-    vb.min.y = Math.max(box.min.y, WORLD_MIN_Y + entry.drawLo * SECTION_SIZE - 2 - CULL_MARGIN);
+    vb.min.y = Math.max(box.min.y, WORLD_MIN_Y + entry.drawLo * SECTION_SIZE - CULL_MARGIN);
     vb.max.y = Math.min(box.max.y, WORLD_MIN_Y + (entry.drawHi + 1) * SECTION_SIZE + CULL_MARGIN);
 }
 
@@ -4843,6 +4848,7 @@ window.__wwDebug = () => {
         atmosphere: _atmos?.info() ?? null,
         particles:  _particles?.level ?? _gfx.particles,
         terrainStyle: _terrainStyle,
+        gentleRadius: _gentle,
         worldGen:   _worldGen,
         pixelRatio: renderer.getPixelRatio(),
         cameraFar:  camera?.far ?? null,

@@ -3,7 +3,7 @@
  *
  * Each worker in the pool handles two message types:
  *
- *   init { seed, blockRegistry, biomes, blockFaceMap, terrainStyle, terrain, worldGen, farPalette, flat }
+ *   init { seed, blockRegistry, biomes, blockFaceMap, terrainStyle, gentle, terrain, worldGen, farPalette, flat }
  *     → Initialises the generator and the GreedyMesher. worldGen ≥ 2 builds
  *       TerrainGenerator (with the world settings in `terrain`); older worlds
  *       get LegacyWorldGen, the generator they were made with.
@@ -20,7 +20,7 @@
  *        (both buffers are transferred, not copied). `indices` holds only the
  *        filled rows minY … maxY, in the layout a chunk is stored in.
  *
- *   meshChunk { taskId, cx, cz, chunk, neighbors, diagonals, corners? }
+ *   meshChunk { taskId, cx, cz, chunk, neighbors, diagonals }
  *     → Runs greedy meshing on the supplied voxel data, all six face
  *       directions into one geometry group.
  *     → chunk / each neighbour arrives palette-compressed as
@@ -28,11 +28,9 @@
  *       here rather than on the main thread — half the bytes over the wire and
  *       the expansion loop runs off the render thread.
  *     → neighbors: plain object { "dx,dz": snapshot } — four horizontal keys only
- *     → corners (smooth worlds only): { "±1,±1": Uint16Array } — the
- *       SMOOTH_REACH × SMOOTH_REACH columns of each diagonal chunk nearest this
- *       chunk's corner (ChunkData.cornerBlock layout)
- *     → diagonals: { "±1,±1": snapshot } — the four diagonal chunks, used only
- *       for light, which reaches SKY_MAX blocks into every neighbour
+ *     → diagonals: { "±1,±1": snapshot } — the four diagonal chunks, for light,
+ *       which reaches SKY_MAX blocks into every neighbour, and in a smooth
+ *       world for the shapes, which reach SMOOTH_REACH (all of them)
  *     → Responds with { type: 'chunkMeshed', taskId, cx, cz, geo, light }
  *       with `light` from Skylight.js (plus `light.block` from Blocklight.js,
  *       or null), `geo.rain` the 16×16 column heights rain stops at
@@ -101,7 +99,7 @@ self.onmessage = function (e) {
     }
 };
 
-function handleInit({ seed, blockRegistry: serialisedReg, biomes, blockFaceMap, terrainStyle, terrain, worldGen, farPalette, flat }) {
+function handleInit({ seed, blockRegistry: serialisedReg, biomes, blockFaceMap, terrainStyle, gentle, terrain, worldGen, farPalette, flat }) {
     const reg = BlockRegistry.deserialize(serialisedReg);
 
     // A world keeps the generator it was made with: worlds from before the
@@ -112,7 +110,8 @@ function handleInit({ seed, blockRegistry: serialisedReg, biomes, blockFaceMap, 
         : new LegacyWorldGen(seed, reg);
     generator.setFarPalette(farPalette);
     mesher    = new GreedyMesher(reg, blockFaceMap ?? {});
-    smoother  = terrainStyle === 'smooth' ? new SmoothMesher(reg, mesher) : null;
+    // gentle: the world's gentle-ground radius (SmoothShape gentleRadius).
+    smoother  = terrainStyle === 'smooth' ? new SmoothMesher(reg, mesher, gentle) : null;
 
     self.postMessage({ type: 'ready' });
 }
@@ -313,7 +312,7 @@ function handleLight({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     self.postMessage({ type: 'chunkLit', taskId, cx, cz, light }, _lightTransferList(light));
 }
 
-function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals, corners }) {
+function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     if (!mesher) {
         console.error('[worldWorker] meshChunk called before init');
         return;
@@ -326,23 +325,25 @@ function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals, corners }) {
     // voxel every mask cell would be empty, and a 448-tall column is mostly sky.
     const yRange = { min: chunk.minY | 0, max: chunk.maxY | 0 };
 
-    // Smooth worlds: classify Mesh voxels first. Deformed ones are drawn by the
-    // smooth pass instead of the greedy one.
-    const smoothCtx = smoother ? smoother.prepare(voxelView, neighbourViews, corners, yRange) : null;
-
-    // Torches and lanterns are drawn from their models, if the palette has any.
-    const models = mesher.hasModels(chunk.palette);
-    // Flowing water slopes, and its corners read the chunks at this one's
-    // corners too: those are expanded here (the light wants them anyway).
+    // The chunks at this one's corners, expanded here when the shapes or
+    // flowing water read them (the light wants them anyway): a smooth world's
+    // slopes reach into them, and flowing water's corners do.
     const fluids = mesher.hasFluids(chunk.palette);
     let diagonalViews = null;
-    if (fluids) {
+    if (smoother || fluids) {
         diagonalViews = {};
         for (const key of Object.keys(diagonals ?? {})) {
             const snap = diagonals[key], buf = _nbrVoxels[key];
             if (snap && buf) diagonalViews[key] = _expand(snap, buf);
         }
     }
+
+    // Smooth worlds: classify Mesh voxels first. Deformed ones are drawn by the
+    // smooth pass instead of the greedy one.
+    const smoothCtx = smoother ? smoother.prepare(voxelView, neighbourViews, diagonalViews, yRange) : null;
+
+    // Torches and lanterns are drawn from their models, if the palette has any.
+    const models = mesher.hasModels(chunk.palette);
     const geo   = mesher.meshGroup(voxelView, neighbourViews, ALL_FACES, yRange, smoothCtx, models, fluids ? { fluids, diagonals: diagonalViews } : null);
     geo.rain    = _rainHeights(voxelView, yRange);
     // Which faces of each section open space joins, for the render thread to

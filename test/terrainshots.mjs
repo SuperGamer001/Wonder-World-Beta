@@ -3,7 +3,7 @@
 // fjord and a handful of biomes, each found on the seed's geography first and
 // then flown to.
 //
-//   node test/terrainshots.mjs [--seed 4242] [--out dir] [--preset normal] [--only name,name] [--far chunks] [--terrain blocky] [--mobs] [--cull-check]
+//   node test/terrainshots.mjs [--seed 4242] [--out dir] [--preset normal] [--only name,name] [--far chunks] [--terrain blocky] [--gentle 0-10] [--mobs] [--cull-check]
 //
 // Also reports, per view, how long its chunks took to arrive. BROWSER=<path>
 // picks the browser (Chrome first: headless Edge can stop drawing with the
@@ -33,6 +33,7 @@ const PRESET = arg('preset', 'normal');
 const ONLY = arg('only', '') ? arg('only', '').split(',') : null;
 const FAR = arg('far', null);   // Far Terrain, in chunks past the render distance (else the preset's)
 const TERRAIN = arg('terrain', null);   // 'blocky' or 'smooth' (else what new worlds get)
+const GENTLE = arg('gentle', null);     // the world's hidden gentle-ground radius, 0 … 10 (else what new worlds get)
 const MOBS = process.argv.includes('--mobs');   // stand one of every mob in front of each view
 const PITCH = arg('pitch', null);   // look this far up (+) or down (−) instead, radians
 const CULL_CHECK = process.argv.includes('--cull-check');
@@ -192,15 +193,15 @@ let world = await (await fetch(`${base}/api/worlds`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'Terrain shots', seed: SEED, gameMode: 'CREATIVE' }),
 })).json();
-if (TERRAIN) {
-    // The hidden world setting (see Smooth Terrain in CLAUDE.md).
+if (TERRAIN || GENTLE != null) {
+    // The hidden world settings (see Smooth Terrain in CLAUDE.md).
     await fetch(`${base}/api/worlds/${world.id}/settings`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ terrainStyle: TERRAIN }),
+        body: JSON.stringify({ ...(TERRAIN ? { terrainStyle: TERRAIN } : {}), ...(GENTLE != null ? { gentleRadius: Number(GENTLE) } : {}) }),
     });
     world = await (await fetch(`${base}/api/worlds/${world.id}`)).json();
 }
-console.log(`world ${world.id.slice(0, 8)} worldGen ${world.worldGen} terrain ${world.terrainStyle}`);
+console.log(`world ${world.id.slice(0, 8)} worldGen ${world.worldGen} terrain ${world.terrainStyle} gentle ${world.gentleRadius}`);
 await evalJs(`startWorld(${JSON.stringify(world)}); 1`);
 // (Nothing holds the pointer here; the game's note that a click would take it is not part of the picture.)
 await evalJs(`document.getElementById('clickToPlay').style.display = 'none'; 1`).catch(() => {});

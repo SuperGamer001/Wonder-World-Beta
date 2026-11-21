@@ -10,7 +10,8 @@
  *   GET  /api/worlds/:id/far-edits     surfaces of the chunks the player has changed
  *   PUT  /api/worlds/:id/far-edits     … add to them (for far terrain)
  *   PUT  /api/worlds/:id/settings      update world settings (gameMode, difficulty,
- *                                      daylightCycle, weather, and the hidden terrainStyle)
+ *                                      daylightCycle, weather, and the hidden terrainStyle
+ *                                      and gentleRadius)
  *   POST /api/worlds/:id/duplicate
  *   DEL  /api/worlds/:id
  *   GET  /api/settings            get global player settings
@@ -102,6 +103,17 @@ const REGION_BITS = 3;                 // 2^3 = 8 chunk columns per axis per reg
 // be switched back and forth freely.
 const TERRAIN_STYLES = ['blocky', 'smooth'];
 const TERRAIN_STYLE  = 'smooth';
+
+// ── Hidden world setting: gentle-ground radius ────────────────────────────────
+// How gentle a smooth world's slopes are (SmoothShape.js, "Slopes"): how far a
+// corner on a hillside looks for the steps either side of it, and how wide a
+// ramp the edge of a step becomes. A whole number 0 … 10; 0 is a world of
+// plain blocks (it loads blocky, whatever its terrainStyle). Like
+// terrainStyle it is on no settings screen: each world keeps it as
+// "gentleRadius" in its world.json, a world without one is 4, and a change
+// applies the next time the world loads.
+const GENTLE_RADIUS     = 4;
+const GENTLE_RADIUS_MAX = 10;
 
 // ── World generator version ───────────────────────────────────────────────────
 // Stamped into each new world as "worldGen" (see TerrainGenerator.js
@@ -471,6 +483,7 @@ app.post('/api/worlds', (req, res) => {
         worldHeight: CHUNK_SIZE_Y,
         worldMinY: WORLD_MIN_Y,
         terrainStyle: TERRAIN_STYLE,
+        gentleRadius: GENTLE_RADIUS,
         worldGen: WORLD_GEN,
     };
     // A Flat world: level ground made of what `flat` says (cleanFlat). Fixed
@@ -733,7 +746,7 @@ app.get('/api/worlds/:id/player-state', (req, res) => {
 app.put('/api/worlds/:id/settings', (req, res) => {
     const meta = readMeta(req.params.id);
     if (!meta) return res.status(404).json({ error: 'Not found' });
-    const { gameMode, difficulty, terrainStyle, daylightCycle, weather, ops, pvp } = req.body ?? {};
+    const { gameMode, difficulty, terrainStyle, gentleRadius, daylightCycle, weather, ops, pvp } = req.body ?? {};
     if (gameMode && ['SURVIVAL','CREATIVE','SPECTATOR'].includes(gameMode)) meta.gameMode = gameMode;
     if (difficulty && ['PEACEFUL','EASY','NORMAL','HARD'].includes(difficulty)) meta.difficulty = difficulty;
     // Time and weather. `weather` is 'dynamic' or a weather type id held fixed;
@@ -751,6 +764,7 @@ app.put('/api/worlds/:id/settings', (req, res) => {
     if (typeof pvp === 'boolean') meta.pvp = pvp;
     // Hidden — no UI sends this. Takes effect the next time the world loads.
     if (TERRAIN_STYLES.includes(terrainStyle)) meta.terrainStyle = terrainStyle;
+    if (Number.isInteger(gentleRadius) && gentleRadius >= 0 && gentleRadius <= GENTLE_RADIUS_MAX) meta.gentleRadius = gentleRadius;
     writeMeta(req.params.id, meta);
     res.json({ ok: true });
 });

@@ -17,7 +17,6 @@ import { GreedyMesher }     from '../src/scripts/workers/GreedyMesher.js';
 import { SmoothMesher }     from '../src/scripts/workers/SmoothMesher.js';
 import { computeSkylight }  from '../src/scripts/workers/Skylight.js';
 import { computeBlocklight, paletteHasLight } from '../src/scripts/workers/Blocklight.js';
-import { SMOOTH_REACH }     from '../src/scripts/engine/SmoothShape.js';
 import { TerrainGenerator } from '../src/scripts/workers/TerrainGenerator.js';
 import { sectionConnectivity } from '../src/scripts/engine/Visibility.js';
 
@@ -88,18 +87,13 @@ for (const c of [tall, low, empty]) { c.generated = true; c._recomputeFilledY();
 // A job for chunk `c` whose neighbours are the chunks named in `around`
 // ({ "dx,dz": ChunkData }), mirroring ChunkManager._requestMesh.
 function makeJob(c, around, smooth) {
-    const neighbors = {}, diagonals = {}, corners = smooth ? {} : undefined;
-    const far = CHUNK_SIZE - SMOOTH_REACH;
+    const neighbors = {}, diagonals = {};
     for (const [k, n] of Object.entries(around)) {
         const [dx, dz] = k.split(',').map(Number);
-        if (dx !== 0 && dz !== 0) {
-            diagonals[k] = n.snapshot();
-            if (smooth) corners[k] = n.cornerBlock(dx > 0 ? 0 : far, dz > 0 ? 0 : far, SMOOTH_REACH);
-        } else {
-            neighbors[k] = n.snapshot();
-        }
+        if (dx !== 0 && dz !== 0) diagonals[k] = n.snapshot();
+        else neighbors[k] = n.snapshot();
     }
-    return { type: 'meshChunk', taskId: 1, cx: c.cx, cz: c.cz, chunk: c.snapshot(), neighbors, diagonals, corners };
+    return { type: 'meshChunk', taskId: 1, cx: c.cx, cz: c.cz, chunk: c.snapshot(), neighbors, diagonals };
 }
 
 // What the reply must be: the same work on freshly expanded arrays.
@@ -108,15 +102,14 @@ function expected(c, around, smooth) {
     const nb = {};
     const views = new Array(9).fill(null), minY = new Array(9).fill(0), maxY = new Array(9).fill(0);
     views[4] = c.toUint16Array(); minY[4] = c.minFilledY; maxY[4] = c.maxFilledY;
-    const corners = {};
-    const far = CHUNK_SIZE - SMOOTH_REACH;
+    const corners = {};   // the diagonal chunks, whole
     for (const [k, n] of Object.entries(around)) {
         const [dx, dz] = k.split(',').map(Number);
         const v = n.toUint16Array();
         const i = (dx + 1) + (dz + 1) * 3;
         views[i] = v; minY[i] = n.minFilledY; maxY[i] = n.maxFilledY;
         if (dx === 0 || dz === 0) nb[k] = v;
-        else corners[k] = n.cornerBlock(dx > 0 ? 0 : far, dz > 0 ? 0 : far, SMOOTH_REACH);
+        else corners[k] = v;
     }
     const yRange = { min: c.minFilledY, max: c.maxFilledY };
     const ctx = smooth ? new SmoothMesher(reg, mesher).prepare(views[4], nb, corners, yRange) : null;

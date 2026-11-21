@@ -11,7 +11,8 @@
  * Binary frames — chunk load responses (from server):
  *   [cx:i32][cz:i32][has:u8]([palLen:u16][pal:u16*][idx:u8*CHUNK_VOLUME])
  *
- * Binary frames — batch chunk save (to server, opcode 0xC5):
+ * Binary frames — batch chunk save (to server, opcode 0xC5), each at most
+ * SAVE_BATCH_BYTES (a save of many chunks goes as several):
  *   [0xC5:u8][worldIdLen:u16][worldId:utf8][count:u32]
  *   per chunk: [cx:i32][cz:i32][palLen:u16][pal:u16*][idx:u8*CHUNK_VOLUME]
  *
@@ -23,6 +24,11 @@
  */
 
 import { CHUNK_VOLUME } from './ChunkData.js';
+
+// The most one save message holds (about seventy chunks): well under the
+// server's limit on a message (the `ws` default, 100 MiB), and small enough
+// that one message is not a long stall of the socket.
+export const SAVE_BATCH_BYTES = 8 * 1024 * 1024;
 
 export class WorldClient {
     constructor(wsUrl) {
@@ -168,15 +174,38 @@ export class WorldClient {
         }
         if (chunks.length === 0) return;
 
-        // Pre-calculate total size:
-        // header: opcode(1) + worldIdLen(2) + worldId(wl) + count(4)
-        // per chunk: cx(4) + cz(4) + palLen(2) + pal(palLen*2) + indices(CHUNK_VOLUME)
-        let totalSize = 1 + 2 + wl + 4;
-        for (const chunk of chunks) {
-            totalSize += 4 + 4 + 2 + chunk._palette.length * 2 + CHUNK_VOLUME;
+        // In batches of at most SAVE_BATCH_BYTES, each a whole message of its
+        // own. One message of everything was over the server's limit (100 MiB,
+        // the `ws` default) whenever more than ~900 chunks went at once — the
+        // first save of a world at render distance 16, where a Flat world,
+        // which generates in no time, has all 1,089 loaded by then: the server
+        // dropped the connection, nothing was saved, and every later save sent
+        // everything again.
+        const per = (chunk) => 4 + 4 + 2 + chunk._palette.length * 2 + CHUNK_VOLUME;
+        let start = 0;
+        while (start < chunks.length) {
+            let end = start, size = 1 + 2 + wl + 4;
+            do { size += per(chunks[end]); end++; }
+            while (end < chunks.length && size + per(chunks[end]) <= SAVE_BATCH_BYTES);
+            this._sendBatch(worldIdBuf, chunks, start, end, size);
+            start = end;
         }
 
-        const buf  = new ArrayBuffer(totalSize);
+        if (this._savedChunks) {
+            for (const { cx, cz } of chunks) {
+                this._savedChunks.add(`${cx},${cz}`);
+            }
+        }
+    }
+
+    /**
+     * One batch-save message: chunks[start … end), `size` bytes.
+     *   header: opcode(1) + worldIdLen(2) + worldId + count(4)
+     *   per chunk: cx(4) + cz(4) + palLen(2) + pal(palLen·2) + indices(CHUNK_VOLUME)
+     */
+    _sendBatch(worldIdBuf, chunks, start, end, size) {
+        const wl   = worldIdBuf.length;
+        const buf  = new ArrayBuffer(size);
         const dv   = new DataView(buf);
         const u8   = new Uint8Array(buf);
         let offset = 0;
@@ -184,10 +213,10 @@ export class WorldClient {
         dv.setUint8(offset, 0xC5);                  offset += 1;
         dv.setUint16(offset, wl, true);              offset += 2;
         u8.set(worldIdBuf, offset);                  offset += wl;
-        dv.setUint32(offset, chunks.length, true);   offset += 4;
+        dv.setUint32(offset, end - start, true);     offset += 4;
 
-        for (const chunk of chunks) {
-            const pal = chunk._palette;
+        for (let i = start; i < end; i++) {
+            const chunk = chunks[i], pal = chunk._palette;
             dv.setInt32(offset, chunk.cx, true);     offset += 4;
             dv.setInt32(offset, chunk.cz, true);     offset += 4;
             dv.setUint16(offset, pal.length, true);  offset += 2;
@@ -197,13 +226,6 @@ export class WorldClient {
             // The chunk stores only its filled rows; the save format is the whole column.
             chunk.writeIndices(u8, offset);          offset += CHUNK_VOLUME;
         }
-
-        if (this._savedChunks) {
-            for (const { cx, cz } of chunks) {
-                this._savedChunks.add(`${cx},${cz}`);
-            }
-        }
-
         this._ws.send(buf);
     }
 

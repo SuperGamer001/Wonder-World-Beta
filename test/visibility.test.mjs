@@ -19,7 +19,6 @@ import { ChunkData, CHUNK_SIZE, CHUNK_SIZE_Y, CHUNK_VOLUME } from '../src/script
 import { TerrainGenerator } from '../src/scripts/workers/TerrainGenerator.js';
 import { GreedyMesher }     from '../src/scripts/workers/GreedyMesher.js';
 import { SmoothMesher }     from '../src/scripts/workers/SmoothMesher.js';
-import { SMOOTH_REACH }     from '../src/scripts/engine/SmoothShape.js';
 import {
     SECTIONS, SECTION_SHIFT, SECTION_SIZE, ALL_FACES, sectionConnectivity, connectivityOfRows, sectionOf, SectionVisibility,
 } from '../src/scripts/engine/Visibility.js';
@@ -156,14 +155,12 @@ let rowsDiffer = 0, floodDiffer = 0;
 function meshAll(smooth) {
     const out = new Map();
     rowsDiffer = floodDiffer = 0;
-    const far = CHUNK_SIZE - SMOOTH_REACH;
     for (let cz = -R; cz <= R; cz++) for (let cx = -R; cx <= R; cx++) {
         const v = voxels.get(key(cx, cz)), cd = data.get(key(cx, cz));
         const nb = {}, corners = {};
         for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) nb[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
-        for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-            corners[key(dx, dz)] = data.get(key(cx + dx, cz + dz)).cornerBlock(dx > 0 ? 0 : far, dz > 0 ? 0 : far, SMOOTH_REACH);
-        }
+        // The diagonal chunks, whole, as the worker hands them to the smooth mesher.
+        for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) corners[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
         const yRange = { min: cd.minFilledY, max: cd.maxFilledY };
         const ctx = smooth ? smoother.prepare(v, nb, corners, yRange) : null;
         const geo = mesher.meshGroup(v, nb, [0, 1, 2, 3, 4, 5], yRange, ctx);
@@ -238,7 +235,14 @@ function castRays(chunks, ex, ey, ez, rays, seed) {
         return { c, i: (x & 15) + y * SY + (z & 15) * SZ };
     };
     const isOpen = (cell) => cell.c.closed[cell.c.v[cell.i]] !== 1 || (cell.c.partial !== null && cell.c.partial[cell.i] === 1);
-    const drawn = (c, y) => { const s = y >> SECTION_SHIFT; return s >= c.drawLo && s <= c.drawHi; };
+    // Drawn, or with nothing in it to draw. (A full cube met through a shaped
+    // voxel of a smooth world beside it shows no face of its own — none is
+    // drawn between two Mesh voxels — so its chunk may have no triangle at
+    // all at that level, and none can be left out.)
+    const drawn = (c, y) => {
+        const s = y >> SECTION_SHIFT;
+        return (s >= c.drawLo && s <= c.drawHi) || (s >= 0 && s < SECTIONS && c.geo.sections[s + 1] === c.geo.sections[s]);
+    };
 
     for (let r = 0; r < rays; r++) {
         // A direction, evenly over the sphere.
@@ -348,9 +352,9 @@ for (const smooth of [false, true]) {
     const chunks = meshAll(smooth);
     check(`${label}: joined faces match a cell-by-cell flood`, floodDiffer === 0, `${floodDiffer} of ${chunks.size} chunks differ`);
     check(`${label}: … and what the mesher's row words give`, rowsDiffer === 0, `${rowsDiffer} of ${chunks.size} chunks differ`);
-    // A smooth surface may dip under its own voxel: a block on a diagonal
-    // slope, and half a block more where that meets a diagonal step.
-    checkOrder(label, chunks, smooth ? 1.5 : 0);
+    // Nothing of a smooth surface leaves its own voxel (SmoothShape.js, rule 1),
+    // so every triangle is in the section it was given.
+    checkOrder(label, chunks, 0);
     checkVisibility(label, chunks);
 }
 
