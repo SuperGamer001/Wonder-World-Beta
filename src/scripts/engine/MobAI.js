@@ -489,24 +489,29 @@ export class MobAI {
         const x0 = x - hw, x1 = x + hw - 0.001;
         const y0 = y,      y1 = y + h  - 0.001;
         const z0 = z - hw, z1 = z + hw - 0.001;
-        const yLo = Math.floor(y0);
+        const yLo = Math.floor(y0), yHi = Math.floor(y1);
+        // (From one block lower: a fence stands half a block above its own.
+        // And in a smooth world one higher too: ground on a slope that climbs
+        // in x and z at once reaches half a block over or under its own block.)
+        const byEnd = smooth ? yHi + 1 : yHi;
         for (let bx = Math.floor(x0); bx <= Math.floor(x1); bx++) {
-            // (From one block lower: a fence stands half a block above its own.)
-            for (let by = yLo - 1; by <= Math.floor(y1); by++) {
+            for (let by = yLo - 1; by <= byEnd; by++) {
                 for (let bz = Math.floor(z0); bz <= Math.floor(z1); bz++) {
                     const id = world.getBlock(bx, by, bz);
                     if (id === 0 || reg.isNoCollision(id)) continue;
                     // A block that is not a cube stops a body with its own boxes.
                     const sh = shapes?.of(id);
                     if (sh) {
-                        if (sh.closes && this._isThrough(bx, by, bz)) continue;
+                        if (by > yHi || (sh.closes && this._isThrough(bx, by, bz))) continue;
                         if ((by >= yLo || sh.tall) && shapes.boxHits(sh, world, bx, by, bz, x0, y0, z0, x1, y1, z1)) return true;
                         continue;
                     }
-                    if (by < yLo) continue;
                     // Mesh blocks collide with their rendered shape, not their cube.
-                    if (!smooth || !smooth.isMesh(id)) return true;
-                    if (smooth.cellBlocks(bx, by, bz, x0, y0, z0, x1, y1, z1)) return true;
+                    if (smooth && smooth.isMesh(id)) {
+                        if (smooth.cellBlocks(bx, by, bz, x0, y0, z0, x1, y1, z1)) return true;
+                        continue;
+                    }
+                    if (by >= yLo && by <= yHi) return true;
                 }
             }
         }

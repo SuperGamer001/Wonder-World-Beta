@@ -66,7 +66,19 @@ for (let i = 0; i <= SHADE_STEPS; i++) SHADE_LUT[i] = Math.pow(i / SHADE_STEPS, 
 
 const STRIDE = 7;   // x y z r g b, and which of its faces it wears (a Quiddle's expression)
 const KEEP_LOOKS = 20;   // looks (a texture each, and a geometry) kept when nobody is wearing them
-const FACE_BUDGET_MS = 3;   // of a frame, spent drawing a look's expressions until they are all drawn
+// Of a frame, spent making looks — a mob's of the world, put together over
+// several frames (create's `defer`) — and drawing their expressions, until all
+// are done. A new Quiddle's look is a quarter of a second of work and more;
+// made all at once, as it was, every villager that came into view, or woke as
+// the player came back, stopped the game that long (several at once, a second
+// and more, keys and mouse with it).
+const LOOK_BUDGET_MS = 4;
+// A job waiting on another (a look on its texture, a texture on its files)
+// yields this: the jobs behind it go first.
+const WAIT = Symbol('wait');
+// What a mob whose look is still being made is drawn with: nothing.
+const NOT_YET = new THREE.MeshBasicMaterial({ visible: false });
+NOT_YET.name = 'mob-not-yet';
 const FACES = EXPRESSIONS.length;
 const PIXEL_BUDGET = 48 * 1048576;   // bytes of layers' pixels kept, read out of their images, for the next look
 
@@ -97,11 +109,21 @@ const MAP_FRAGMENT = /* glsl */`
  * texture coordinates are where `lay` has put each patch.
  */
 function buildStatic(model, hidden, build, lay) {
+    const steps = buildStaticSteps(model, hidden, build, lay);
+    let r;
+    do r = steps.next(); while (!r.done);
+    return r.value;
+}
+
+/** buildStatic a shape at a time: a generator that stops after each (a look made over several frames: MobModels.create's `defer`). */
+function* buildStaticSteps(model, hidden, build, lay) {
     const rest = [], normal = [], uv = [], index = [], ba = [], bb = [], bw = [];
     const W = lay.width, H = lay.height;
-    model.parts.forEach((p, pi) => {
-        if (hidden[pi]) return;
+    for (let pi = 0; pi < model.parts.length; pi++) {
+        const p = model.parts[pi];
+        if (hidden[pi]) continue;
         for (const shape of p.shapes) {
+            yield;
             const m = shapeMesh(model, shape), base = rest.length / 3, pt = [0, 0, 0], n = [0, 0, 0], tx = [0, 0];
             // A build moves the model's own vertices: broader here, thicker there, a face reshaped.
             // It is told where each one's texel is (in the model's own layout), and may turn its normal.
@@ -124,7 +146,7 @@ function buildStatic(model, hidden, build, lay) {
             for (const i of m.idx) index.push(base + i);
             for (let i = 0; i < m.ba.length; i++) { ba.push(m.ba[i]); bb.push(m.bw[i] > 0 ? m.bb[i] : -1); bw.push(m.bw[i]); }
         }
-    });
+    }
     // Vertices one after another that follow the same bone, or the same two,
     // are a run: its matrices are fetched once.
     const verts = rest.length / 3, runs = [];
@@ -174,8 +196,9 @@ export class MobModels {
         this._pixelBytes = 0;
         this._colours = new Map();    // a dye → [r, g, b]
         this._decoder = null;         // the canvas a layer's image is read out on
-        this._jobs = [];              // expressions still to draw (generators), a little each frame
+        this._jobs = [];              // looks still to make and expressions still to draw (generators), a little each frame
         this._pumping = false;
+        this._reachOf = new Map();    // model name → how far its last look reached (px), for a look not made yet
         this._mat = new Float32Array(64 * 12);
         this.loaded = false;
     }
@@ -267,9 +290,20 @@ export class MobModels {
         return lay;
     }
 
-    _materialFor(model, variant, lay) {
+    /** A look's layers ({ name, tint }), and the key its material is kept under. */
+    _lookOf(model, variant, lay) {
         const layers = model.layers(variant).map(l => typeof l === 'string' ? { name: l, tint: null } : l);
         const key = `${model.name}:${lay.key}:${layers.map(l => l.tint ? `${l.name}${l.tint}` : l.name).join('+')}${model.faceTexels ? `|${faceKey(variant)}` : ''}`;
+        return { layers, key };
+    }
+
+    /**
+     * The material of a look (one more wearer of it). `defer`: if it is new, its
+     * texture is put together over the frames that follow (a job: `_composeJob`)
+     * rather than now, and `drawn` says when it is.
+     */
+    _materialFor(model, variant, lay, defer = false) {
+        const { layers, key } = this._lookOf(model, variant, lay);
         let hit = this._materials.get(key);
         if (hit) { hit.users++; return hit; }
 
@@ -293,10 +327,11 @@ export class MobModels {
         texture.colorSpace = THREE.SRGBColorSpace;
         const material = new THREE.MeshBasicMaterial({ map: texture, vertexColors: true, alphaTest: 0.5 });
         material.name = `mob-${model.name}`;
-        hit = { key, material, texture, users: 1, data, model, variant, layers, lay, generation: 0 };
+        hit = { key, material, texture, users: 1, data, model, variant, layers, lay, generation: 0, drawn: false };
         if (model.smooth) this._faceShader(hit);
         this._materials.set(key, hit);
-        this._compose(hit);
+        if (defer) { this._jobs.push(this._composeJob(hit)); this._pump(); }
+        else this._compose(hit);
         this._trim();
         return hit;
     }
@@ -430,18 +465,45 @@ export class MobModels {
             });
             if (hit.drawn) return;
         }
+        const steps = this._composeSteps(hit);
+        while (!steps.next().done) { /* all at once */ }
+        if (hit.faceLayer >= 0 && !pending) { this._jobs.push(this._drawExpressions(hit, hit.generation)); this._pump(); }
+    }
+
+    /**
+     * _compose over several frames, for a look made with `defer`: once every
+     * layer it wants has come, its layers one at a time and its face a few
+     * hundred texels at a time; then its expressions.
+     */
+    *_composeJob(hit) {
+        const alive = () => this._materials.get(hit.key) === hit;
+        const waiting = () => hit.layers.some(l => { const i = this._images.get(l.name); return i === undefined || i instanceof Promise; });
+        if (waiting()) {
+            let come = false;
+            Promise.all(hit.layers.map(l => this._fetch(l.name))).then(() => { come = true; });
+            while (!come) { if (!alive()) return; yield WAIT; }
+        }
+        if (!alive()) return;
+        yield* this._composeSteps(hit);
+        if (hit.faceLayer >= 0 && alive()) this._jobs.push(this._drawExpressions(hit, hit.generation));
+    }
+
+    /** The work of _compose: a generator that stops after each layer, and now and then in the face. */
+    *_composeSteps(hit) {
+        const { model, layers, lay } = hit;
         hit.generation++;
         const data = hit.data, W = lay.width, H = lay.height;
         data.fill(0);
         let drawn = 0;
         hit.faceLayer = -1;
-        layers.forEach((l, i) => {
-            const img = this._images.get(l.name);
-            if (!img || img instanceof Promise) return;
+        for (let i = 0; i < layers.length; i++) {
+            const l = layers[i], img = this._images.get(l.name);
+            if (!img || img instanceof Promise) continue;
             drawn++;
             this._blendLayer(data, W, H, model, l, lay);
-            if (l.face && model.faceTexels) { this._paintFace(hit); hit.faceLayer = i; }
-        });
+            if (l.face && model.faceTexels) { yield* this._paintFaceSteps(hit); hit.faceLayer = i; }
+            yield;
+        }
         if (drawn === 0) {
             // No texture at all: a plain clay figure rather than nothing.
             for (let o = 0; o < data.length; o += 4) { data[o] = 0xb9; data[o + 1] = 0xa7; data[o + 2] = 0x9a; data[o + 3] = 255; }
@@ -450,7 +512,6 @@ export class MobModels {
         hit.texture.needsUpdate = true;
         // Its expressions: none shows until they are all drawn again.
         if (hit.faceUniforms) for (const r of hit.faceUniforms.rects) r.set(2, 2, -1, -1);
-        if (hit.faceLayer >= 0 && !pending) { this._jobs.push(this._drawExpressions(hit, hit.generation)); this._pump(); }
     }
 
     /** The face's part of a look's texture: [x, y, w, h] of it, its border included, and where the skull's patch is. */
@@ -464,14 +525,15 @@ export class MobModels {
      * Shade the face onto `d` (RGBA of the region [X, Y, w] of the texture),
      * each texel of the skull that faces forward with QuiddleFace as `L` says
      * — or, given `box` ([i0, j0, i1, j1] of the skull's patch), those in it.
-     * A generator: it stops now and then (`yield`), for the frames between.
+     * A generator: it stops now and then (`yield`), for the frames between —
+     * given a box, or `step`.
      */
-    *_shade(d, X, Y, w, sx, sy, L, T, box = null) {
+    *_shade(d, X, Y, w, sx, sy, L, T, box = null, step = false) {
         const { ij, pts } = T, aa = T.aa, rgb = [0, 0, 0];
         for (let n = 0, t = 0; t < ij.length; t += 2, n++) {
             const i = ij[t], j = ij[t + 1];
             if (box && (i < box[0] || i > box[2] || j < box[1] || j > box[3])) continue;
-            if (box && (n & 511) === 0) yield;
+            if ((box || step) && (n & 511) === 0) yield;
             const o = ((sy + j - Y) * w + (sx + i - X)) * 4, k0 = n * 12;
             const r0 = d[o] / 255, g0 = d[o + 1] / 255, b0 = d[o + 2] / 255;
             // Where there is only soft shading, once at the middle of the texel; near an edge, four times across it.
@@ -493,12 +555,12 @@ export class MobModels {
     }
 
     /** The face drawn on the skin, as it is: QuiddleFace at each texel of the skull that faces forward. */
-    _paintFace(hit) {
+    *_paintFaceSteps(hit) {
         const T = hit.model.faceTexels(), [X, Y, w, h, sx, sy] = this._faceRegion(hit), W = hit.lay.width, d = hit.data;
         // The skin under the face, for the expressions.
         const skin = hit.skin = new Uint8Array(w * h * 4);
         for (let y = 0; y < h; y++) skin.set(d.subarray(((Y + y) * W + X) * 4, ((Y + y) * W + X + w) * 4), y * w * 4);
-        for (const _ of this._shade(d, 0, 0, W, sx, sy, faceSetup(hit.variant, 0), T)) { /* all at once */ }
+        yield* this._shade(d, 0, 0, W, sx, sy, faceSetup(hit.variant, 0), T, null, true);
     }
 
     /**
@@ -549,16 +611,25 @@ export class MobModels {
         hit.expressions = true;
     }
 
-    /** Work through the expressions still to draw, FACE_BUDGET_MS of each frame. */
+    /**
+     * Work through the looks still to make and the expressions still to draw,
+     * LOOK_BUDGET_MS of each frame, first come first; one waiting on another
+     * (WAIT) goes to the back, and a frame in which all of them are waiting
+     * stops there.
+     */
     _pump() {
         if (this._pumping) return;
         this._pumping = true;
         const tick = () => {
-            const until = performance.now() + FACE_BUDGET_MS;
-            while (this._jobs.length && performance.now() < until) {
-                if (this._jobs[0].next().done) this._jobs.shift();
+            const until = performance.now() + LOOK_BUDGET_MS, jobs = this._jobs;
+            let waiting = 0;
+            while (jobs.length && waiting < jobs.length && performance.now() < until) {
+                const r = jobs[0].next();
+                if (r.done) { jobs.shift(); waiting = 0; }
+                else if (r.value === WAIT) { jobs.push(jobs.shift()); waiting++; }
+                else waiting = 0;
             }
-            if (this._jobs.length) nextFrame(tick); else this._pumping = false;
+            if (jobs.length) nextFrame(tick); else this._pumping = false;
         };
         nextFrame(tick);
     }
@@ -598,8 +669,15 @@ export class MobModels {
     /**
      * A new mob of `name` (a key of MODELS) wearing `variant`. `scale`
      * stretches the whole model. Returns null for an unknown model.
+     *
+     * `opts.defer`: a look not made yet is made over the frames that follow
+     * (LOOK_BUDGET_MS of each), not now: the instance comes back at once, with
+     * nothing to draw (`pending`, its mesh hidden, `st` null — pose and rayHit
+     * do nothing), and is filled in when its look is ready. For the mobs of the
+     * world, which come and go as the player moves; the player's own body, the
+     * Character screen and the menus want theirs now.
      */
-    create(name, variant = {}, scale = 1) {
+    create(name, variant = {}, scale = 1, opts = null) {
         const model = MODELS[name];
         if (!model) return null;
         // A look saved before the model changed, in the choices there are now.
@@ -616,24 +694,14 @@ export class MobModels {
         const build = model.build?.(variant) ?? null;
         const key = `${shown}:${build?.key ?? ''}`;
         let st = this._static.get(key);
-        if (!st) { this._static.set(key, st = buildStatic(model, hidden, build, lay)); this._trim(); }
         scale *= build?.scale ?? 1;
-
-        let geometry = this._pool.get(key)?.pop();
-        if (!geometry) {
-            geometry = new THREE.BufferGeometry();
-            const buffer = new THREE.InterleavedBuffer(new Float32Array(st.verts * STRIDE), STRIDE);
-            buffer.setUsage(THREE.DynamicDrawUsage);
-            geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
-            geometry.setAttribute('color', new THREE.InterleavedBufferAttribute(buffer, 3, 3));
-            if (model.smooth) geometry.setAttribute('face', new THREE.InterleavedBufferAttribute(buffer, 1, 6));
-            geometry.setAttribute('uv', st.uv);
-            geometry.setIndex(st.index);
+        if (opts?.defer && !(st && this._materials.get(this._lookOf(model, variant, lay).key)?.drawn)) {
+            return this._deferred(name, model, variant, scale, hidden, build, lay, key);
         }
-        // Wide enough for any pose (a death roll swings the whole body about its feet).
-        const reach = st.reach * PX * scale * 1.6;
-        geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, reach * 0.4, 0), reach);
+        if (!st) { this._static.set(key, st = buildStatic(model, hidden, build, lay)); this._trim(); }
+        this._reachOf.set(name, st.reach);
 
+        const geometry = this._geometryFor(model, st, key, scale);
         const look = this._materialFor(model, variant, lay);
         const mesh = new THREE.Mesh(geometry, look.material);
         mesh.name = `mob:${name}`;
@@ -651,6 +719,81 @@ export class MobModels {
         return inst;
     }
 
+    /** An instance geometry of a look's shape: a spare one from the pool, or a new one. */
+    _geometryFor(model, st, key, scale) {
+        let geometry = this._pool.get(key)?.pop();
+        if (!geometry) {
+            geometry = new THREE.BufferGeometry();
+            const buffer = new THREE.InterleavedBuffer(new Float32Array(st.verts * STRIDE), STRIDE);
+            buffer.setUsage(THREE.DynamicDrawUsage);
+            geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
+            geometry.setAttribute('color', new THREE.InterleavedBufferAttribute(buffer, 3, 3));
+            if (model.smooth) geometry.setAttribute('face', new THREE.InterleavedBufferAttribute(buffer, 1, 6));
+            geometry.setAttribute('uv', st.uv);
+            geometry.setIndex(st.index);
+        }
+        geometry.boundingSphere = this._sphere(st.reach, scale);
+        return geometry;
+    }
+
+    /** Wide enough for any pose (a death roll swings the whole body about its feet). */
+    _sphere(reachPx, scale) {
+        const reach = reachPx * PX * scale * 1.6;
+        return new THREE.Sphere(new THREE.Vector3(0, reach * 0.4, 0), reach);
+    }
+
+    /** create's `defer`: the instance now, with nothing to draw; its look made by a job (_makeLook). */
+    _deferred(name, model, variant, scale, hidden, build, lay, key) {
+        const geometry = new THREE.BufferGeometry();
+        // As wide as the last look of the model reached (a mob's shadow and sight are worked out from it meanwhile).
+        geometry.boundingSphere = this._sphere(this._reachOf.get(name) ?? 1.25 / PX, scale);
+        const mesh = new THREE.Mesh(geometry, NOT_YET);
+        mesh.name = `mob:${name}`;
+        mesh.visible = false;
+        const inst = {
+            name, model, variant, scale, mesh, st: null, key, look: null, buffer: null,
+            pose: makePose(model), anim: makeAnimState(),
+            death: 0, tint: [1, 1, 1], glow: 0, face: 0,
+            pending: true,
+        };
+        this._jobs.push(this._makeLook(inst, hidden, build, lay));
+        this._pump();
+        return inst;
+    }
+
+    /**
+     * Make a deferred instance's look: its shape (unless another of its build
+     * was made), a shape at a time; its texture (a job of its own, which every
+     * wearer waits on); and then its mesh, shown. Nothing if it is let go of meanwhile.
+     */
+    *_makeLook(inst, hidden, build, lay) {
+        const { model, key } = inst;
+        let st = this._static.get(key);
+        if (!st) {
+            st = yield* buildStaticSteps(model, hidden, build, lay);
+            const had = this._static.get(key);
+            if (had) st = had;
+            else { this._static.set(key, st); this._trim(); }
+        }
+        this._reachOf.set(inst.name, st.reach);
+        if (inst.released) return;
+        const look = inst.look = this._materialFor(model, inst.variant, lay, true);
+        while (!look.drawn) {
+            if (inst.released || this._materials.get(look.key) !== look) return;
+            yield WAIT;
+        }
+        if (inst.released) return;
+        const mesh = inst.mesh;
+        mesh.geometry.dispose();
+        mesh.geometry = this._geometryFor(model, st, key, inst.scale);
+        mesh.material = look.material;
+        inst.st = st;
+        inst.buffer = mesh.geometry.attributes.position.data;
+        inst.pending = false;
+        this.pose(inst, 1, null);
+        mesh.visible = true;
+    }
+
     /**
      * Pose `inst` from its anim state and write the vertices.
      * @param {number} light           how lit the mob is (0 … 1+)
@@ -659,6 +802,7 @@ export class MobModels {
      */
     pose(inst, light = 1, lightDir = null) {
         const { model, st, pose } = inst;
+        if (st === null) return;   // its look is still being made (create's `defer`)
         resetPose(pose);
         ANIMATORS[inst.name]?.(pose, inst.anim);
         // A pose of the caller's own on top (Hands.js: arms held out in front of the eyes).
@@ -737,6 +881,7 @@ export class MobModels {
      * A mob out of sight is not posed, and is met as it last was.
      */
     rayHit(inst, ox, oy, oz, dx, dy, dz, max) {
+        if (inst.st === null) return -1;   // not there yet: nothing is drawn of it
         const idx = inst.st.index.array, p = inst.buffer.array;
         let best = -1;
         for (let i = 0; i < idx.length; i += 3) {

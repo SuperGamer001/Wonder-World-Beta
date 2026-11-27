@@ -868,6 +868,7 @@ app.put('/api/worlds/:id/containers', (req, res) => {
 // owner's game sends the whole list with every save; it replaces what was
 // kept. Guests do not come here.
 const MAX_MOBS_KEPT = 20000;
+const MAX_LOOK_KEYS = 64;
 function mobsPath(id) { return path.join(worldDir(id), 'mobs.json'); }
 
 app.get('/api/worlds/:id/mobs', (req, res) => {
@@ -884,10 +885,14 @@ app.put('/api/worlds/:id/mobs', (req, res) => {
         if (!Array.isArray(m) || typeof m[0] !== 'string' || !/^[A-Za-z0-9_]{1,48}$/.test(m[0])) continue;
         if (![m[1], m[2], m[3], m[4], m[5]].every(Number.isFinite)) continue;
         // A look is a choice (a small whole number) for each of a model's variants.
+        // A Quiddle's has 54 (QuiddleLooks); this kept only the first 24 until
+        // 2026-11-27, so every villager came back with its mouth, ears, hair and
+        // clothes at their first choice. MAX_LOOK_KEYS is the network's cap too
+        // (OnlineProtocol MAX_SKIN_KEYS, multiplayer.js cleanSkin).
         let look = null;
         if (m[6] && typeof m[6] === 'object' && !Array.isArray(m[6])) {
             look = {};
-            for (const [k, v] of Object.entries(m[6]).slice(0, 24)) if (/^[A-Za-z0-9_]{1,24}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 1000) look[k] = v;
+            for (const [k, v] of Object.entries(m[6]).slice(0, MAX_LOOK_KEYS)) if (/^[A-Za-z0-9_]{1,24}$/.test(k) && Number.isInteger(v) && v >= 0 && v < 1000) look[k] = v;
         }
         out.push([m[0], m[1], m[2], m[3], m[4], m[5], look]);
     }

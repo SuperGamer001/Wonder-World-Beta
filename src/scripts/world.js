@@ -56,7 +56,7 @@ import { online }                            from './Online.js';
 import { packChunk, packEdits }              from './engine/net/ChunkCodec.js';
 import { ChunkStatus }                       from './engine/net/OnlineProtocol.js';
 import { RemotePlayers, packState }          from './Players.js';
-import { CommandRunner, cleanChat }          from './engine/Commands.js';
+import { CommandRunner, cleanChat, entityMatches } from './engine/Commands.js';
 import { WEATHER_IDS }                       from './engine/Weather.js';
 import { DAY_LENGTH }                        from './engine/DayCycle.js';
 
@@ -70,6 +70,9 @@ const SERVER_URL   = (typeof location !== 'undefined' && location.origin && loca
     : 'http://127.0.0.1:3000';
 const WS_URL       = SERVER_URL.replace(/^http/, 'ws');
 const AUTO_SAVE_MS = 5 * 60 * 1000;
+const SAVE_TRICKLE_MS = 1000;    // between the few chunks saved as the game goes (ChunkManager.saveSome) …
+const SAVE_TRICKLE_MOST = 64;    // … at most this many each time: a region's worth (7 MB, a few milliseconds)
+let _trickleAt = 0;
 const CAMERA_HEIGHT = 1.6;
 const INTERACT_REACH = 4.5;
 const SEA_LEVEL    = 64;                              // matches TerrainGenerator
@@ -372,6 +375,7 @@ uniform float uTorchFlicker;     // 1 = steady
 uniform vec4  uHandLight;        // light the player holds: xyz camera-relative, w its level (0 = none)
 uniform float uGlowBoost;        // how far past white glowing texels go (above 1 with Eye Adaptation)
 uniform vec4  uSelect;           // the block under the crosshair: xyz its low corner, camera-relative; w how brightly it glows (0 = none)
+uniform vec4  uSelectY;          // … how far it may reach under and over its voxel (x, y), and whether faces turned up (z) and down (w) in it are its own (1) or another's (0)
 uniform float uSurfaces;         // Graphics → Surfaces: 0 simple (the original look), 1 detailed (texture relief, softer sky light, water that reflects)
 uniform float uWaterLayer;       // the water's texture layer, for CHUNK_TRANSP_FRAG
 uniform float uFogNear;
@@ -515,8 +519,12 @@ vec3 glow(vec3 c, vec3 n) {
 vec3 selectGlow(vec3 c, vec3 n) {
     if (uSelect.w <= 0.0) return c;
     vec3 q = vLocal + uChunkRel - n * 0.02 - uSelect.xyz;
-    // (Smooth ground never leaves its own block: SmoothShape.js, rule 1.)
-    if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) return c;
+    if (any(lessThan(q.xz, vec2(0.0))) || any(greaterThan(q.xz, vec2(1.0))) || q.y < uSelectY.x || q.y > uSelectY.y) return c;
+    // Smooth ground on a slope that climbs in x and z at once reaches half a
+    // block over or under its voxel (SmoothShape.js, "Half corners"): there
+    // only its own top and bottom are it. In its voxel, ground of the voxel
+    // over or under it may dip or rise into it — which is that one's.
+    if (n.y > 0.3 ? uSelectY.z < 0.5 : n.y < -0.3 ? uSelectY.w < 0.5 : (q.y < 0.0 || q.y > 1.0)) return c;
     // How near the edge of the face: the two axes the face lies along.
     vec3 d = min(q, 1.0 - q), a = abs(n);
     float e = a.y >= a.x && a.y >= a.z ? min(d.x, d.z) : a.x >= a.z ? min(d.y, d.z) : min(d.x, d.y);
@@ -1147,6 +1155,7 @@ function _createChunkMaterials(texArray) {
         uHandLight:    { value: new THREE.Vector4(0, 0, 0, 0) },
         uGlowBoost:    { value: 1 },
         uSelect:       { value: new THREE.Vector4(0, 0, 0, 0) },
+        uSelectY:      { value: new THREE.Vector4(0, 1, 1, 1) },
         // Graphics → Surfaces (see lightingB, relief and water in the chunk shaders).
         uSurfaces:     { value: _gfx.surfaces === 'simple' ? 0 : 1 },
         uWaterLayer:   { value: _faceMap[_blockReg.getByName('WATER')?.id ?? 5]?.top ?? 5 },
@@ -1283,6 +1292,31 @@ let _bowCharge  = 0;      // 0..1, fills while holding right-click with bow
 
 const KEYS = {};
 
+// Presses since the last tick. The game reads keys and the mouse buttons once
+// a frame, as held or not; a key tapped, or a button clicked, between two
+// frames — easily done when frames are slow — went down and up again before
+// it was looked at, and was lost: no jump, no blow. So for one tick a press
+// counts as held even if it has already been let go (_holdTaps), and is let
+// go again after it (_releaseTaps).
+const _tapped = new Set();      // key codes that went down since the last tick
+let _leftTapped = false;        // the left button went down since the last tick
+const _tapHeld = [];            // … held for this tick only
+let _leftTapHeld = false;
+
+function _holdTaps() {
+    for (const code of _tapped) if (!KEYS[code]) { KEYS[code] = true; _tapHeld.push(code); }
+    _tapped.clear();
+    _leftTapHeld = _leftTapped && !MOUSE.left;
+    if (_leftTapHeld) MOUSE.left = true;
+    _leftTapped = false;
+}
+
+function _releaseTaps() {
+    for (const code of _tapHeld) KEYS[code] = false;
+    _tapHeld.length = 0;
+    if (_leftTapHeld) { MOUSE.left = false; _breakTarget = null; _breakProgress = 0; _leftTapHeld = false; }
+}
+
 // ── Initialization ────────────────────────────────────────────────────────────
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1335,7 +1369,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     _shadows = new ShadowMapper(renderer);
     _shadows.setLevel(_gfx.shadows);
-    _shadows.onCull = _cullChunks;   // chunks inside the shadow box, not the view
+    _shadows.onCull = _cullShadowChunks;   // chunks inside the shadow box, not the view
+    _shadows.notMoving = [chunkGroup];
     _atmos = new Atmosphere(scene);
     _atmos.setSkyMode(_gfx.sky);
     _atmos.setCloudLevel(_gfx.clouds);
@@ -1587,6 +1622,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     _damageFade     = 0;
     _attackCharge   = 0;
     _suffocateTimer = 0;
+    _showInsideBlock(0);   // nothing left over from the last world (the first look is after the spawn)
     _eatTimer       = 0;
 
     // Persistence + spawn position are now established. Release the generation gate
@@ -1735,7 +1771,10 @@ document.addEventListener('WorldJS_quitWorld', () => {
     _autoSaveTimer = null;
 
     const client = worldClient;   // capture before nulling so we can flush + close it
-    _saveAll();                   // queues the final chunk save onto the socket
+    _showInsideBlock(0);
+    _saveAll(true);               // queues the final chunk save onto the socket
+    // … and asks for the world's thumbnail, which is taken right after a frame is drawn: draw one now.
+    if (_pendingScreenshotWorldId !== null && renderer && scene) { try { _render(); } catch { /* a world half loaded */ } }
     _savePlayerState();
     _saveChests();
     _saveMobs();
@@ -1796,6 +1835,11 @@ document.addEventListener('WorldJS_quitWorld', () => {
 // ── Tick event ────────────────────────────────────────────────────────────────
 
 document.addEventListener('WorldJS_tick', (e) => {
+    _holdTaps();
+    try { _worldTick(e); } finally { _releaseTaps(); }
+});
+
+function _worldTick(e) {
     if (!chunkManager) return;
 
     // While the loading screen is up, report how much of the area around the
@@ -1920,7 +1964,8 @@ document.addEventListener('WorldJS_tick', (e) => {
     const origin = _rest ? { ..._rest.eye } : { x: me.position.x, y: _eyeY(), z: me.position.z };
     // Against the ground as it is drawn: in a smooth world the look passes
     // over the part of a voxel that is cut away, to what is behind it.
-    const hit    = raycast(worldState, _blockReg, origin, { x: _camFwd.x, y: _camFwd.y, z: _camFwd.z }, INTERACT_REACH, _inDrawn);
+    _riseX = NaN;      // (the world may have changed since the last look)
+    const hit    = raycast(worldState, _blockReg, origin, { x: _camFwd.x, y: _camFwd.y, z: _camFwd.z }, INTERACT_REACH, _inDrawn, _smooth ? _riseAt : null);
     // A block that is not a cube is met on one of its own faces, which need
     // not be a side of its voxel: the top of a slab, the leaf of a door. What
     // is put down against it goes by that face.
@@ -1933,12 +1978,16 @@ document.addEventListener('WorldJS_tick', (e) => {
             if (n) hit.face = { x: n[0], y: n[1], z: n[2] };
         }
     }
-    // Ground met from above, under ground: the look went through the open part
-    // of the voxel over it and came to that voxel's own surface, which on a
-    // diagonal slope lies a little under it. It is that block that is looked at.
-    if (hit && _smooth && hit.face.y === 1) {
-        const over = worldState.getBlock(hit.x, hit.y + 1, hit.z);
-        if (_smooth.isMesh(over)) { hit.y += 1; hit.blockId = over; }
+    // Ground met under ground: the look went through the open part of the
+    // voxel over it and came to that voxel's own surface, which on a slope
+    // climbing in x and z at once can lie half a block under it — or, in a
+    // cave, to the surface of a ceiling rising into the voxel over it
+    // (SmoothShape, "Half corners"). It is that block that is looked at, on
+    // its top (or bottom).
+    if (hit && _smooth && _smooth.isMesh(hit.blockId)) {
+        const d = hit.face.y === 1 && _smooth.isMesh(worldState.getBlock(hit.x, hit.y + 1, hit.z)) ? 1
+            : _smooth.ownerAt(hit.x, hit.y, hit.z, origin.x + _camFwd.x * hit.t, origin.y + _camFwd.y * hit.t, origin.z + _camFwd.z * hit.t);
+        if (d !== 0) { hit.y += d; hit.blockId = worldState.getBlock(hit.x, hit.y, hit.z); hit.face = { x: 0, y: d, z: 0 }; }
     }
 
     // Mob targeting — check before block so mobs in front of walls are hit correctly.
@@ -1977,6 +2026,10 @@ document.addEventListener('WorldJS_tick', (e) => {
     _aimDist += (aim - _aimDist) * (1 - Math.exp(-dt * 10));
     _updatePlayerModel(dt);
     _mpTick(dt);
+    // A few chunks saved every couple of seconds (ChunkManager.saveSome), so
+    // that the save made when a menu opens, or the autosave, is never big.
+    const t = performance.now();
+    if (!_remote && t - _trickleAt > SAVE_TRICKLE_MS) { _trickleAt = t; chunkManager.saveSome(SAVE_TRICKLE_MOST); }
 
     // What is under the crosshair glows: the mob, or else the block.
     _entities.highlight = mobHit ? mobHit.mob : null;
@@ -1990,7 +2043,7 @@ document.addEventListener('WorldJS_tick', (e) => {
     if (_damageFade > 0) _damageFade = Math.max(0, _damageFade - dt * 1.5);
 
     _render();
-});
+}
 
 // ── Resize ────────────────────────────────────────────────────────────────────
 
@@ -2122,7 +2175,7 @@ document.addEventListener('WorldJS_setAtmosphere', (e) => {
 
 document.addEventListener('mousedown', (e) => {
     if (document.pointerLockElement !== document.getElementById('GameScreen')) return;
-    if (e.button === 0) MOUSE.left  = true;
+    if (e.button === 0) { MOUSE.left = true; _leftTapped = true; }
     if (e.button === 2) { MOUSE.right = true; _rightJust = true; }
 });
 
@@ -2184,6 +2237,7 @@ document.addEventListener('keydown', (e) => {
         _lastTap[e.code] = now;
     }
     KEYS[e.code] = true;
+    if (!e.repeat) _tapped.add(e.code);
     // Hotbar number keys (1–0 for slots 0–9)
     // (Not while a number is being typed somewhere: the chat, a search box.)
     const digit = e.target?.closest?.('input, textarea') ? null : e.code.match(/^Digit(\d)$/);
@@ -2236,6 +2290,14 @@ function _updateSelectUniform(dt) {
     const breath = _gfx.reduceMotion ? 1 : 0.88 + 0.12 * Math.sin(_selPulse * 3.2);
     u.set(s.x - camera.position.x, s.y - camera.position.y, s.z - camera.position.z,
         (SELECT_GLOW + SELECT_GLOW_MINED * mined) * breath);
+    // Smooth ground can reach half a block over or under its voxel; a voxel
+    // with ground over it (or under it) has no top (bottom) of its own drawn,
+    // and what faces up (down) in it is that ground's.
+    const ext = chunkUniforms.uSelectY.value;
+    if (_smooth && _smooth.isMesh(worldState.getBlock(s.x, s.y, s.z))) {
+        ext.set(-0.5, 1.5, _smooth.isMesh(worldState.getBlock(s.x, s.y + 1, s.z)) ? 0 : 1,
+                           _smooth.isMesh(worldState.getBlock(s.x, s.y - 1, s.z)) ? 0 : 1);
+    } else ext.set(0, 1, 1, 1);
 }
 
 /**
@@ -2253,6 +2315,22 @@ function _inDrawn(x, y, z) {
         return _shapes.pointIn(sh, worldState, x, y, z, false, lift);
     }
     return _smooth?.isMesh(id) ? _smooth.pointInMesh(x, y, z) : true;
+}
+
+/**
+ * The raycast's `rise`: is the point, in a voxel the look does not meet, inside
+ * smooth ground reaching into it from the voxel under it (-1) or over it (+1)?
+ * Only on a slope that climbs in x and z at once (SmoothShape, "Half
+ * corners"). Most voxels have none, which is asked once a voxel.
+ */
+let _riseX = NaN, _riseY = NaN, _riseZ = NaN, _riseMay = false;
+function _riseAt(x, y, z) {
+    const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+    if (bx !== _riseX || by !== _riseY || bz !== _riseZ) {
+        _riseX = bx; _riseY = by; _riseZ = bz;
+        _riseMay = _smooth.mayRise(bx, by, bz);
+    }
+    return _riseMay ? _smooth.pointInRise(x, y, z) : 0;
 }
 
 // ── Block breaking ────────────────────────────────────────────────────────────
@@ -3498,7 +3576,8 @@ function _fireBow() {
 /** Is the point inside something that stops a blow or an arrow: any block one cannot walk through? */
 function _pointBlocked(x, y, z) {
     const id = worldState.getBlock(Math.floor(x), Math.floor(y), Math.floor(z));
-    if (id === 0 || _blockReg.isNoCollision(id)) return false;      // air, water, a torch
+    // Air, water, a torch — unless smooth ground reaches into it from under or over.
+    if (id === 0 || _blockReg.isNoCollision(id)) return _smooth ? _smooth.pointInRise(x, y, z) !== 0 : false;
     const sh = _shapes?.of(id);                                     // a slab, a fence: where its boxes are
     if (sh) return _shapes.pointIn(sh, worldState, x, y, z, true);
     return _smooth?.isMesh(id) ? _smooth.pointInMesh(x, y, z) : true;
@@ -3648,52 +3727,65 @@ function _mineableHeadBlock() {
 
 // ── Suffocation ───────────────────────────────────────────────────────────────
 
-function _checkSuffocation(dt) {
-    const overlayEl = document.getElementById('suffocateOverlay');
+// How dark the block is drawn over the screen when the camera is inside it
+// (#suffocateOverlay): enough that the HUD over it reads clearly, and that it
+// is plainly the inside of a block, not a wall of texture in the face.
+const SUFFOCATE_DARK = 0.7;
+let _overlayFor = -1;   // the block the overlay is drawn for (-1: none: hidden)
 
+function _checkSuffocation(dt) {
     // Spectators pass through blocks — never show the overlay or take damage.
     if (_gameMode === 'SPECTATOR') {
         _suffocateTimer = 0;
-        if (overlayEl) overlayEl.classList.add('hidden');
+        _showInsideBlock(0);
         return;
     }
 
-    const camX = Math.floor(me.position.x);
-    const camY = Math.floor(me.position.y + CAMERA_HEIGHT);
-    const camZ = Math.floor(me.position.z);
-    const headId = worldState?.getBlock(camX, camY, camZ) ?? 0;
-
-    const inSolid = headId > 0 && !_blockReg?.isTransparent(headId) && !_blockReg?.isLiquid(headId)
-                 && _headInside(headId);
-
-    if (inSolid) {
-        if (overlayEl) {
-            const layer = _faceMap[headId]?.side ?? _faceMap[headId]?.top;
-            const path  = layer != null ? _texLayers[layer] : null;
-            // Fully opaque texture fill of the block the head is inside.
-            overlayEl.style.backgroundImage = path
-                ? `url('${path}')`
-                : `linear-gradient(${_blockColorCss(headId)}, ${_blockColorCss(headId)})`;
-            overlayEl.classList.remove('hidden');
+    // Hurt: the head inside an opaque block.
+    const hx = me.position.x, hy = me.position.y + CAMERA_HEIGHT, hz = me.position.z;
+    if (_opaqueAt(hx, hy, hz) && _gameMode === 'SURVIVAL') {
+        _suffocateTimer += dt;
+        if (_suffocateTimer >= 1.0) {
+            _applyDamage(2);
+            _suffocateTimer -= 1.0;
         }
-        if (_gameMode === 'SURVIVAL') {
-            _suffocateTimer += dt;
-            if (_suffocateTimer >= 1.0) {
-                _applyDamage(2);
-                _suffocateTimer -= 1.0;
-            }
-        }
-    } else {
-        _suffocateTimer = 0;
-        if (overlayEl) overlayEl.classList.add('hidden');
-    }
+    } else _suffocateTimer = 0;
+
+    // Seen: the camera inside one — the eyes in first person; behind or in
+    // front, where the camera is (it keeps out of blocks: only with the head in
+    // one is it in one). It went by the head in every view, so a view from
+    // behind that saw the world was covered over.
+    const c = camera.position;
+    _showInsideBlock(_opaqueAt(c.x, c.y, c.z) ? worldState.getBlock(Math.floor(c.x), Math.floor(c.y), Math.floor(c.z)) : 0);
+}
+
+/** The id of the opaque block whose drawn shape the point is inside, or 0. */
+function _opaqueAt(x, y, z) {
+    const id = worldState?.getBlock(Math.floor(x), Math.floor(y), Math.floor(z)) ?? 0;
+    if (id <= 0 || _blockReg?.isTransparent(id) || _blockReg?.isLiquid(id)) return 0;
+    return _pointInside(id, x, y, z) ? id : 0;
+}
+
+/** Show the inside of block `id` over the screen (#suffocateOverlay), dark; 0 hides it. */
+function _showInsideBlock(id) {
+    if (id === _overlayFor || (id === 0 && _overlayFor < 0)) return;
+    const el = document.getElementById('suffocateOverlay');
+    if (!el) return;
+    if (id === 0) { el.classList.add('hidden'); _overlayFor = -1; return; }
+    const layer = _faceMap[id]?.side ?? _faceMap[id]?.top;
+    const path  = layer != null ? _texLayers[layer] : null;
+    const dark  = `linear-gradient(rgba(0, 0, 0, ${SUFFOCATE_DARK}), rgba(0, 0, 0, ${SUFFOCATE_DARK}))`;
+    el.style.backgroundImage = path ? `${dark}, url('${path}')` : `${dark}, linear-gradient(${_blockColorCss(id)}, ${_blockColorCss(id)})`;
+    el.classList.remove('hidden');
+    _overlayFor = id;
 }
 
 // In a smooth world the head can be in a Mesh block's voxel yet above its
 // sloped surface — only count it when the eye point is inside the shape.
-function _headInside(id) {
+function _headInside(id) { return _pointInside(id, me.position.x, me.position.y + CAMERA_HEIGHT, me.position.z); }
+function _pointInside(id, x, y, z) {
     if (!_smooth?.isMesh(id)) return true;
-    return _smooth.pointInMesh(me.position.x, me.position.y + CAMERA_HEIGHT, me.position.z);
+    return _smooth.pointInMesh(x, y, z);
 }
 
 // CSS rgb() string for a block's base colour (fallback when no texture exists).
@@ -4283,7 +4375,10 @@ function _onLightReady(cx, cz, light) {
 // are installed a few per frame, nearest first (_drainMeshQueue). Chunks right
 // around the player skip the queue, so a block edit shows at once.
 const _meshQueue = new Map();       // key → { cx, cz, geo, light }
-const MESH_UPLOADS_PER_FRAME = 4;   // at least this many; more when a backlog builds
+let _meshInstalls = 0;              // chunk meshes put on screen so far (diagnostics: __wwDebug)
+const MESH_UPLOADS_PER_FRAME = 4;   // at least this many; more when a backlog builds …
+const MESH_UPLOADS_MOST = 12;       // … but no more than this: each is a geometry and a light volume sent to the GPU
+                                    // in the next draw, and an eighth of a backlog of hundreds (flying) was frames of 100–200 ms
 const MESH_IMMEDIATE_CHUNKS  = 2;   // chunks this close to the player are never queued
 
 function _onMeshReady(cx, cz, geo, light) {
@@ -4305,7 +4400,7 @@ function _onMeshReady(cx, cz, geo, light) {
 function _drainMeshQueue() {
     const n = _meshQueue.size;
     if (n === 0) return;
-    const budget = _loadGateDone ? Math.max(MESH_UPLOADS_PER_FRAME, Math.ceil(n / 8)) : n;
+    const budget = _loadGateDone ? Math.min(MESH_UPLOADS_MOST, Math.max(MESH_UPLOADS_PER_FRAME, Math.ceil(n / 8))) : n;
     if (budget >= n) {
         for (const [key, item] of _meshQueue) _installMesh(key, item);
         _meshQueue.clear();
@@ -4325,6 +4420,7 @@ function _drainMeshQueue() {
 // costs at most two draw calls — two more with shadows on. `urgent`: next to
 // the player (an edit, most likely), so its shadow updates on the next frame.
 function _installMesh(key, { cx, cz, geo, light }, urgent = false) {
+    _meshInstalls++;
     _atmos?.setColumnHeights(cx, cz, geo.rain);   // blocks changed: where rain stops has too
     _removeMeshes(key);
     _setChunkLight(key, light);
@@ -4430,7 +4526,8 @@ function _applyDrawRange(entry) {
 /** Is the point inside a block sight does not pass through? */
 function _pointInRock(x, y, z) {
     const id = worldState.getBlock(Math.floor(x), Math.floor(y), Math.floor(z));
-    if (id === 0 || !_blockReg.isSolid(id)) return false;     // air, water, leaves, glass, a torch
+    // Air, water, leaves, glass, a torch — unless smooth ground reaches into it.
+    if (id === 0 || !_blockReg.isSolid(id)) return id === 0 && _smooth ? _smooth.pointInRise(x, y, z) !== 0 : false;
     return _smooth?.isMesh(id) ? _smooth.pointInMesh(x, y, z) : true;
 }
 
@@ -4600,21 +4697,34 @@ function _chunkBox(cx, cz, geo) {
  * it on either axis. renderOrder carries it (lower is drawn first); within a
  * chunk the mesher has ordered the faces (GreedyMesher._orderTranslucent).
  */
-function _cullChunks(cam, relTo = null) {
+/**
+ * The shadow pass (ShadowMapper.onCull): the chunks in the shadow camera's
+ * box, whole. Water and ice cast no shadow (the depth shader skips their
+ * layers), so their meshes are not drawn at all. A redraw spread over frames
+ * draws one `part` of `parts` of the chunks a frame — a quarter of them, in a
+ * chequer of two by two.
+ *
+ * (Leaving out the sections no light reaches, as the view leaves out what the
+ * camera cannot see, was tried: at sixteen levels a section, light finds a
+ * way down into nearly every column, and 97% of the triangles were still drawn.)
+ */
+function _cullShadowChunks(cam, part = 0, parts = 1) {
     _cullMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     _cullFrustum.setFromProjectionMatrix(_cullMatrix, cam.coordinateSystem, cam.reversedDepth);
-    const pcx = relTo ? Math.floor(relTo.x / CHUNK_SIZE) : 0, pcz = relTo ? Math.floor(relTo.z / CHUNK_SIZE) : 0;
-    if (!relTo) {
-        for (const e of chunkMeshes.values()) {
-            const vis = _cullFrustum.intersectsBox(e.box);
-            if (e.opaque) {
-                e.opaque.visible = vis;
-                if (vis) e.opaque.geometry.setDrawRange(0, Infinity);
-            }
-            if (e.transparent) e.transparent.visible = vis;
-        }
-        return;
+    for (const e of chunkMeshes.values()) {
+        if (e.transparent) e.transparent.visible = false;
+        if (!e.opaque) continue;
+        const vis = (parts === 1 || ((e.cx & 1) | ((e.cz & 1) << 1)) % parts === part) && _cullFrustum.intersectsBox(e.box);
+        e.opaque.visible = vis;
+        if (vis) e.opaque.geometry.setDrawRange(0, Infinity);
     }
+}
+
+function _cullChunks(cam, relTo = null) {
+    if (!relTo) return _cullShadowChunks(cam);
+    _cullMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    _cullFrustum.setFromProjectionMatrix(_cullMatrix, cam.coordinateSystem, cam.reversedDepth);
+    const pcx = Math.floor(relTo.x / CHUNK_SIZE), pcz = Math.floor(relTo.z / CHUNK_SIZE);
     for (const e of chunkMeshes.values()) {
         const vis = e.opaque !== null && e.drawCount !== 0 && _cullFrustum.intersectsBox(e.viewBox);
         // Water is drawn wherever the chunk is in view.
@@ -4752,7 +4862,7 @@ function _disposeAll() {
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 
-function _saveAll() {
+function _saveAll(final = false) {
     if (!(chunkManager?.worldId && worldClient?.connected)) return;
     // Someone else's world, online: the host's game keeps it. This only notes which chunks to ask the host for again.
     if (_remote) { chunkManager.saveAll(); return; }
@@ -4766,7 +4876,7 @@ function _saveAll() {
     _saveMobs();
     for (const key of [...worldState.edited]) _summariseEdited(key);
     _saveFarEdits();
-    if (!_guest) _saveScreenshot(chunkManager.worldId);
+    if (!_guest) _saveScreenshot(chunkManager.worldId, final);
 
     // Hide the indicator once the data has actually left the socket (buffer
     // drained), with a minimum visible time so fast saves still register, and a
@@ -4807,8 +4917,16 @@ function _flushAndCloseClient(client) {
  * copy every frame). So this only flags the request; _render() performs the
  * capture immediately after the next draw, while the buffer is still valid.
  */
-function _saveScreenshot(worldId) {
+// A thumbnail is copied out of the frame, which waits for the graphics card
+// to finish it: not with every save (one is made each time a menu opens), but
+// at most once in THUMB_EVERY_MS — and always on the way out of the world.
+const THUMB_EVERY_MS = 60000;
+let _thumbAt = -Infinity;
+function _saveScreenshot(worldId, final = false) {
     if (!renderer || !worldId) return;
+    const now = performance.now();
+    if (!final && now - _thumbAt < THUMB_EVERY_MS) return;
+    _thumbAt = now;
     _pendingScreenshotWorldId = worldId;
 }
 
@@ -4826,7 +4944,8 @@ window.__wwDebug = () => {
         // has fully loaded.
         pending:    chunkManager ? chunkManager._pendingGen.size + chunkManager._pendingMesh.size + chunkManager._gated.size : 0,
         queued:     _meshQueue.size,
-        player:     me?.position ? { x: +me.position.x.toFixed(1), y: +me.position.y.toFixed(1), z: +me.position.z.toFixed(1) } : null,
+        meshInstalls: _meshInstalls,
+        player:    me?.position ? { x: +me.position.x.toFixed(1), y: +me.position.y.toFixed(1), z: +me.position.z.toFixed(1) } : null,
         // The scene pass alone, not the shadow, cloud or post-processing passes
         // (renderer.info resets on every render() call).
         drawCalls:  _frameStats.calls,
@@ -5763,6 +5882,15 @@ function _commandRunner() {
         setWeather: (id) => { _atmos?.setWeatherMode(id); _mpAtmosT = 0; },
         mobs: () => [...(_entities?._types.keys() ?? [])],
         summon: (type, x, y, z) => _entities?._spawnMob(type, { x, y, z }) != null,
+        entities: () => _entities?.commandList() ?? [],
+        killMob: (id) => !!_entities?.killById(id),
+        // Every other game in the world, to kill the mobs it runs that the selector takes in.
+        killMobsElsewhere: (f) => {
+            if (!_sessionUp() || _mp.alone) return 0;
+            let n = 0;
+            for (const id of _mp.players.keys()) { _sayTo(_mp, id, { t: 'act', a: { k: 'killmobs', f } }); n++; }
+            return n;
+        },
         hasItem: (id) => !!_itemReg?.hasItem(id) || (/^[a-z0-9_]+$/.test(id) && !!_blockReg?.getByName(id.toUpperCase())),
         setBlock: (x, y, z, name) => worldState?.chunks.has(`${x >> 4},${z >> 4}`) ? window.__wwSetBlock(x, y, z, name) : false,
         seed: () => worldState?.seed ?? 0,
@@ -5843,6 +5971,10 @@ function _chatAct(a) {
             if (_isDead) break;
             me.health = 0;
             _handleDeath();
+            break;
+        case 'killmobs':                // /kill @e…: the mobs this game runs that the selector takes in
+            if (!a.f || typeof a.f !== 'object' || !_entities) break;
+            for (const e of _entities.commandList(true)) if (entityMatches(a.f, e)) _entities.killById(e.id);
             break;
     }
 }

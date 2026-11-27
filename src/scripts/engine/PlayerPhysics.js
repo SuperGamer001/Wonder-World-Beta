@@ -519,26 +519,32 @@ export class PlayerPhysics {
         const y0 = y,                 y1 = y + PLAYER_HEIGHT  - 0.001;
         const z0 = z - PLAYER_HALF_W, z1 = z + PLAYER_HALF_W - 0.001;
 
-        const smooth = this.smooth, shapes = this.shapes, yLo = Math.floor(y0);
+        const smooth = this.smooth, shapes = this.shapes, yLo = Math.floor(y0), yHi = Math.floor(y1);
         for (let bx = Math.floor(x0); bx <= Math.floor(x1); bx++) {
             for (let bz = Math.floor(z0); bz <= Math.floor(z1); bz++) {
                 // Unloaded chunk → treat as solid wall to prevent walking into void
                 if (!this.world.getChunk(bx >> CHUNK_SHIFT, bz >> CHUNK_SHIFT)?.generated) return true;
-                // (From one block lower: a fence stands half a block above its own.)
-                for (let by = yLo - 1; by <= Math.floor(y1); by++) {
+                // (From one block lower: a fence stands half a block above its
+                // own. And in a smooth world one higher too: ground on a slope
+                // that climbs in x and z at once reaches half a block over or
+                // under its own block — SmoothShape, "Half corners".)
+                const byEnd = smooth === null ? yHi : yHi + 1;
+                for (let by = yLo - 1; by <= byEnd; by++) {
                     const id = this.world.getBlock(bx, by, bz);
                     if (id === 0 || this.reg.isNoCollision(id)) continue;
                     // A block that is not a cube stops a body with its own boxes.
                     const sh = shapes?.of(id);
                     if (sh) {
-                        if (sh.closes && this._isThrough(bx, by, bz)) continue;
+                        if (by > yHi || (sh.closes && this._isThrough(bx, by, bz))) continue;
                         if ((by >= yLo || sh.tall) && shapes.boxHits(sh, this.world, bx, by, bz, x0, y0, z0, x1, y1, z1)) return true;
                         continue;
                     }
-                    if (by < yLo) continue;
                     // Mesh blocks collide with their rendered shape, not their cube.
-                    if (smooth === null || !smooth.isMesh(id)) return true;
-                    if (smooth.cellBlocks(bx, by, bz, x0, y0, z0, x1, y1, z1)) return true;
+                    if (smooth !== null && smooth.isMesh(id)) {
+                        if (smooth.cellBlocks(bx, by, bz, x0, y0, z0, x1, y1, z1)) return true;
+                        continue;
+                    }
+                    if (by >= yLo && by <= yHi) return true;
                 }
             }
         }

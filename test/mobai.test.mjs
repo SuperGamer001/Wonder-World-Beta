@@ -709,5 +709,37 @@ function go(ai, mob, tx, ty, tz, seconds = 30) {
     check('animation: poses are finite; a foot on the ground stays put, at a walk and at a run', ok, why || `worst slip ${worst.toFixed(4)} px`);
 }
 
+// ── Looks made over several frames ──────────────────────────────────────────
+// A mob of the world gets its look over the frames after it appears (create's
+// `defer`), never all at once: until then it has nothing to draw and is not
+// struck; once made, it is the same look that is made at once.
+{
+    const { MobModels } = await import('../src/scripts/MobModels.js');
+    const { randomVariant } = await import('../src/scripts/engine/MobShapes.js');
+    const models = new MobModels(null);
+    const q = models.model('quiddle');
+    q.faceTexels?.();   // worked out once, while loading (MobModels.load)
+    models.create('quiddle', randomVariant(q), 1, { defer: true });   // and the first of a kind's layout
+    await models.settled();
+    const look = randomVariant(q, (() => { let s = 7; return () => (s = (s * 16807) % 2147483647) / 2147483647; })());
+    const t0 = performance.now();
+    const later = models.create('quiddle', look, 1, { defer: true });
+    const made = performance.now() - t0;
+    const pendingOk = later.pending && later.st === null && later.mesh.visible === false && models.rayHit(later, 0, 1, -5, 0, 0, 1, 20) === -1;
+    models.pose(later, 1, null);   // nothing to pose yet: does nothing
+    await models.settled();
+    const now = models.create('quiddle', look, 1);
+    const readyOk = !later.pending && later.mesh.visible && later.st === now.st && later.look === now.look && later.mesh.geometry.attributes.position.count === now.st.verts;
+    models.pose(later, 1, null);
+    const hits = models.rayHit(later, 0, 1, -5, 0, 0, 1, 20) > 0;   // (in blocks, from its feet: a ray through its middle)
+    check('a deferred look: at once, nothing to draw; made over the frames after, the same look', pendingOk && readyOk && hits && made < 10,
+          `created in ${made.toFixed(1)} ms; pending ${pendingOk}, made ${readyOk}, struck once made ${hits}`);
+    // Let go of before it is made: nothing is shown, and nothing is left wearing it.
+    const gone = models.create('quiddle', randomVariant(q), 1, { defer: true });
+    models.release(gone);
+    await models.settled();
+    check('a deferred look let go of before it is made is never shown', gone.mesh.visible === false && (gone.look === null || gone.look.users === 0));
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

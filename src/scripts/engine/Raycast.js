@@ -11,13 +11,19 @@
  * the ray, on its way through it, comes to such a point — so the ray passes
  * over the cut-away part of a slope to what lies behind it.
  *
+ * And a smooth voxel's ground can reach half a block into the voxel over or
+ * under it (a slope that climbs in x and z at once). `rise(x, y, z)`, if
+ * given, says whether a point in a voxel that is not met (air, water, a
+ * plant) is inside such ground: -1 that of the voxel under it, +1 over it,
+ * 0 neither. It is that voxel which is met, on its top (or bottom).
+ *
  * Returns { x, y, z, blockId, face: {x,y,z}, t } or null.
  * `face` is the integer normal of the face the ray came in by (points back
  * toward the ray origin); `t` is how far along the ray the hit is.
  */
 const STEP = 0.04;      // blocks between the points tried inside a voxel
 
-export function raycast(worldState, registry, origin, dir, maxDist = 6, inside = null) {
+export function raycast(worldState, registry, origin, dir, maxDist = 6, inside = null, rise = null) {
     const { x: ox, y: oy, z: oz } = origin;
     const { x: dx, y: dy, z: dz } = dir;
 
@@ -75,6 +81,15 @@ export function raycast(worldState, registry, origin, dir, maxDist = 6, inside =
             const t1 = Math.min(tMaxX, tMaxY, tMaxZ, maxDist);
             for (let t = t0 + 1e-3; t < t1; t += STEP) {
                 if (inside(ox + dx * t, oy + dy * t, oz + dz * t)) return { x: ix, y: iy, z: iz, blockId: id, face, t };
+            }
+        } else if (rise) {
+            // Ground of the voxel under or over this one, reaching into it.
+            const t1 = Math.min(tMaxX, tMaxY, tMaxZ, maxDist);
+            for (let t = t0 + 1e-3; t < t1; t += STEP) {
+                const r = rise(ox + dx * t, oy + dy * t, oz + dz * t);
+                if (r === 0) continue;
+                const y = iy + r;
+                return { x: ix, y, z: iz, blockId: worldState.getBlock(ix, y, iz), face: { x: 0, y: -r, z: 0 }, t };
             }
         }
     }

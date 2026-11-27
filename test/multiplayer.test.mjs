@@ -243,6 +243,13 @@ const counted = await (await json(`${base}/api/lan/status`)).json();
 check('the status counts the players — and how many came in from the network', counted.players === 2 && counted.guests === 1, JSON.stringify(counted));
 check('a guest cannot read or clear what went wrong on the host\'s machine, nor reach its mobs',
     await status(`${net}/api/reports`) === 403 && await status(`${net}/api/reports`, 'DELETE') === 403 && await status(`${net}/api/worlds/${world.id}/mobs`) === 403);
+{
+    // The owner keeps them — a Quiddle's look whole: all 54 of its choices (it kept 24 till 2026-11-27).
+    const look = Object.fromEntries(Array.from({ length: 54 }, (_, i) => [`choice${i}`, i % 9]));
+    await json(`${base}/api/worlds/${world.id}/mobs`, 'PUT', [['quiddle', 1, 64, 2, 0, 20, look]]);
+    const back = await (await json(`${base}/api/worlds/${world.id}/mobs`)).json();
+    check('the world\'s mobs are kept with every choice of their looks', back.length === 1 && JSON.stringify(back[0][6]) === JSON.stringify(look), `${Object.keys(back[0]?.[6] ?? {}).length} choices`);
+}
 
 await json(`${base}/api/lan/close`, 'POST');
 check('closing sends the guests away', (await g.next('mp:closed')).reason === 'closed');

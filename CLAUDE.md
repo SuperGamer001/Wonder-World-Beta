@@ -777,13 +777,19 @@ each on random ground:
    the voxel: nothing of it is drawn, stood on or aimed at outside its cube.
    No surface dips into the block under it or rises into the cell over it.
 2. **It always shows.** Every open top off a slope reaches the top of its
-   block somewhere — at a corner it shares with ground as high, or, where
-   every corner drops (a lone block, a ridge one wide), at a crest the full
-   height of the block. A top on a slope is part of the slope's plane and is
-   never level. A block put down off a slope raises the middle of its column
-   by at least 0.4 of a block (the least, at the outer corner of a group: its
-   one raised corner at full height, the rest falling away), and by a whole
-   block on flat ground; put down on a slope it raises the slope by a quarter
+   block somewhere, at a corner it shares with ground as high — except where
+   every corner drops (a lone block, a ridge one wide): that is a low crest,
+   `SMOOTH_CREST` (a quarter of a block) over the ground it stands on — "very
+   subtle, but visible", the user's word of 2026-11-26, when a crest the full
+   height of the block jolted out of the ground — and a two-by-two standing
+   alone, a low mound `SMOOTH_KNOB` (0.35) high at its middle ("lower the 2x2
+   mounds too", the same day). Beside water on its level either keeps its
+   full height, to stand out of the water. A top on a slope is part of
+   the slope's plane and is never level. A block put down off a slope raises
+   the middle of its column by at least 0.4 of a block (the least, at the
+   outer corner of a group: its one raised corner at full height, the rest
+   falling away), or by the crest's quarter if it stands alone or in a line
+   one wide; put down on a slope it raises the slope by a quarter
    of a block or more somewhere in its column (filling a gap in the edge of a
    step, it becomes part of the slope, and its middle may rise as little as a
    tenth).
@@ -929,16 +935,45 @@ upside down. Both are exactly their four edges on the sides, so either joins
 the patch next to it.
 
 **Crests.** A top whose four corners all drop — a lone block, a ridge, ring or
-bend one block wide, the end of an arm — becomes a *crest voxel*: a rounded
-ridge at the full height of the block (`SMOOTH_CREST` = 1) from its centre to
-the middle of every side it shares with another open top on its level, with
-the profile `(1 − (2d)³)²` for distance `d` to the crest lines (the 4-norm from
-the centre, so a lone block is a dome that fills its square). A side both of
-whose corners drop, between two open tops on one level, carries the crest
-across it as a hump in its edge curve, full height in its middle — decided by
-that side's own corners, so both voxels agree and it reads nothing further: a
-ring with no middle is one loop, a plus four arms meeting in a raised centre,
-and a thin arm runs on into the wide ground it is joined to.
+bend one block wide, the end of an arm, the top block of a diagonal hill —
+becomes a *crest voxel*: a low rounded ridge, `SMOOTH_CREST` (0.25) over the
+patch of its corners (and never past the top of its block: `crestRise`), from
+its centre to the middle of every side it shares with another open top on its
+level, with the profile `(1 − (2d)³)²` for distance `d` to the crest lines
+(the 4-norm from the centre, so a lone block is a low swell that fills its
+square). A side both of whose corners drop, between two open tops on one
+level, carries the crest across it as a hump in its edge curve, as high in its
+middle — decided by that side's own corners, so both voxels agree and it reads
+nothing further: a ring with no middle is one loop, a plus four arms meeting
+in a raised centre, and a thin arm runs on into the wide ground it is joined
+to. (The crest was the full height of the block until 2026-11-26: "a large
+jolt of terrain will come out of the ground"; the top of a diagonal hill,
+whose corners are half a block under it, rose a block and a half.) Because the
+rise is measured from the corners, a lone block in the air (corners at ½) is a
+lens a quarter thick each way, not a flat sheet.
+
+**A crest beside water** (a corner of it has water round it on its level:
+`SPAN_WET`) rises to the top of its block, as it used to — lower, it would be
+under the water's surface (`WATER_SURFACE`), and a lone block or a path of
+blocks put down in a pond would be drawn as if under the water. Decided for
+each side by its own two corners (`tall`), and for the crest's middle by all
+four (`tallC`); each arm of a crest runs from the middle's height to its
+side's (`crestAdd`: the larger of the arms' and the dome's), so a path from
+dry land into a pond is low on the land, full in the water, and one smooth
+ridge between.
+
+**Knobs.** A corner of level ground (`C_LEVEL`) whose eight neighbouring
+corners all drop (`C_DOWN`) is the middle of a two-by-two standing alone
+(`SmoothField._knob`; a two-by-two with an arm off it too): it is at
+`SMOOTH_KNOB` (0.35) instead of 1, returned by the lean (`_computeLean`), and
+the four blocks round it are a low mound — each the product of its two edges
+up to the knob, scaled to it (`patchAt`, `s.knob`), those edges shoulders.
+(It was a full block's mound, while one wide was a quarter.) Not beside water
+or a Solid block (their corners are not `C_DOWN`), so an islet of two by two
+stands out of the water. A knob reads the columns round the two-by-two —
+two blocks from the far side of it — so on level ground a block put down
+there reshapes the far blocks of a two-by-two too. Three by three is not a
+knob: a top with a level middle at full height, rounded at its edges.
 
 **Bottoms** follow the same edge rule through a second `SmoothField` that sees
 the world upside down (`flipped`; `shape.bot.c` holds `1 − bottom height`),
@@ -2133,6 +2168,14 @@ dt** — the camera should track the mouse, not the frame clock. The renderer re
 `yaw`/`pitch` at draw time, so all events since the last frame are already
 integrated; accumulating and flushing per frame would only add latency.
 
+**A press is never lost between frames** (`_holdTaps` / `_releaseTaps` round
+the tick in `world.js`). Keys and the left button are read once a frame as
+held or not; a key tapped or a click made between two frames — easy when
+frames are slow — went down and up before it was looked at, and did nothing:
+no jump, no blow. Every key and left click that went down since the last tick
+counts as held for one tick, and is let go again after it. (The right button
+already had `_rightJust`.)
+
 The slider → radians mapping is linear on purpose. Minecraft applies a cubic
 response curve, which does give better fine control at low settings, but adding
 one would change what every already-saved sensitivity value means — and would
@@ -2408,7 +2451,10 @@ a low-power laptop CPU — so the chunk path keeps draws few and each one light:
 - **Upload queue** (`_meshQueue`, `_drainMeshQueue`). Worker results arrive in
   bursts; each is a geometry upload, a light texture and, for a new chunk, two
   materials. They are installed nearest-first, at least 4 per frame (more as a
-  backlog grows, all of them while the loading screen is up). Chunks within 2 of
+  backlog grows, an eighth of it, but at most `MESH_UPLOADS_MOST`, 12: each
+  is sent to the GPU in the next draw, and an eighth of a backlog of hundreds,
+  flying, was frames of 100–200 ms; all of them while the loading screen is
+  up). Chunks within 2 of
   the player skip the queue so edits show at once. A queued mesh's light is
   dropped if a newer light-only result is applied first.
 - **No CPU copy of the vertices.** Chunk attributes release their arrays once
@@ -2852,10 +2898,38 @@ sends the values in `applySettings`; all apply live.
 - **Shadows** (`src/scripts/Shadows.js`) — a shadow map for the current light
   (sun or moon, `setLightDir`), from an orthographic camera around the player,
   using an override depth material that alpha-tests textures (glass casts its
-  frame) and skips water and ice. The chunk shaders call `sunShadow()` (`SHADOW_GLSL`): normal offset, 3×3
-  PCF on medium/high, fading out toward the covered radius around the player
+  frame) and skips water and ice. The chunk shaders call `sunShadow()` (`SHADOW_GLSL`): normal offset,
+  PCF, fading out toward the covered radius around the player
   (`uShadowFocus`, `uShadowFade`). Its uniforms are spread into `chunkUniforms`.
   Levels (`SHADOW_LEVELS`) set map size and covered radius; off skips the pass.
+
+  **The map is read through a comparison sampler** (`sampler2DShadow`; the
+  depth textures have `compareFunction` and linear filtering): each read
+  compares four texels with the fragment's depth and blends the answers, so
+  four reads half a texel apart (one at Low) cover the 3 × 3 texels the nine
+  plain reads did, weighted as a tent — a smoother edge for under half the
+  reads, on every lit terrain pixel. **A shadow sampler must always have a
+  comparison texture bound**: WebGL refuses a draw whose `sampler2DShadow`
+  reads a texture without comparison, and three.js's placeholder for a null
+  sampler is one. So with shadows off, or before the first map, `uShadowMap`
+  is a 1 × 1 comparison texture of its own (`_none`); left null, every chunk
+  draw was refused and the world was sky.
+
+  **A redraw is spread over four frames** (`REDRAW_PARTS`), a quarter of the
+  chunks each (a chequer of two by two: the `part` handed to `onCull`), into a
+  second map (`_back`) while the one before is still shown, and the two swap
+  when it is done (`_shown`, `_build`: each map's camera, light axes, box and
+  matrix, so the mobs' pass, the fade and the patches go by the map shown).
+  The light is re-aimed every second or so while the sun moves, and drawn in
+  one frame a redraw was every chunk in the box — at render distance 16 on
+  High, a GPU stall that frame. The first map, and an `urgent` one (an edit
+  beside the player), are drawn whole at once. Water and ice meshes are not
+  drawn in the pass at all (`_cullShadowChunks`): the depth shader skips their
+  layers anyway. The second map costs another map's memory (37 MB at High).
+  Leaving out of the pass the sections no light reaches, as the view leaves
+  out what the camera cannot see, was tried and dropped: at sixteen levels a
+  section light finds a way down into nearly every column, and 97% of the
+  triangles were still drawn.
 
   **The terrain's depth is cached** in its own target and redrawn only when it
   changes: the light re-aims (in ~0.35° steps — continuous re-aiming makes edges
@@ -2873,11 +2947,15 @@ sends the values in `applySettings`; all apply live.
   used to copy the whole map every frame there was a mob anywhere in the
   world — 4 million texels at medium, 9 at high — which took 8–27% off the
   frame rate whenever shadows were on and a mob was about; now mobs cost the
-  shadows nothing that can be measured.
+  shadows nothing that can be measured. The mobs' pass leaves the chunk group
+  out whole (`notMoving`: hidden for the pass), rather than having Three.js
+  look at every chunk mesh — two thousand at render distance 16 — and turn
+  each away by its layer, every frame.
   (Three.js's `copyTextureToTexture` cannot copy part of a depth texture: it
   hands `blitFramebuffer` a width and height where corners are wanted. The
   blits are made directly, through the renderer's own binding cache.)
   Standing still or looking around, the terrain pass costs nothing;
+  `__wwDebug().meshInstalls` counts the chunk meshes put on screen (none, standing still, once the land is in);
   `__wwDebug().shadowRedraws` counts them, and `shadowCopies` the whole-map
   copies (one after each terrain redraw while there are mobs).
 - **Clouds** (`src/scripts/Clouds.js`) — `fast` | `fancy`, shown as **Simple** and
@@ -2976,6 +3054,19 @@ space conversion, so sky, fog and terrain must agree in that space
   interpolated on the sun's height (zenith, horizon, flat, ambient, sun colour),
   glow, stars. Direct light switches from sun to moon where both are zero, so
   the handover is invisible (`test/weather.test.mjs` checks it).
+- **The moon's phase lights the night** (the user, 2026-11-26: a full moon
+  "super bright, for a normal night at least", a new moon "really dark"). The
+  night keys are a half moon's night; from the end of twilight in, the sky
+  light is scaled from `NEW_MOON_LIGHT` (0.28: starlight) to `FULL_MOON_LIGHT`
+  (1.75) by how much of the disc is lit (`moonIllumination`, `moonLight`), and
+  the night sky's colours — the fog's with them — from `NEW_MOON_SKY` (0.3) to
+  `FULL_MOON_SKY` (2.3); direct moonlight goes from nothing (a new moon casts
+  no light, and no shadows) to `MOON_DIRECT` (0.5), and the stars thin out
+  under a full moon. A flat top under a full moon is lit about thirteen times
+  what it is under a new moon; with Eye Adaptation, which brightens a dark
+  scene at most threefold, a new moon's night still looks dark. (The phase
+  used to move the light a few percent, which Eye Adaptation evened out.) By
+  day it changes nothing.
 - The clock stops when the world's Daylight Cycle is off — and, with the rest
   of the world, while the pause menu is up in a world that is the player's
   alone (see *Pausing*).
@@ -3343,7 +3434,7 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
   texture (`_drawExpressions`: the skin as it was under the face, the face in
   that expression only where it changes it — `expressionBoxes` — and the
   layers after the skin, stubble and the hair over the brow, again over it),
-  a few milliseconds of each frame (`FACE_BUDGET_MS`) until they are done,
+  a few milliseconds of each frame (`LOOK_BUDGET_MS`) until they are done,
   and sent with one upload; none shows until then. **Which one shows is the
   pose's** (`pose.face`, set by the animator), written into each vertex
   (`face`, beside position and colour) and read by the shader, which takes the
@@ -3358,7 +3449,22 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
   with a composite operation or three a dyed layer and a read back for the face,
   it took 100–200 ms a look at this size, and now its layers take 10–20 (and
   its face 25–60, in a headless browser on the laptop). Each layer's pixels are
-  read out of its image once and kept while there is room (`PIXEL_BUDGET`, 48 MB). Where something of a garment is not dyed (buttons, a
+  read out of its image once and kept while there is room (`PIXEL_BUDGET`, 48 MB).
+  **A mob of the world gets its look over several frames** (`create(…, { defer:
+  true })`, which `EntityManager._spawnMob` asks for): the instance comes back
+  at once with nothing to draw (`pending`, its mesh hidden, `st` null — `pose`
+  and `rayHit` do nothing), and jobs make the rest `LOOK_BUDGET_MS` (4 ms) of
+  each frame, first come first: its shape a shape at a time
+  (`buildStaticSteps`), its texture once its files have come, a layer at a
+  time and its face a few hundred texels at a time (`_composeJob`, which every
+  wearer of the look waits on: `WAIT` sends a waiting job to the back), then
+  its mesh, shown (`_makeLook`), then its expressions. A villager appears a
+  second or so after it would have. Made at once, as it was, a new look was a
+  quarter of a second of one frame and more (16–37 ms of shape, the rest
+  layers and face), and a village coming into view or waking a second or two:
+  the game stood still, keys and mouse with it. A look already made comes at
+  once. The player's own body, the Character screen, the hands and the menus'
+  figures ask for theirs at once (no `defer`). Where something of a garment is not dyed (buttons, a
   belt, the white shirt under a waistcoat, soles and laces, a crown's jewels,
   lenses) a second layer, `…_d`, is drawn over it (`QUIDDLE_DETAIL` says
   which have one). The stack, bottom first: the skin (its `face` drawn on it
@@ -3745,6 +3851,13 @@ of the world: every visit to a place met new animals.)
   the owner's game.
 - A mob that falls out of the world, or dies, is gone. What it was doing is
   not kept: it wakes idle.
+- **Its look is kept whole.** The server keeps up to 64 choices of a look
+  (`MAX_LOOK_KEYS`, the network's cap too); until 2026-11-27 it kept 24, and
+  a Quiddle has 54 — so every villager came back with the rest (mouth, ears,
+  hair, beard, everything worn and its colours) at its first choice. A look
+  kept short, or from before a choice existed, is mended when it is taken in
+  (`fullLook`, in `store` and `_spawnMob`): what is missing is chosen afresh
+  as for a new mob of its gender, what was kept stays, and it is saved so.
 
 ## The player's body and the view (`src/scripts/PlayerModel.js`, `Hands.js`, `world.js`)
 
@@ -4385,6 +4498,14 @@ How it is put together:
 - **The HUD** shows health, hunger and energy as bars with the number beside
   each (`_hudMeter` in `world.js` moves the fill and rewrites the number only
   when it changes).
+- **The camera inside a block** (`#suffocateOverlay`, `_showInsideBlock`): the
+  block's texture over the screen, darkened (`SUFFOCATE_DARK`, 0.7), so the
+  world cannot be seen through it — under the HUD, the chat, "Click to play"
+  and every menu (z-index 0, before `#gameUI`), and taking no clicks. It
+  goes by where the camera is (first person, the eyes; from behind or in
+  front, the camera, which keeps out of blocks); suffocating goes by the
+  head. (It was above the HUD at full brightness, and went by the head in
+  every view: a screen of one texture, with nothing to read or aim by.)
 - **A controller** drives every screen through a focus ring (`.padFocus`,
   gold); see *Controller*. While it is the device in use `<body>` has
   `usingPad` and the mouse pointer is put away. Settings → Controls lists
@@ -4632,7 +4753,8 @@ the box is open. Everything is put on the page as text, never as markup.
 | `/gamemode <survival\|creative\|spectator> [player]` (`/gm`) | A player's mode | yes |
 | `/tp <player>`, `/tp <x> <y> <z>`, `/tp <who> <player>`, `/tp <who> <x> <y> <z>` | Move a player; `~` is where they are | yes |
 | `/give <item> [count] [player]` (or the player first) | Hand over up to 640 of an item | yes |
-| `/heal [player]`, `/kill [player]` | | yes |
+| `/heal [player]` | | yes |
+| `/kill [player \| selector] [mob \| tag \| arg=value …]` | Kill players or mobs (below) | yes |
 | `/summon <mob> [count]` | Up to 16, round whoever asked | yes |
 | `/setblock <x> <y> <z> <block>` | `air` removes one | yes |
 
@@ -4641,6 +4763,33 @@ name with a space in it goes in quotes. `Commands.js` knows nothing of the
 game: it reads a line, checks it, and calls the `api` object `world.js`
 hands it (`_commandRunner`), which is why it runs in a test. **Adding a
 command** is a row in `this.commands` and a method.
+
+**`/kill` takes target selectors**, as Minecraft writes them (`parseSelector`,
+`CommandRunner._select`): `@a` every player, `@p` the nearest player, `@r` a
+player at random, `@e` every player and mob, `@n` the nearest of them, `@s`
+whoever asked — "nearest" from where the command is run, so `@p` and `@n`
+are whoever asked unless the arguments leave them out (`@n[type=!player]`),
+and `@e` kills them too, as in Minecraft. Arguments go in brackets
+(`@e[type=cow,distance=..20,limit=3,sort=nearest]`), or as words after the
+selector — a mob (`/kill @e pig`), `player`, a tag, or `arg=value`:
+
+| Argument | Takes |
+|---|---|
+| `type` | `player` or a mob; `!` leaves it out, and may be given more than once |
+| `name` | a player's name; a mob's name is its kind |
+| `tag` | what a mob is and is doing (`MOB_TAGS`): `passive` `defensive` `aquatic` `land` `fleeing` `angry` `grazing` `hurt` |
+| `distance`, `health` | `10`, `..10`, `5..`, `5..10` (health: mobs only, and not another game's, whose health is not known here) |
+| `x` `y` `z`, `dx` `dy` `dz` | where distance is measured from; a box from there (a block more each way, as in Minecraft) |
+| `limit`, `sort` | how many; `nearest` `furthest` `random` `arbitrary` |
+
+The selector's arguments make a filter of plain data (`entityMatches`). The
+owner's game kills what matches of the mobs it has — its own and those it is
+shown (`EntityManager.commandList`, `killById`: a blow past any health, so a
+mob another game runs is killed there, and drops what it would) — and the
+players (`act` `kill`). When every match is wanted (`@e`, no `limit`) each
+other game is sent the filter too (`act` `killmobs`) and kills the mobs it
+runs that match: those round a player far from the owner's are not shown to
+it. The announcement counts only what the owner's game knew of.
 
 ### Export World and Import World (`server.js`: *Export and import*; `main.js`)
 
@@ -4937,6 +5086,19 @@ A Flat world generates so fast that all of them were loaded by its first save,
 so builds in a Flat world were never kept at that distance (2026-11-21); a
 normal world met it only after flying far enough, fast enough.
 
+**And a little at a time as the game goes** (`ChunkManager.saveSome`, every
+`SAVE_TRICKLE_MS`, 1 s, from the tick): a full save (`saveAll`) sends every
+chunk generated since the last one, and it is made whenever the pointer is let
+go — every time a menu opens — and by the autosave; after flying about at a
+long render distance that was thousands of chunks on the main thread at once.
+So every second the region (8 × 8 chunks, the server's `REGION_BITS`, which it
+writes whole for each save that touches it) with the most still to save is
+saved, up to `SAVE_TRICKLE_MOST` (64) chunks, by the same path, and what is
+left for a full save is a second's worth. The world's thumbnail is taken at
+most once a minute (`THUMB_EVERY_MS`: it copies the frame out of the graphics
+card, which waits for it) and always on the way out (`_saveAll(true)` draws a
+frame for it).
+
 ### Updates
 
 Two mechanisms, because no single one works everywhere.
@@ -5061,7 +5223,7 @@ New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 
 | Command | What it does |
 |---|---|
-| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants and the four rules of its shape on random ground, water carried over a shore, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
+| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), a mob's look made over several frames (nothing to draw or strike until it is ready, then the very look made at once; one let go of meanwhile never shown), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants and the four rules of its shape on random ground, water carried over a shore, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (the moon's phase lighting the night — a full moon many times a new one, which casts no light — coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back; a Quiddle's look saved short mended, keeping what was saved and its gender), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared; the world's mobs kept with every choice of their looks), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused; /kill's selectors and their arguments, and the filter another game is sent read the same there), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
 | `npm run bench:load` | Saves 225 chunks of real terrain, then times a cold re-open against generating them fresh. |
 | `npm run bench:pipeline [radius] [seed]` | Times each worker stage (generate, compress, mesh blocky/smooth, section connectivity, light) on real terrain and prints a hash of each stage's output — compare hashes before and after an optimisation to prove it changed nothing else. |
 | `npm run bench:render [scenario …]` | Runs the real game on the real GPU (headless, vsync and frame cap off) and prints fps, frame-time percentiles, main-thread tick time, draw calls, heap and shadow redraws for each graphics preset, a thunderstorm, the Normal preset with twenty mobs round the camera (`mobs`: how many were posed, and how often the whole shadow map was copied for them) a fly-over that streams terrain in, and a walk (`walk`: on foot in Survival at the Normal preset, round a slow circle among a dozen mobs, by a made-up controller: the body, the hands, footsteps and the land streaming in as a player has them). `preset+key=value` changes one setting (`normal+shadows=off`) to price it, and `fly+key=value` and `walk+key=value` do the same for those. `BENCH_PROFILE=1` adds a main-thread CPU profile with the longest busy stretches, `BENCH_UNMIN=1` serves unminified Three.js so the profile names its functions, `BENCH_TRACE=1` breaks down every main-thread task over `BENCH_TRACE_MS` (50), and `BENCH_VSYNC=1` keeps 60 Hz pacing — the test for hitches as a player sees them, since with the cap off the main thread stalls waiting for the GPU — and `BENCH_EVAL="window.__wwMemory()"` prints, after each scenario, where the world's memory is (voxels, light volumes, chunk geometry on the GPU) and how many chunk meshes are visible. Laptop results swing with heat and background load: compare runs made in one session, and prefer `BROWSER=<chrome.exe>` — headless Edge can be marked hidden (no frames) when the display is off. |
@@ -5083,17 +5245,18 @@ New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 triangle stays inside its own block and faces out of the solid; the surface is
 closed across chunk seams and corners (ray parity, with rays aimed at the
 shared corner); the collider's surface equals the rendered one; Mesh/Solid
-interaction; the smoothing itself (a lone block a dome the full height of its
-block, straight staircases, a terrace step that meets the ground at its foot
+interaction; the smoothing itself (a lone block a low swell `SMOOTH_CREST`
+high, and in the air a lens, straight staircases, a terrace step that meets the ground at its foot
 and its top without a crease and stands three quarters high half way across,
-continuous ridges at full height, dropped inside corners, matching normals at
-seams, a diagonal slope inside its blocks, the peak of a diagonal hill at the
-top of its block, nothing dipping into a floor or a pocket under the ground
+continuous ridges at the crest's height, dropped inside corners, matching normals at
+seams, a diagonal slope inside its blocks, the peak of a diagonal hill a low
+cap over where its faces meet, a two-by-two a low mound and three by three a level top, a lone block or a two-by-two in a pond standing out of the water and a path from land into water one smooth ridge, nothing dipping into a floor or a pocket under the ground
 beside it); **the four rules on random ground** — eighty patches of random
 heights and of terraces, half with water, and four hundred blocks put down
 and dug out of them: no surface outside its block, every open top reaching the
-top of its block, a block put down raising the middle of its column by 0.35 or
-more, no wall between columns a step apart unless a corner has ground higher
+top of its block (a crest rising its height over its corners instead), a block
+put down raising the middle of its column by 0.35 or
+more (by the crest's height, alone or in a line one wide), no wall between columns a step apart unless a corner has ground higher
 and lower round it, no voxel further than `SMOOTH_EDIT_REACH` from an edit
 changing shape, and on level ground none but its neighbours; for gentle radii
 1, 4 and 10, slopes of steps up to the radius and one more wide one plane,
@@ -5191,7 +5354,7 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 | Clouds | Simple: the cloud field, smooth. Detailed: lobed heaps lit from the side | The Detailed look was judged from screenshots of four skies (part cloud at midday, overcast, sunset) on integrated graphics and its cost was not measured: `npm run bench:render` with `pro+clouds=fast` prices it. At a low angle a little of the sampling pattern shows at a cloud's edge. Rain and cloud shadows still come from the field as it is, so the edge of a Detailed cloud and the edge of its rain can be a few blocks apart |
 | The block under the crosshair | A glow on the block as it is drawn; the look passes over the cut-away part of a smooth voxel | Placing against smooth ground still goes by the face of the voxel the look came in by, not by the slope's own direction (a block that is not a cube is met on its own faces) |
 | See-through blocks | Leaves and glass are cutouts in the opaque pass; water and ice are blended, ordered exactly along each axis and chunk by chunk | Between axes the order is fixed (horizontal faces first), so the side of an ice block standing in water can blend in the wrong order; glass is clear with a frame, not tinted; nothing but terrain is veiled by cloud (mobs, items, rain) |
-| Smooth terrain | The user's four rules (2026-11-20; rule 4 widened for slopes 2026-11-21, and the edges of slopes made gentle the same day): every shape inside its own block, every top off a slope reaching the top of its block (a lone block a full dome), a slope of steps one plane where its steps are within the gentle radius and one more apart (a staircase too) and a ramp that wide at the edge of every other step (a third of a hilltop or a platform at most), the edges of tops five wide or less rounded inside the block that ends, and on level ground nothing read further than the columns next to a voxel; a hidden per-world gentle radius (`gentleRadius`, 0 … 10, 4; 0 is plain blocks); ground of different kinds blends along a ragged line, and a lone block keeps its face; shading is smooth | A ramp is straight, with a gentle crease where it meets the level ground above it. A diagonal slope keeps a ripple (rule 1 holds two corners of each tooth of its zigzag at a whole level): an eighth of a block where its steps are two wide, a tenth where a slanted step line zigzags across a ramp. A slope that climbs in x and in z at once a block a block — many mountainsides and sea cliffs — is a sawtooth: each block keeps a dropped corner and a triangle of wall shows below it (rule 1 leaves no room for it to be a plane). Ground two or more above the ground beside it is a wall under a rounded edge. Where a staircase meets level ground there is a crease. A block put down within the radius of a step's edge, or a hole dug that near the foot of a step up, reshapes the slope between them; a block put down into a gap in the edge of a step becomes part of the slope, its middle rising as little as a tenth of a block. Blocks put down together into a top wider than five round off at its edges like a hilltop (they cannot be told from one), and on a ramp the ground rises in a little cone round a tree trunk or a cactus (it must meet a Solid block at full height). An edit re-meshes all eight chunks round it. The radius is read when a world loads: changing it reshapes the whole world, and no screen offers it |
+| Smooth terrain | The user's four rules (2026-11-20; rule 4 widened for slopes 2026-11-21, and the edges of slopes made gentle the same day): every shape inside its own block, every top off a slope reaching the top of its block (but a lone block or a ridge one wide is a low swell, a quarter of a block, since 2026-11-26), a slope of steps one plane where its steps are within the gentle radius and one more apart (a staircase too) and a ramp that wide at the edge of every other step (a third of a hilltop or a platform at most), the edges of tops five wide or less rounded inside the block that ends, and on level ground nothing read further than the columns next to a voxel; a hidden per-world gentle radius (`gentleRadius`, 0 … 10, 4; 0 is plain blocks); ground of different kinds blends along a ragged line, and a lone block keeps its face; shading is smooth | A ramp is straight, with a gentle crease where it meets the level ground above it. A diagonal slope keeps a ripple (rule 1 holds two corners of each tooth of its zigzag at a whole level): an eighth of a block where its steps are two wide, a tenth where a slanted step line zigzags across a ramp. A slope that climbs in x and in z at once a block a block — many mountainsides and sea cliffs — is a sawtooth: each block keeps a dropped corner and a triangle of wall shows below it (rule 1 leaves no room for it to be a plane). Ground two or more above the ground beside it is a wall under a rounded edge. Where a staircase meets level ground there is a crease. A block put down within the radius of a step's edge, or a hole dug that near the foot of a step up, reshapes the slope between them; a block put down into a gap in the edge of a step becomes part of the slope, its middle rising as little as a tenth of a block. Blocks put down together into a top wider than five round off at its edges like a hilltop (they cannot be told from one), and on a ramp the ground rises in a little cone round a tree trunk or a cactus (it must meet a Solid block at full height). A lone block or a line one wide is a swell a quarter of a block high and a two-by-two a mound 0.35 high, but three by three is a top at full height: a step in how much a block shows. A two-by-two's middle reads two blocks past it, a little further than rule 4's neighbours. Beside water, crests and two-by-twos keep their full height (lower, they would be under the water's surface). On a ramp a lone block still stands on ground that comes up to the bottom of its block round it (the ground under it must meet it there), so it shows more than on level ground. An edit re-meshes all eight chunks round it. The radius is read when a world loads: changing it reshapes the whole world, and no screen offers it |
 | Controller | Play and every menu, analog movement, no pointer lock needed; names typed on a keypad | No rumble; no remapping; the other text boxes (a world's name, the creative search, a network address) still need a keyboard; sensitivity is shared with the mouse |
 | Textures | 32 × 32, painted by a script, mipmapped; item icons 64 × 64, painted by a script in the look of the hand-drawn meats | Block textures repeat every block (hidden by the shader's large-scale variation, not removed). 185 of the 255 texture layers are used: paintings of several blocks are 16 texels to a block to fit |
 | Draw calls | ~105 at render distance 8 and ~280 on Pro, looking at the horizon — one opaque + one transparent mesh per chunk, each a draw. What a draw costs is now mostly its own GL calls (bind the vertex array and the light texture, one `uChunk` upload, draw). On integrated graphics Pro is still the preset limited by its triangles (1.1 M now, 2.1 M before the caves were left out) | Merge chunks into 2×2 regions (one light volume per region) — about a quarter of the draws |

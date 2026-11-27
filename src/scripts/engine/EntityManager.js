@@ -53,6 +53,24 @@ let _nextId = 0;
 
 function uid() { return ++_nextId; }
 
+/**
+ * A kept look with a choice for every variant the model has. One saved short
+ * — the server kept only 24 of a Quiddle's 54 choices until 2026-11-27, and a
+ * look from before a choice existed has none for it — would have every
+ * missing choice at 0 (the smallest eyes and mouth, the first hair, the same
+ * tunic on every villager). Those are chosen afresh instead, as for a new mob
+ * of that gender and kind, and everything that was kept stays as it was.
+ */
+export function fullLook(model, look) {
+    if (model.upgrade) look = model.upgrade(look);
+    if (!look || typeof look !== 'object') return randomVariant(model);
+    let missing = false;
+    for (const k in model.variants) if (!(k in look)) { missing = true; break; }
+    if (!missing) return look;
+    const fresh = model.random ? model.random(Math.random, false, look) : randomVariant(model);
+    return { ...fresh, ...look };
+}
+
 export class EntityManager {
     /**
      * @param {WorldState}    worldState
@@ -401,9 +419,12 @@ export class EntityManager {
         if (!def) return;
 
         // Its model, in a look of its own; or the plain boxes if it has none.
+        // A look not made yet is made over the next frames (`defer`), the mob
+        // unseen till then: made at once, a villager's held the game up for a
+        // quarter of a second, and a village waking for a second and more.
         const name = def.model ?? def.id;
         const model = this.models.model(name);
-        const inst = model ? this.models.create(name, variant ?? randomVariant(model), def.modelScale ?? 1) : null;
+        const inst = model ? this.models.create(name, variant ? fullLook(model, variant) : randomVariant(model), def.modelScale ?? 1, { defer: true }) : null;
         const mesh = inst ? inst.mesh : this._buildMesh(def);
         mesh.position.set(pos.x, pos.y, pos.z);
         // Render layer 2 = shadow caster that moves every frame (SHADOW_DYNAMIC_LAYER
@@ -765,7 +786,12 @@ export class EntityManager {
         if (!Array.isArray(rec) || rec.length < 6 || this._asleepCount >= ASLEEP_MAX) return false;
         const [typeId, x, y, z, yaw, health] = rec;
         if (!this._types.has(typeId) || ![x, y, z, yaw, health].every(Number.isFinite) || !(health > 0)) return false;
-        const look = rec[6] && typeof rec[6] === 'object' && !Array.isArray(rec[6]) ? rec[6] : null;
+        let look = rec[6] && typeof rec[6] === 'object' && !Array.isArray(rec[6]) ? rec[6] : null;
+        // Completed here, once, so a look kept short is mended the same way till it wakes, and saved so.
+        if (look) {
+            const def = this._types.get(typeId), model = this.models.model(def.model ?? def.id);
+            if (model) look = fullLook(model, look);
+        }
         const key = `${Math.floor(x) >> 4},${Math.floor(z) >> 4}`;
         let list = this._asleep.get(key);
         if (!list) this._asleep.set(key, list = []);
@@ -941,6 +967,33 @@ export class EntityManager {
         return damage;
     }
 
+    /**
+     * The living mobs, as a command's selector sees them (Commands.js:
+     * entityMatches): [{ id, type, x, y, z, health, tags }]. `own`: only those
+     * this game runs. Of another game's, what it is doing is known only so far
+     * as that game says (fleeing, grazing), and its health not at all.
+     */
+    commandList(own = false) {
+        const out = [];
+        for (const mob of this._mobs.values()) {
+            if (mob.dying > 0 || (own && mob.net)) continue;
+            const tags = [mob.def.behavior === 'defensive' ? 'defensive' : 'passive', mob.def.aquatic ? 'aquatic' : 'land'];
+            if (mob.panic) tags.push('fleeing');
+            if (mob.grazing) tags.push('grazing');
+            if (!mob.net && mob.state === 'ATTACK') tags.push('angry');
+            if (!mob.net && mob.health < mob.maxHealth) tags.push('hurt');
+            out.push({ id: mob.id, type: mob.typeId, x: mob.pos.x, y: mob.pos.y, z: mob.pos.z, health: mob.net ? null : mob.health, tags });
+        }
+        return out;
+    }
+
+    /** Kill a mob outright (/kill): a blow past any health — in the game that runs it, if that is not this one. */
+    killById(id) {
+        const mob = this._mobs.get(id);
+        if (!mob || mob.dying > 0) return false;
+        return this.hitMob(mob, 1e9) > 0;
+    }
+
     /** It fell, and hurt itself: no one to run from; it may die of it, and drops what it would. */
     _fallHurt(mob, damage) {
         mob.health -= damage;
@@ -1113,9 +1166,11 @@ export class EntityManager {
             const ny = d.pos.y + d.vel.y * dt;
             const below = this.world.getBlock(Math.floor(d.pos.x), Math.floor(ny), Math.floor(d.pos.z));
             const shaped = below > 0 ? this.blkReg.shapes?.of(below) : null;
-            const landed = below > 0 && !this.blkReg.isNoCollision(below) &&
-                (shaped ? this.blkReg.shapes.pointIn(shaped, this.world, d.pos.x, ny, d.pos.z, true)
-                        : (!this.smooth?.isMesh(below) || this.smooth.pointInMesh(d.pos.x, ny, d.pos.z)));
+            const landed = below > 0 && !this.blkReg.isNoCollision(below)
+                ? (shaped ? this.blkReg.shapes.pointIn(shaped, this.world, d.pos.x, ny, d.pos.z, true)
+                          : (!this.smooth?.isMesh(below) || this.smooth.pointInMesh(d.pos.x, ny, d.pos.z)))
+                // Ground can rise half a block into the voxel over it (a slope climbing in x and z at once).
+                : !shaped && this.smooth != null && this.smooth.pointInRise(d.pos.x, ny, d.pos.z);
             if (landed) {
                 d.vel.y = Math.abs(d.vel.y) * 0.3;
                 d.vel.x *= 0.6; d.vel.z *= 0.6;

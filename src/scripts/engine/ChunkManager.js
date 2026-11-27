@@ -36,6 +36,9 @@
 import { ChunkData, CHUNK_SIZE, CHUNK_SHIFT, CHUNK_MASK, CHUNK_SIZE_Y } from './ChunkData.js';
 import { WorldState }            from './WorldState.js';
 
+// The server keeps chunks in files of 2^REGION_BITS × 2^REGION_BITS (server.js), each written whole.
+const REGION_BITS = 3;
+
 const MAX_DISPATCH = 32;  // max new jobs queued per update() call
 
 const NEIGHBOR_OFFSETS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -154,6 +157,42 @@ export class ChunkManager {
         this.worldClient.saveChunks(this.worldId, { chunks }, saved === null);
         // Saved now, so there is nothing to replay on the next reload.
         for (const key of chunks.keys()) edited.delete(key);
+    }
+
+    /**
+     * Save a few of what saveAll would: called every second or so, so that no
+     * save is ever big. saveAll sent every chunk generated since the last save
+     * at once — after flying about at a long render distance, thousands, a
+     * quarter of a second and more of the main thread, whenever a menu was
+     * opened (the pointer let go saves) or the autosave came round.
+     *
+     * One region's worth at a time (the server keeps chunks in files of
+     * 8 × 8, REGION_BITS, and writes a file whole for each save that touches
+     * it): the region with the most still to save, up to `most` of them.
+     * Nothing while a full save is due (saveAll's).
+     */
+    saveSome(most = 64) {
+        if (!(this.worldId && this.worldClient?.connected)) return 0;
+        const saved = this.worldClient.savedKeys;
+        if (saved === null) return 0;
+        const edited = this.world.pendingChanges;
+        const regions = this._saveRegions ??= new Map();
+        regions.clear();
+        let best = null;
+        for (const [key, chunk] of this.world.chunks) {
+            if (!chunk.generated || (saved.has(key) && !edited.has(key))) continue;
+            const r = ((chunk.cx >> REGION_BITS) & 0xFFFF) * 65536 + ((chunk.cz >> REGION_BITS) & 0xFFFF);
+            let list = regions.get(r);
+            if (!list) regions.set(r, list = []);
+            list.push(key);
+            if (!best || list.length > best.length) best = list;
+        }
+        if (!best) return 0;
+        const chunks = new Map();
+        for (const key of best) { chunks.set(key, this.world.chunks.get(key)); if (chunks.size >= most) break; }
+        this.worldClient.saveChunks(this.worldId, { chunks }, false);
+        for (const key of chunks.keys()) edited.delete(key);
+        return chunks.size;
     }
 
     // ── Public API ────────────────────────────────────────────────────────────

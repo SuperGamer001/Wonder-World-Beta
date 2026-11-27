@@ -10,7 +10,9 @@
 // it, and goes on being seen by the others while it changes hands; and a blow
 // on a mob reaches the game that runs it, whoever struck.
 import { BlockRegistry } from '../src/scripts/engine/BlockRegistry.js';
-import { EntityManager } from '../src/scripts/engine/EntityManager.js';
+import { EntityManager, fullLook } from '../src/scripts/engine/EntityManager.js';
+import { MODELS } from '../src/scripts/engine/MobModelDefs.js';
+import { lookAllowed } from '../src/scripts/engine/QuiddleLooks.js';
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -223,6 +225,34 @@ const ids = (mobs) => mobs.map(m => m.id).sort((a, b) => a - b).join();
 
     b.em.loadAsleep([['dragon', 0, G, 0, 0, 5, null], ['sheep', NaN, G, 0, 0, 5, null], ['sheep', 0, G, 0, 0, 0, null], 'sheep', null, ['sheep', 1, G, 1, 0, 5, 'x']]);
     check('nonsense in a saved list is left out', b.em.asleepCount === 1);
+}
+{
+    // A look kept short — the server kept 24 of a Quiddle's 54 choices until
+    // 2026-11-27, so every villager woke in the same first tunic, hair and
+    // mouth — has what is missing chosen afresh, for its gender; what was kept stays.
+    const q = MODELS.quiddle;
+    let mended = 0, kept = 0, gendered = 0;
+    for (let i = 0; i < 200; i++) {
+        const look = q.random(rnd);
+        const short = Object.fromEntries(Object.entries(look).slice(0, 24));
+        const full = fullLook(q, short);
+        if (Object.keys(q.variants).every(k => Number.isInteger(full[k]) && full[k] >= 0 && full[k] < q.variants[k])) mended++;
+        if (Object.entries(short).every(([k, v]) => full[k] === v)) kept++;
+        if (Object.keys(q.variants).every(k => lookAllowed(k, full[k], full))) gendered++;
+    }
+    check('a look saved short has a choice for everything again', mended === 200, `${mended}`);
+    check('… keeping every choice that was saved', kept === 200, `${kept}`);
+    check('… and what is chosen goes with its gender', gendered === 200, `${gendered}`);
+    const whole = q.random(rnd);
+    check('… and a whole look is left as it is', fullLook(q, whole) === whole);
+
+    // Through a save and a load: a short look asleep is mended once, and saved so.
+    const em = new EntityManager(world, reg, null, scene);
+    em.loadEntityTypes([{ ...SHEEP, id: 'quiddle', model: 'quiddle' }]);
+    em.keeper = true;
+    em.loadAsleep([['quiddle', 0, G, 0, 0, 20, Object.fromEntries(Object.entries(whole).slice(0, 24))]]);
+    const a = em.serialize()[0][6], b = JSON.parse(JSON.stringify(em.serialize()))[0][6];
+    check('… asleep, the same mended look is saved each time', Object.keys(a).length === Object.keys(q.variants).length && JSON.stringify(a) === JSON.stringify(b));
 }
 {
     // Two players: the guest's mobs, left behind, are the owner's game's to keep — and to give back.

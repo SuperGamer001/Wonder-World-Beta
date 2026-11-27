@@ -118,12 +118,14 @@ export class SmoothMesher {
         this._shape   = newShape();
         this._shape2  = newShape();   // the ground beside the voxel being emitted
         this._e       = new Float64Array(2);
-        // Room for a strip's samples, and one more between each pair (a wall
-        // is cut off at the top of its level: see _emitWall).
-        const most    = SMOOTH_SAMPLES[SMOOTH_SAMPLES.length - 1].length * 2;
+        // Room for a strip's samples, and two more between each pair (a wall
+        // is cut off at the top of its level: see _emitWall; a side, where
+        // the ground beside crosses its edges: _emitSide).
+        const most    = SMOOTH_SAMPLES[SMOOTH_SAMPLES.length - 1].length * 3;
         this._stripT  = new Float64Array(most);
         this._stripB  = new Float64Array(most);
         this._stripP  = new Float64Array(most);
+        this._cut     = new Float64Array(4);
         // A piece of a shore's water: a grid triangle cut to where the ground
         // is under the water (at most four corners), u and v.
         this._wu = new Float64Array(8);
@@ -317,18 +319,69 @@ export class SmoothMesher {
     _emitSide(sink, s, sd, lx, ly, lz, id) {
         const e = sd.edge;
         const top = s.top, bot = s.bot, ev = this._e;
-        const P = top.sets[Math.max(top.elev[e], bot.elev[e])];   // nested: the finer set
-        const segs = P.length - 1;
+        const S = top.sets[Math.max(top.elev[e], bot.elev[e])];   // nested: the finer set
+
+        // Ground beside that reaches into this level from the one under it, or
+        // a ceiling from the one over it (see "Half corners" in SmoothShape):
+        // this side is hidden behind it, so the strip stops at its line —
+        // and where that line crosses the edge between two samples, there is
+        // a sample there too.
+        const cut = this._besideCut(sd, lx, ly, lz, e), c = this._cut;
+        const lo0 = c[0], dlo = c[1] - c[0], hi0 = c[2], dhi = c[3] - c[2];
 
         // Heights along the side; skip it entirely if it has no height anywhere.
-        const tH = this._stripT, bH = this._stripB;
-        let any = false;
-        for (let k = 0; k <= segs; k++) {
-            edgeSample(top, e, P[k], ev); tH[k] = ev[0];
-            edgeSample(bot, e, P[k], ev); bH[k] = 1 - ev[0];
-            if (tH[k] > bH[k]) any = true;
+        const P = this._stripP, tH = this._stripT, bH = this._stripB;
+        let n = 0, any = false, pa = 0, ta = 0, ba = 0;
+        const put = (p, t, b) => {
+            P[n] = p;
+            tH[n] = cut && t > hi0 + dhi * p ? hi0 + dhi * p : t;
+            bH[n] = cut && b < lo0 + dlo * p ? lo0 + dlo * p : b;
+            if (tH[n] > bH[n]) any = true;
+            n++;
+        };
+        for (let k = 0; k < S.length; k++) {
+            const p = S[k];
+            edgeSample(top, e, p, ev); const t = ev[0];
+            edgeSample(bot, e, p, ev); const b = 1 - ev[0];
+            if (cut && k > 0) {
+                const da = ba - (lo0 + dlo * pa), db = b - (lo0 + dlo * p);
+                const ea = ta - (hi0 + dhi * pa), eb = t - (hi0 + dhi * p);
+                let q1 = da * db < 0 ? da / (da - db) : NaN, q2 = ea * eb < 0 ? ea / (ea - eb) : NaN;
+                if (q1 > q2) { const q = q1; q1 = q2; q2 = q; }
+                if (q1 === q1) put(pa + (p - pa) * q1, ta + (t - ta) * q1, ba + (b - ba) * q1);
+                if (q2 === q2) put(pa + (p - pa) * q2, ta + (t - ta) * q2, ba + (b - ba) * q2);
+            }
+            put(p, t, b);
+            pa = p; ta = t; ba = b;
         }
-        if (any) this._strip(sink, sd, lx, ly, lz, P, P.length, bH, tH, true, id);
+        if (any) this._strip(sink, sd, lx, ly, lz, P, n, bH, tH, true, id);
+    }
+
+    /**
+     * The lines, along side `sd` of voxel (lx, ly, lz), of the ground in the
+     * column beside that leaves its own block into this level: its top rising
+     * from the level under (into this cell's neighbour, which is open), and a
+     * ceiling's bottom hanging from the level over. Into this._cut, as heights
+     * of this voxel at the edge's two ends — [under at a, at b, over at a, at
+     * b], ∓9 for none. Both are straight (a half corner's edges always are).
+     */
+    _besideCut(sd, lx, ly, lz, e) {
+        const c = this._cut, kind = this.kind;
+        c[0] = c[1] = -9; c[2] = c[3] = 9;
+        const nx = lx + sd.dx, nz = lz + sd.dz;
+        if (kind[this._read(nx, ly, nz)] !== KIND_EMPTY) return false;
+        const a = EDGE_A[e], b = EDGE_B[e];
+        const Xa = lx + CORNER_U[a], Za = lz + CORNER_V[a], Xb = lx + CORNER_U[b], Zb = lz + CORNER_V[b];
+        let any = false;
+        if (kind[this._read(nx, ly - 1, nz)] === KIND_MESH) {
+            const ha = this.field.corner(Xa, ly - 1, Za), hb = this.field.corner(Xb, ly - 1, Zb);
+            if (ha > 1 || hb > 1) { c[0] = ha - 1; c[1] = hb - 1; any = true; }
+        }
+        if (kind[this._read(nx, ly + 1, nz)] === KIND_MESH) {
+            const ha = this.flipped.corner(Xa, -2 - ly, Za), hb = this.flipped.corner(Xb, -2 - ly, Zb);
+            if (ha > 1 || hb > 1) { c[2] = 2 - ha; c[3] = 2 - hb; any = true; }
+        }
+        return any;
     }
 
     /**

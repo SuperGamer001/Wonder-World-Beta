@@ -1,7 +1,7 @@
 // Commands (engine/Commands.js): a line of chat beginning with "/" — read, checked
 // against who typed it, and done through what the world says it can do. Here
 // the world is a handful of functions that note what they were asked.
-import { CommandRunner, parseCommand, cleanChat, CHAT_MAX } from '../src/scripts/engine/Commands.js';
+import { CommandRunner, parseCommand, cleanChat, CHAT_MAX, parseSelector, entityMatches } from '../src/scripts/engine/Commands.js';
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -18,6 +18,14 @@ function world() {
             { id: 3, name: 'Bo', x: -8, y: 80, z: 8, owner: false },
         ],
         ops: new Set(), acts: [], said: [], told: [], hours: 9, weather: 'dynamic', mobs: [], blocks: [], kicked: [], pvp: true,
+        // The living mobs this game has (what /kill's selectors see), what was killed, and which filters the other games were sent.
+        herd: [
+            { id: 11, type: 'cow', x: 3, y: 70, z: 0, health: 10, tags: ['passive', 'land', 'grazing'] },
+            { id: 12, type: 'cow', x: 30, y: 70, z: 0, health: 4, tags: ['passive', 'land', 'hurt'] },
+            { id: 13, type: 'pig', x: 0, y: 70, z: 6, health: 10, tags: ['passive', 'land', 'fleeing'] },
+            { id: 14, type: 'pig', x: -50, y: 70, z: 0, health: null, tags: ['passive', 'land'] },   // another game's
+        ],
+        killed: [], elsewhere: [],
     };
     // Who a player is does not change with their name: an operator is kept by that.
     for (const p of w.people) p.key = 'k' + p.id;
@@ -34,6 +42,9 @@ function world() {
         setWeather: (id) => { w.weather = id; },
         mobs: () => ['cow', 'pig'],
         summon: (t, x, y, z) => { w.mobs.push([t, x, y, z]); return true; },
+        entities: () => w.herd.filter(m => !w.killed.includes(m.id)),
+        killMob: (id) => (w.killed.includes(id) ? false : (w.killed.push(id), true)),
+        killMobsElsewhere: (f) => { w.elsewhere.push(f); return 2; },
         hasItem: (id) => ['torch', 'wood_log', 'stone'].includes(id),
         setBlock: (x, y, z, name) => (['STONE', 'AIR'].includes(name) ? (w.blocks.push([x, y, z, name]), true) : false),
         seed: () => 4242,
@@ -151,6 +162,91 @@ function world() {
     check('an unknown command says so', w.as('Alex', '/dance') === true && /no command/.test(w.told.at(-1)[1]));
     check('… and one that is a property of every object is not a command', (w.as('Alex', '/constructor'), /no command/.test(w.told.at(-1)[1])) && (w.as('Alex', '/help toString'), /no command/.test(w.told.at(-1)[1])));
     check('a line that is not a command is not run', w.as('Alex', 'hello') === false);
+}
+
+// ── /kill and its selectors ──────────────────────────────────────────────────
+{
+    const sel = parseSelector('@e[type=!player, name="Big Al",limit=2]');
+    check('a selector is read, a quoted value keeping its comma-free spaces and a "!" kept',
+        sel.base === 'e' && sel.args.length === 3 && sel.args[0].join('=') === 'type=!player' && sel.args[1][1] === '"Big Al"', JSON.stringify(sel));
+    check('… and what is not one says so', typeof parseSelector('@x') === 'string' && typeof parseSelector('@e[type]') === 'string' && typeof parseSelector('e') === 'string');
+
+    const kills = (w) => w.acts.filter(a => a[1].k === 'kill').map(a => a[0]).sort().join();
+    let w = world();
+    w.as('Alex', '/kill @a');
+    check('@a is every player, the one who asked included', kills(w) === '1,2,3' && w.killed.length === 0 && /Alex killed themselves, Big Al and Bo/.test(w.said.at(-1)), w.said.at(-1));
+
+    w = world();
+    w.as('Alex', '/kill @p');
+    check('@p is the nearest player — whoever asked, as in Minecraft', kills(w) === '1' && /ended it all/.test(w.said.at(-1)));
+    w.as('Alex', '/kill @p[name=!Alex]');
+    check('… unless left out: then the next nearest', kills(w) === '1,3', kills(w));
+
+    w = world();
+    w.as('Alex', '/kill @r');
+    check('@r is one player at random', w.acts.length === 1 && [1, 2, 3].includes(w.acts[0][0]));
+
+    w = world();
+    w.as('Alex', '/kill @e[type=cow]');
+    check('@e[type=cow] is every cow, and nobody else', w.killed.sort().join() === '11,12' && w.acts.length === 0 && /Alex killed 2 × cow/.test(w.said.at(-1)), w.said.at(-1));
+    check('… and the other games are asked for theirs, with the same filter', w.elsewhere.length === 1 && w.elsewhere[0].types.join() === 'cow');
+    w.as('Alex', '/kill @e[distance=20..,type=!player]');
+    const sent = JSON.parse(JSON.stringify(w.elsewhere.at(-1)));
+    check('… an open range surviving the trip as JSON', entityMatches(sent, { type: 'pig', name: 'pig', x: -50, y: 70, z: 0, tags: [] }) && !entityMatches(sent, { type: 'pig', x: 0, y: 70, z: 6, tags: [] }), JSON.stringify(sent.dist));
+
+    w = world();
+    w.as('Alex', '/kill @e pig');
+    check('a mob after the selector is its type', w.killed.sort().join() === '13,14' && w.acts.length === 0 && /2 × pig/.test(w.said.at(-1)), w.said.at(-1));
+
+    w = world();
+    w.as('Alex', '/kill @e[type=!player,distance=..10]');
+    check('distance= is from whoever asked', w.killed.sort().join() === '11,13' && w.acts.length === 0 && /a cow and a pig|a pig and a cow/.test(w.said.at(-1)), w.said.at(-1));
+    w.as('Alex', '/kill @e[type=!player, distance=20..]');
+    check('… either way, and a selector with spaces inside is put back together', w.killed.sort().join() === '11,12,13,14', w.killed.join());
+
+    w = world();
+    w.as('Alex', '/kill @n[type=!player]');
+    check('@n is the nearest entity', w.killed.join() === '11' && w.elsewhere.length === 0);
+    w.as('Alex', '/kill @n');
+    check('… whoever asked, if nothing leaves them out', kills(w) === '1');
+
+    w = world();
+    w.as('Alex', '/kill @e tag=fleeing');
+    check('tag= says what a mob is doing', w.killed.join() === '13' && w.acts.length === 0);
+    w.as('Alex', '/kill @e[type=cow,health=..5]');
+    check('health= takes the weak ones (not another game\'s, whose health is not known here)', w.killed.join() === '13,12');
+    w.as('Alex', '/kill @e[type=!player,sort=furthest,limit=1]');
+    check('sort= and limit=', w.killed.at(-1) === 14 && w.killed.length === 3);
+
+    w = world();
+    w.as('Alex', '/kill @e[type=!player,x=0,y=60,z=0,dx=5,dy=20,dz=7]');
+    check('dx, dy, dz make a box from x, y, z', w.killed.sort().join() === '11,13', w.killed.join());
+
+    w = world();
+    w.as('Alex', '/kill @e');
+    check('@e is every player and every mob', kills(w) === '1,2,3' && w.killed.length === 4 && /killed themselves, Big Al, Bo, 2 × cow and 2 × pig/.test(w.said.at(-1)), w.said.at(-1));
+
+    w = world();
+    const before = w.told.length;
+    w.as('Alex', '/kill @e[type=dragon]'); w.as('Alex', '/kill @x'); w.as('Alex', '/kill @e[colour=red]');
+    w.as('Alex', '/kill @p[type=cow]'); w.as('Alex', '/kill @e[limit=0]'); w.as('Alex', '/kill @e cheese');
+    check('nonsense kills nothing and says why', w.acts.length === 0 && w.killed.length === 0 && w.told.length === before + 6
+        && /no mob "dragon"/.test(w.told[before][1]) && /players only/.test(w.told[before + 3][1]), w.told.slice(before).map(t => t[1]).join(' | '));
+    w.as('Alex', '/kill @e[type=cow,distance=..1]');
+    check('… and nothing matching says so, not "killed nothing"', w.killed.length === 0 && w.said.length === 0 && /other players/.test(w.told.at(-1)[1]), w.told.at(-1)[1]);
+
+    w = world();
+    w.as('Alex', '/kill Big Al');
+    check('a name with a space needs no quotes', kills(w) === '2' && /struck Big Al down/.test(w.said.at(-1)));
+    w.as('Alex', '/kill cow');
+    check('… and a mob\'s name for a player\'s says how to kill mobs', kills(w) === '2' && /@e\[type=cow\]/.test(w.told.at(-1)[1]));
+    w.as('Bo', '/kill @e');
+    check('… and only an operator may', w.killed.length === 0 && /operator/.test(w.told.at(-1)[1]));
+
+    // The filter is plain data: another game asks the same of the mobs it runs.
+    const f = { types: ['pig'], notTypes: [], names: [], notNames: [], tags: [], notTags: ['fleeing'], ox: 0, oy: 70, oz: 0, dist: [0, 100], health: null, box: null };
+    check('another game reads the filter the same way', entityMatches(JSON.parse(JSON.stringify(f)), { type: 'pig', name: 'pig', x: -50, y: 70, z: 0, tags: [] })
+        && !entityMatches(f, { type: 'pig', name: 'pig', x: 0, y: 70, z: 6, tags: ['fleeing'] }) && !entityMatches(f, { type: 'cow', x: 0, y: 70, z: 0 }));
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);

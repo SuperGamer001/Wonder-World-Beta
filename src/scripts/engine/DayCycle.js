@@ -43,8 +43,21 @@ const KEYS = [
 ];
 
 const MOON_COLOR = [0.62, 0.70, 0.92];   // direct moonlight tint
-const MOON_DIRECT = 0.32;                // moonlight strength relative to the sun's
+const MOON_DIRECT = 0.5;                 // moonlight strength relative to the sun's, under a full moon
 const GLOW_COLOR = [1.00, 0.46, 0.16];   // sunrise / sunset glow
+
+// How the moon's phase lights the night (the user, 2026-11-26: "during a full
+// moon it should be super bright, for a normal night at least, and during a
+// new moon really dark"). The night keys above are a night of a half moon;
+// deep in the night their sky light and sky colours are scaled from NEW_MOON_*
+// (no moon: starlight) to FULL_MOON_* (a full moon), by how much of the disc is
+// lit. Direct moonlight goes with the lit disc too, from nothing to MOON_DIRECT.
+// (The phase was a nudge of a few percent, which Eye Adaptation then evened out.)
+const NEW_MOON_LIGHT = 0.28, FULL_MOON_LIGHT = 1.75;   // the night's sky light
+const NEW_MOON_SKY = 0.3, FULL_MOON_SKY = 2.3;         // the night sky's colours (and the fog's)
+
+/** How a night of the moon lit `m` (0 new … 1 full) scales the half-moon night: k(new) … k(full). */
+const moonScale = (m, kNew, kFull) => kNew + (kFull - kNew) * m;
 
 function lerp3(out, a, b, t) {
     out[0] = a[0] + (b[0] - a[0]) * t;
@@ -103,7 +116,7 @@ export function newSkyState() {
         glow:    [0, 0, 0],    // sunrise/sunset glow colour × strength
         stars: 0,              // 0 by day … 1 at full night
         moonPhase: Math.PI,
-        moonLight: 1,          // 0.55 (new) … 1 (full)
+        moonLight: 1,          // how much of the moon's disc is lit: 0 (new) … 1 (full)
         night: 0,              // 0 day … 1 night — for anything that wants a simple switch
     };
 }
@@ -162,17 +175,24 @@ export class DayCycle {
         lerp3(out.sunColor, a.sun,     b.sun,     t);
 
         out.moonPhase = moonPhaseAngle(this.day);
-        out.moonLight = 0.55 + 0.45 * moonIllumination(this.day);
+        const m = moonIllumination(this.day);
+        out.moonLight = m;
 
-        // Moonlight is a touch brighter under a full moon.
-        const nightAmb = smoothstep(-0.02, -0.2, s) * (out.moonLight - 0.8) * 0.25;
-        out.ambient[0] += nightAmb; out.ambient[1] += nightAmb; out.ambient[2] += nightAmb * 1.3;
+        // The night is as light as the moon makes it (see NEW_MOON_LIGHT): from
+        // the end of twilight in, the sky light and the sky's colours are
+        // scaled from a moonless night's to a full moon's. A full moon's light
+        // is a little bluer.
+        const deep = smoothstep(-0.06, -0.24, s);
+        const kl = 1 + deep * (moonScale(m, NEW_MOON_LIGHT, FULL_MOON_LIGHT) - 1);
+        const ks = 1 + deep * (moonScale(m, NEW_MOON_SKY, FULL_MOON_SKY) - 1);
+        out.ambient[0] *= kl; out.ambient[1] *= kl; out.ambient[2] *= kl * (1 + 0.08 * deep * m);
+        for (let c = 0; c < 3; c++) { out.zenith[c] *= ks; out.horizon[c] *= ks; out.flat[c] *= ks; }
 
         // Direct light: the sun above the horizon, the moon when the sun is well
-        // below it. Both are zero where the source swaps (s = -0.02), so the
-        // swap is invisible.
+        // below it — as much as the moon is lit, none at all at a new moon. Both
+        // are zero where the source swaps (s = -0.02), so the swap is invisible.
         const sunUp  = smoothstep(-0.02, 0.14, s);
-        const moonUp = smoothstep(0.02, 0.18, -s) * MOON_DIRECT * out.moonLight;
+        const moonUp = smoothstep(0.02, 0.18, -s) * MOON_DIRECT * m;
         const useSun = s > -0.02;
         const src = useSun ? sun : out.moonDir;
         out.lightDir[0] = src[0]; out.lightDir[1] = src[1]; out.lightDir[2] = src[2];
@@ -186,7 +206,8 @@ export class DayCycle {
         const g = Math.exp(-(((s + 0.02) / 0.11) ** 2));
         out.glow[0] = GLOW_COLOR[0] * g; out.glow[1] = GLOW_COLOR[1] * g; out.glow[2] = GLOW_COLOR[2] * g;
 
-        out.stars = 1 - smoothstep(-0.2, -0.03, s);
+        // Stars: all of them on a moonless night, fewer in a full moon's light.
+        out.stars = (1 - smoothstep(-0.2, -0.03, s)) * (1 - 0.45 * m);
         out.night = 1 - smoothstep(-0.12, 0.05, s);
         return out;
     }

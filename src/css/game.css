@@ -855,11 +855,17 @@ kbd.pad { border-radius: 1vw; border-bottom-width: var(--line); background: var(
     0%   { opacity: 1; background: repeating-conic-gradient(rgba(255, 0, 0, 0.18) 0deg 6deg, transparent 6deg 18deg) center/cover; }
     100% { opacity: 0; }
 }
+/* The camera inside a block: the block, dark, over the world — and under
+   everything else, the HUD, the chat, "Click to play" and every menu, which
+   it used to cover (z-index 140, above the HUD, at full brightness), leaving a
+   screen of one texture and nothing to read or aim by. z-index 0 and before
+   #gameUI in the page: drawn just over the canvas. world.js lays the dark
+   over the texture (SUFFOCATE_DARK). */
 #suffocateOverlay {
     position: absolute;
     inset: 0;
     pointer-events: none;
-    z-index: 140;                       /* above the HUD, below every menu (550+) */
+    z-index: 0;
     background-repeat: repeat;
     background-size: 178vmin 178vmin;   /* tiled block texture */
     image-rendering: pixelated;

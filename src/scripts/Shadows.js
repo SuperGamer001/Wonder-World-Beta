@@ -23,6 +23,8 @@
  *     box, so a step is invisible
  *   • world.js calls invalidate() with the box of each chunk it installs or
  *     removes; only those inside the shadow box count
+ * and a redraw is spread over REDRAW_PARTS frames into a second map, which
+ * takes the first one's place when it is done (see REDRAW_PARTS).
  * Mobs move every frame, so while any stand inside the box their shadows are
  * drawn each frame over a copy of the terrain depth (`target`). Only the
  * patches of that copy a mob was drawn into are put back from the terrain map
@@ -66,6 +68,13 @@ const LIGHT_BACK = 250;
 // the box reaches far along the light — and a new chunk's shadow a quarter of
 // a second late is invisible. Moving the box or the light redraws at once.
 const TERRAIN_REDRAW_MIN = 0.25;
+// A redraw is spread over this many frames, a quarter of the chunks each (in
+// a chequer of two by two), into a second map, while the one before is still
+// shown; then the two swap. In one frame, at render distance 16 with shadows
+// on High, it was hundreds of whole chunks into a 3072² map — and the light is
+// re-aimed every second or so while the sun moves, so the frame rate dipped
+// that often. An edit beside the player, and the first map, are drawn at once.
+const REDRAW_PARTS = 4;
 
 // size: shadow map resolution. radius: shadowed distance around the player,
 // in blocks. pcf: soft-edge kernel radius (0 = one hard tap, 1 = 3×3).
@@ -116,8 +125,12 @@ function depthTarget(size) {
         depthBuffer: true,
         depthTexture: new THREE.DepthTexture(size, size),
     });
-    t.depthTexture.minFilter = THREE.NearestFilter;
-    t.depthTexture.magFilter = THREE.NearestFilter;
+    // Read through a comparison sampler (sampler2DShadow in SHADOW_GLSL): each
+    // read compares four texels with the fragment's depth and blends the four
+    // answers, so four reads give a smoother edge than nine plain ones did.
+    t.depthTexture.minFilter = THREE.LinearFilter;
+    t.depthTexture.magFilter = THREE.LinearFilter;
+    t.depthTexture.compareFunction = THREE.LessEqualCompare;
     return t;
 }
 
@@ -127,13 +140,30 @@ export class ShadowMapper {
         this.renderer = renderer;
         this.level    = 'off';
         this.config   = null;
-        this.terrain  = null;   // terrain depth, redrawn only when it changes
+        this.terrain  = null;   // terrain depth, redrawn only when it changes — the map shown
+        this._back    = null;   // … the next one, while it is being drawn (REDRAW_PARTS)
         this.target   = null;   // terrain + mobs, redrawn each frame there are mobs
-        // (camera) => void, called with the aimed shadow camera just before the
-        // terrain pass, to show only what it can see (world.js culls chunks).
+        // (camera, part, parts) => void, called with the aimed shadow camera
+        // just before each terrain pass, to show only what it can see — and of
+        // that only `part` of `parts` (a redraw spread over frames): world.js
+        // culls chunks.
         this.onCull   = null;
+        this.notMoving = [];   // what holds only terrain, left out of the mobs' pass (world.js: the chunk group)
 
-        this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 2 * LIGHT_BACK);
+        // What a map was drawn for: its camera, the light's axes then, the box
+        // centre in them, and its matrix — for the map shown, and for the one
+        // being drawn (null between redraws), which takes its place when done.
+        const view = () => ({
+            cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 2 * LIGHT_BACK),
+            right: new THREE.Vector3(), up: new THREE.Vector3(),
+            x: NaN, y: NaN, matrix: new THREE.Matrix4(), part: 0, parts: 1,
+        });
+        this._shown = view();
+        this._spare = view();
+        this._build = null;
+        this._shownValid = false;   // a map has been drawn for this level
+        this._urgent = false;       // the next redraw is wanted at once (an edit beside the player)
+        this.camera = this._shown.cam;
 
         // Direction toward the light and the light-space axes (see setLightDir).
         this.dir    = SUN_DIR.clone();
@@ -180,6 +210,13 @@ export class ShadowMapper {
             uShadowFade:       { value: 2 },                              // map units → fractions of the radius
             uSunDir:           { value: SUN_DIR.clone() },
         };
+        // What the shadow sampler reads while there is no map (shadows off, or
+        // none drawn yet). A shadow sampler may only read a depth texture that
+        // is compared as it is read: left null, three.js binds its plain
+        // placeholder, and WebGL refuses every chunk draw that has the sampler.
+        this._none = depthTarget(1);
+        renderer.initRenderTarget(this._none);
+        this.uniforms.uShadowMap.value = this._none.depthTexture;
 
         this.depthMaterial = new THREE.ShaderMaterial({
             glslVersion:    THREE.GLSL3,
@@ -226,9 +263,9 @@ export class ShadowMapper {
      */
     invalidate(box = null, urgent = false) {
         if (!box) { this._dirty = true; return; }
-        if (this._dirty || (this._stale && !urgent)) return;
+        if ((this._dirty && (this._urgent || !urgent)) || (this._stale && !urgent)) return;
         if (!this._frustumValid || this._frustum.intersectsBox(box)) {
-            if (urgent) this._dirty = true; else this._stale = true;
+            if (urgent) { this._dirty = true; this._urgent = true; } else this._stale = true;
         }
     }
 
@@ -238,17 +275,24 @@ export class ShadowMapper {
         this.config = config;
         if (this.terrain && (!config || this.terrain.width !== config.size)) {
             this.terrain.dispose();
+            this._back?.dispose();
             this.target?.dispose();
-            this.terrain = this.target = null;
+            this.terrain = this._back = this.target = null;
         }
-        if (config && !this.terrain) this.terrain = depthTarget(config.size);
+        if (config && !this.terrain) { this.terrain = depthTarget(config.size); this._back = depthTarget(config.size); }
         this._dirty = true;
+        this._build = null;
+        this._shownValid = false;
         this._targetStale = true;
         this._rectCount = 0;
 
         const u = this.uniforms;
         u.uShadowOn.value  = config ? 1 : 0;
-        u.uShadowMap.value = this.terrain?.depthTexture ?? null;
+        // Not the new map's texture yet: nothing has been drawn into it, and
+        // until something is three.js binds its plain placeholder for it (see
+        // _none). update() points the sampler at the map once there is one —
+        // which at night, with no direct light, is not until morning.
+        u.uShadowMap.value = this._none.depthTexture;
         if (config) {
             const { half } = this._box();
             u.uShadowTexel.value      = 1 / config.size;
@@ -298,13 +342,11 @@ export class ShadowMapper {
         const x = Math.round(px / step) * step;
         const y = Math.round(py / step) * step;
         const d = Math.round(pd / step) * step;
+        // (What is being drawn, if anything, or else what was last asked for.)
         const drawn = this._drawn;
         if (x !== drawn.x || y !== drawn.y || d !== drawn.d) this._dirty = true;
         const now = performance.now() / 1000;
         if (this._stale && now - this._drawnAt >= TERRAIN_REDRAW_MIN) this._dirty = true;
-
-        // Where the player is in the map, for the fade at the edge of the shadows.
-        this.uniforms.uShadowFocus.value.set(0.5 + (px - x) / (2 * half), 0.5 + (py - y) / (2 * half));
 
         const r = this.renderer;
         const prevTarget = r.getRenderTarget();
@@ -313,14 +355,24 @@ export class ShadowMapper {
         scene.background = null;
         scene.fog = null;
         scene.overrideMaterial = this.depthMaterial;
-        const cam = this.camera;
 
-        if (this._dirty) {
+        // A new map is wanted: begin it, unless one is on its way — then it
+        // waits for that, unless it is wanted now (an edit beside the player).
+        // With no map to show meanwhile, or wanted now, it is drawn whole at once.
+        if (this._dirty && (!this._build || this._urgent)) {
             this._dirty = false;
             this._stale = false;
             this._drawnAt = now;
             this.redraws++;
             drawn.x = x; drawn.y = y; drawn.d = d;
+            const v = this._build ?? this._spare;
+            this._build = v;
+            v.part = 0;
+            v.parts = this._shownValid && !this._urgent ? REDRAW_PARTS : 1;
+            this._urgent = false;
+            v.right.copy(this._right); v.up.copy(this._up);
+            v.x = x; v.y = y;
+            const cam = v.cam;
             const c = this._c.copy(this._right).multiplyScalar(x)
                 .addScaledVector(this._up, y).addScaledVector(this.dir, d);
             cam.left = -half; cam.right = half; cam.top = half; cam.bottom = -half;
@@ -334,20 +386,38 @@ export class ShadowMapper {
             this._m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
             this._frustum.setFromProjectionMatrix(this._m, cam.coordinateSystem, cam.reversedDepth);
             this._frustumValid = true;
-            this.uniforms.uShadowMatrix.value.copy(this._bias).multiply(this._m);
-
-            this.onCull?.(cam);
-            cam.layers.set(SHADOW_LAYER);
-            r.setRenderTarget(this.terrain);
-            r.clear();
-            r.render(scene, cam);
-            this._targetStale = true;   // the copy the mobs are drawn over is out of date
+            v.matrix.copy(this._bias).multiply(this._m);
         }
+
+        // This frame's part of the map on its way; the last part puts it in
+        // the place of the one shown.
+        if (this._build) {
+            const v = this._build;
+            this.onCull?.(v.cam, v.part, v.parts);
+            v.cam.layers.set(SHADOW_LAYER);
+            r.setRenderTarget(this._back);
+            if (v.part === 0) r.clear();
+            r.autoClear = false;
+            r.render(scene, v.cam);
+            if (++v.part >= v.parts) {
+                const t = this.terrain; this.terrain = this._back; this._back = t;
+                this._spare = this._shown; this._shown = v; this._build = null;
+                this.camera = v.cam;
+                this.uniforms.uShadowMatrix.value.copy(v.matrix);
+                this._shownValid = true;
+                this._targetStale = true;   // the copy the mobs are drawn over is out of date
+            }
+        }
+
+        // Where the player is in the map shown, for the fade at the edge of the shadows.
+        const s = this._shown;
+        this.uniforms.uShadowFocus.value.set(0.5 + (center.dot(s.right) - s.x) / (2 * half), 0.5 + (center.dot(s.up) - s.y) / (2 * half));
+        const cam = s.cam;
 
         // Where this frame's mobs fall in the map: the patches to draw them
         // into, and to put back before the next frame's.
         const had = this._rectCount;
-        const next = this._casterRects(casters, x, y, half);
+        const next = this._casterRects(casters, s, half);
         // Take last frame's mobs out of the copy again.
         if (had > 0 && !this._targetStale && !this._restore(had)) this._targetStale = true;
         this._rectCount = 0;
@@ -367,11 +437,16 @@ export class ShadowMapper {
             r.setRenderTarget(this.target);
             r.autoClear = false;
             cam.layers.set(SHADOW_DYNAMIC_LAYER);
+            // Nothing of the terrain is drawn in this pass: whatever holds it
+            // (`notMoving`: world.js's chunk group) is left out whole, rather
+            // than every chunk mesh in it looked at and turned away, every frame.
+            for (const g of this.notMoving) { g.userData.wasVisible = g.visible; g.visible = false; }
             r.render(scene, cam);
+            for (const g of this.notMoving) g.visible = g.userData.wasVisible;
             this.uniforms.uShadowMap.value = this.target.depthTexture;
         } else {
-            // No mob in the box: the terrain map as it is.
-            this.uniforms.uShadowMap.value = this.terrain.depthTexture;
+            // No mob in the box: the terrain map as it is (once there is one).
+            this.uniforms.uShadowMap.value = this._shownValid ? this.terrain.depthTexture : this._none.depthTexture;
         }
 
         r.autoClear = prevAutoClear;
@@ -384,10 +459,10 @@ export class ShadowMapper {
     /**
      * The patch of the map each of `casters` can be drawn into, into
      * _nextRects (x0, y0, x1, y1 in texels); returns how many. A sphere seen
-     * along the light is a circle of its own radius. `x`, `y`: the centre of
-     * the box the map was drawn for, in light space.
+     * along the light is a circle of its own radius. `view`: what the map was
+     * drawn for — the light's axes then, and the box centre in them.
      */
-    _casterRects(casters, x, y, half) {
+    _casterRects(casters, view, half) {
         const count = casters?.count ?? 0;
         if (count === 0) return 0;
         if (this._nextRects.length < count * 4) {
@@ -399,7 +474,7 @@ export class ShadowMapper {
             this._nextRects = new Int32Array(count * 8);
         }
         const size = this.config.size, k = size / (2 * half);
-        const R = this._right, U = this._up, out = this._nextRects, d = casters.data;
+        const R = view.right, U = view.up, x = view.x, y = view.y, out = this._nextRects, d = casters.data;
         let n = 0;
         for (let i = 0; i < count * 4; i += 4) {
             const cx = (d[i] * R.x + d[i + 1] * R.y + d[i + 2] * R.z - x) * k + size * 0.5;
@@ -443,8 +518,10 @@ export class ShadowMapper {
 
     dispose() {
         this.terrain?.dispose();
+        this._back?.dispose();
         this.target?.dispose();
-        this.terrain = this.target = null;
+        this.terrain = this._back = this.target = null;
+        this._none.dispose();
         this.depthMaterial.dispose();
     }
 }
@@ -455,7 +532,7 @@ export class ShadowMapper {
  * uniforms above. uSunDir is the current light direction (sun or moon).
  */
 export const SHADOW_GLSL = `
-uniform sampler2D uShadowMap;
+uniform highp sampler2DShadow uShadowMap;
 uniform mat4  uShadowMatrix;
 uniform float uShadowOn;
 uniform float uShadowTexel;
@@ -480,16 +557,18 @@ float sunShadow(vec3 n) {
     vec2 e = abs(p.xy - uShadowFocus) * uShadowFade;
     float fade = smoothstep(0.8, 1.0, max(e.x, e.y));
     if (fade >= 1.0) return 1.0;
-    float lit = 0.0, taps = 0.0;
-    for (int i = -1; i <= 1; i++) {
-        for (int j = -1; j <= 1; j++) {
-            if (abs(i) > uShadowPcf || abs(j) > uShadowPcf) continue;
-            float d = texture(uShadowMap, p.xy + vec2(float(i), float(j)) * uShadowTexel).r;
-            lit += p.z - 0.0005 <= d ? 1.0 : 0.0;
-            taps += 1.0;
-        }
+    // Each read is the comparison sampler's: four texels compared and blended
+    // (bilinear PCF). With PCF on, four of them half a texel apart cover the
+    // same 3 × 3 texels the nine plain reads did, weighted as a tent — a
+    // smoother edge for under half the reads.
+    float z = p.z - 0.0005;
+    float lit;
+    if (uShadowPcf == 0) lit = texture(uShadowMap, vec3(p.xy, z));
+    else {
+        float h = 0.5 * uShadowTexel;
+        lit = 0.25 * (texture(uShadowMap, vec3(p.xy + vec2(-h, -h), z)) + texture(uShadowMap, vec3(p.xy + vec2(h, -h), z))
+                    + texture(uShadowMap, vec3(p.xy + vec2(-h, h), z)) + texture(uShadowMap, vec3(p.xy + vec2(h, h), z)));
     }
-    lit /= taps;
     return mix(lit, 1.0, fade);
 }
 `;

@@ -61,8 +61,24 @@ const deg = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b
     }
     check('sky colours are finite and non-negative all day', finite);
     check('noon is full brightness', Math.abs(dayMax - 1) < 0.02, dayMax.toFixed(3));
-    check('night is dark but playable', nightMin > 0.12 && nightMin < 0.3, nightMin.toFixed(3));
+    check('night is dark but not black', nightMin > 0.03 && nightMin < 0.4, nightMin.toFixed(3));
     check('direct light never jumps (sun/moon handover is invisible)', jump < 0.005, jump.toFixed(4));
+
+    // The moon's phase lights the night: a full moon bright (for a night), a
+    // new moon really dark, with no moonlight at all.
+    const night = (day) => { const c = new DayCycle(); c.fromJSON({ time: 0, day }); return c.sample(newSkyState()); };
+    const full = night(0), half = night(2), none = night(4);
+    const lit = (q) => 0.5 * lum(q.ambient) + 0.5 * lum(q.direct);   // a flat top under the moon, roughly
+    check('a full moon\'s night is bright for a night', lum(full.ambient) > 0.25 && lum(full.direct) > 0.25, `sky light ${lum(full.ambient).toFixed(3)}, moonlight ${lum(full.direct).toFixed(3)}`);
+    check('a new moon\'s night is really dark, with no moonlight', lum(none.ambient) < 0.07 && lum(none.direct) === 0 && none.directStrength === 0,
+          `sky light ${lum(none.ambient).toFixed(3)}, moonlight ${lum(none.direct)}`);
+    check('a full moon lights the night many times what a new moon does, a half moon between', lit(full) / lit(none) > 6 && lit(half) > lit(none) && lit(half) < lit(full),
+          `${(lit(full) / lit(none)).toFixed(1)}×; half moon ${lit(half).toFixed(3)}`);
+    check('the sky is lighter under a full moon, and the stars fewer', lum(full.zenith) > 4 * lum(none.zenith) && full.stars < none.stars,
+          `zenith ${lum(full.zenith).toFixed(4)} / ${lum(none.zenith).toFixed(4)}, stars ${full.stars.toFixed(2)} / ${none.stars.toFixed(2)}`);
+    // By day the moon changes nothing.
+    const noonOf = (day) => { const c = new DayCycle(); c.fromJSON({ time: 0.5, day }); return lum(c.sample(newSkyState()).ambient); };
+    check('by day the moon\'s phase changes nothing', noonOf(0) === noonOf(4));
     d.time = 5.9 / 24; d.sample(s);
     check('the moon lights the world before dawn', s.lightDir[1] > 0 && s.directStrength >= 0);
 

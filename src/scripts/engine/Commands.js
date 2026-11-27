@@ -30,6 +30,11 @@
  *   hours() / setHours(h)     the time of day, 0 … 24
  *   weathers() → [id];  setWeather(id)      ('dynamic' is always one of them)
  *   mobs() → [type];    summon(type, x, y, z) → boolean
+ *   entities() → [{ id, type, x, y, z, health, tags }]   the living mobs this game has
+ *                             (health null where it is not known: another game runs it)
+ *   killMob(id) → boolean     kill one of them, as a blow would (it drops what it would)
+ *   killMobsElsewhere(filter) → number   ask every other game to kill the mobs it runs
+ *                             that `filter` takes in (entityMatches); how many were asked
  *   hasItem(id) → boolean
  *   setBlock(x, y, z, NAME) → boolean
  *   seed() → number
@@ -66,6 +71,115 @@ const clock = (h) => {
 };
 const title = (s) => s.replace(/_/g, ' ');
 
+// ── Target selectors ─────────────────────────────────────────────────────────
+//
+// As Minecraft writes them: @a every player, @p the nearest player, @r a
+// player at random, @e every entity (players and mobs), @n the nearest
+// entity, @s whoever asked — each with arguments in brackets if wanted,
+// @e[type=cow,distance=..10,limit=3,sort=nearest]. "Nearest" is to where the
+// command is run from, so @p and @n are whoever asked unless the arguments
+// leave them out (@n[type=!player]), as in Minecraft.
+
+const SELECTORS = {
+    a: { players: true, sort: 'arbitrary', limit: Infinity },
+    p: { players: true, sort: 'nearest', limit: 1 },
+    r: { players: true, sort: 'random', limit: 1 },
+    e: { players: false, sort: 'arbitrary', limit: Infinity },
+    n: { players: false, sort: 'nearest', limit: 1 },
+    s: { self: true, sort: 'arbitrary', limit: 1 },
+};
+const SELECTOR_LIST = '@a, @e, @p, @r, @n or @s';
+const SORTS = ['nearest', 'furthest', 'random', 'arbitrary'];
+const ARGS = 'type, name, tag, distance, health, x, y, z, dx, dy, dz, limit, sort';
+
+/**
+ * What `tag=` can ask about a mob (Minecraft's tags are its scoreboard's; here
+ * they are what the mob is and what it is doing): its kind's behaviour
+ * (passive, defensive), where it lives (aquatic, land), and whether it is
+ * running for its life (fleeing), coming for someone (angry), grazing, or hurt.
+ * A player has none of them.
+ */
+export const MOB_TAGS = ['passive', 'defensive', 'aquatic', 'land', 'fleeing', 'angry', 'grazing', 'hurt'];
+
+/**
+ * "10", "..10", "5..", "5..10" → [min, max]; null if it is none of those. An
+ * open end is ±1e12, not ±Infinity: a filter goes to other games as JSON,
+ * which writes Infinity as null.
+ */
+const OPEN = 1e12;
+function range(text) {
+    const m = /^(-?\d+(?:\.\d+)?)?(\.\.)?(-?\d+(?:\.\d+)?)?$/.exec(String(text).trim());
+    if (!m || (m[1] === undefined && m[3] === undefined)) return null;
+    if (!m[2]) return [Number(m[1]), Number(m[1])];
+    const r = [m[1] === undefined ? -OPEN : Number(m[1]), m[3] === undefined ? OPEN : Number(m[3])];
+    return r[0] <= r[1] ? r : null;
+}
+
+const unquote = (v) => (v.length >= 2 && v[0] === '"' && v.at(-1) === '"' ? v.slice(1, -1) : v);
+const named = (s) => String(s ?? '').toLowerCase().replace(/_/g, ' ');
+
+/** "a=1, b="x, y"" → ['a=1', 'b="x, y"']: split at the commas outside quotes. */
+function splitArgs(s) {
+    const out = [];
+    let cur = '', quoted = false;
+    for (const ch of s) {
+        if (ch === '"') quoted = !quoted;
+        if (ch === ',' && !quoted) { out.push(cur); cur = ''; } else cur += ch;
+    }
+    out.push(cur);
+    return out.map(a => a.trim()).filter(Boolean);
+}
+
+/**
+ * A target selector read: "@e[type=cow,limit=2]" → { base: 'e', args: [['type', 'cow'], ['limit', '2']] }
+ * (a value keeps its "!" in front, if it has one). A string says what is wrong.
+ */
+export function parseSelector(text) {
+    const m = /^@([a-z])(?:\[([^\]]*)\])?$/i.exec(String(text).trim());
+    if (!m) return `"${text}" is not a selector: ${SELECTOR_LIST}, with [arguments] after it if wanted.`;
+    const base = m[1].toLowerCase();
+    if (!Object.hasOwn(SELECTORS, base)) return `There is no selector "@${base}": ${SELECTOR_LIST}.`;
+    const args = [];
+    for (const part of splitArgs(m[2] ?? '')) {
+        const eq = part.indexOf('=');
+        if (eq < 1) return `"${part}" should be argument=value (${ARGS}).`;
+        args.push([part.slice(0, eq).trim().toLowerCase(), part.slice(eq + 1).trim()]);
+    }
+    return { base, args };
+}
+
+/**
+ * Whether an entity is one a selector's filter takes in. The filter is plain
+ * data (CommandRunner._filter), so another game can be sent it and ask the
+ * same of the mobs it runs. An entity: { type ('player' or the mob's), name,
+ * x, y, z, health (null: not known), tags }.
+ */
+export function entityMatches(f, e) {
+    if (!f || !e) return false;
+    const types = f.types ?? [], names = f.names ?? [], tags = e.tags ?? [];
+    if (types.length && !types.includes(e.type)) return false;
+    if ((f.notTypes ?? []).includes(e.type)) return false;
+    const name = named(e.name);
+    if (names.some(n => named(n) !== name)) return false;
+    if ((f.notNames ?? []).some(n => named(n) === name)) return false;
+    if (!(f.tags ?? []).every(t => tags.includes(t)) || (f.notTags ?? []).some(t => tags.includes(t))) return false;
+    if (f.health && !(e.health >= f.health[0] && e.health <= f.health[1])) return false;
+    if (f.dist) {
+        const d = Math.hypot(e.x - f.ox, e.y - f.oy, e.z - f.oz);
+        if (!(d >= f.dist[0] && d <= f.dist[1])) return false;
+    }
+    if (f.box) {
+        const [x0, y0, z0, x1, y1, z1] = f.box;
+        if (!(e.x >= x0 && e.x <= x1 && e.y >= y0 && e.y <= y1 && e.z >= z0 && e.z <= z1)) return false;
+    }
+    return true;
+}
+
+/** "a cow", "3 × cow" */
+const counted = (n, type) => (n === 1 ? `${/^[aeiou]/.test(type) ? 'an' : 'a'} ${title(type)}` : `${n} × ${title(type)}`);
+/** ['a', 'b', 'c'] → "a, b and c" */
+const listed = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`);
+
 export class CommandRunner {
     constructor(api) {
         this.api = api;
@@ -86,7 +200,8 @@ export class CommandRunner {
             tp:        c('/tp <player>  ·  /tp <x> <y> <z>  ·  /tp <who> <player>  ·  /tp <who> <x> <y> <z>', 'Move a player. "~" is where they are now: ~ ~10 ~ is ten blocks up.', true, this._tp),
             give:      c('/give <item> [count] [player]', 'Hand a player some of an item.', true, this._give),
             heal:      c('/heal [player]', 'Make a player well, fed and rested.', true, this._heal),
-            kill:      c('/kill [player]', 'Kill a player.', true, this._kill),
+            kill:      c('/kill [player|@a|@e|@p|@r|@n|@s][arguments] [mob|tag …]',
+                'Kill players or mobs. @e[type=cow,distance=..20] is every cow within 20 blocks; /kill @e pig is every pig. Arguments: ' + ARGS + '. Tags: ' + MOB_TAGS.join(', ') + '.', true, this._kill),
             summon:    c('/summon <mob> [count]', 'Bring mobs to where you stand.', true, this._summon),
             setblock:  c('/setblock <x> <y> <z> <block>', 'Put a block somewhere ("air" removes one).', true, this._setblock),
         };
@@ -144,6 +259,122 @@ export class CommandRunner {
         const x = this._coord(args[0], at.x), y = this._coord(args[1], at.y), z = this._coord(args[2], at.z);
         if (![x, y, z].every(Number.isFinite) || Math.abs(x) > 2e6 || Math.abs(z) > 2e6 || y < -200 || y > 2000) return null;
         return { x, y, z };
+    }
+
+    /**
+     * A selector's arguments as a filter (plain data: see entityMatches), with
+     * how many to take and in what order. `at`: where the command is run from.
+     * A string says what is wrong.
+     */
+    _filter(base, args, at) {
+        const mobs = this.api.mobs(), sel = SELECTORS[base];
+        const f = { types: [], notTypes: [], names: [], notNames: [], tags: [], notTags: [], ox: at.x, oy: at.y, oz: at.z, dist: null, health: null, box: null };
+        let sort = sel.sort, limit = sel.limit;
+        const vol = {};
+        for (const [key, raw] of args) {
+            const neg = raw.startsWith('!'), v = unquote(neg ? raw.slice(1).trim() : raw);
+            switch (key) {
+                case 'type': {
+                    const t = v.toLowerCase().replace(/^minecraft:/, '');
+                    if (t !== 'player' && !mobs.includes(t)) return `There is no mob "${v}". Types: player, ${mobs.join(', ')}.`;
+                    (neg ? f.notTypes : f.types).push(t);
+                    break;
+                }
+                case 'name':
+                    if (!v) return 'name= wants a name.';
+                    (neg ? f.notNames : f.names).push(v);
+                    break;
+                case 'tag': {
+                    const t = v.toLowerCase();
+                    if (!MOB_TAGS.includes(t)) return `There is no tag "${v}". Tags: ${MOB_TAGS.join(', ')}.`;
+                    (neg ? f.notTags : f.tags).push(t);
+                    break;
+                }
+                case 'distance': case 'health': {
+                    const r = neg ? null : range(v);
+                    if (!r) return `${key}= wants a number or a range: 10, ..10, 5.., 5..10.`;
+                    if (key === 'distance' && r[0] < 0 && r[0] !== -OPEN) return 'A distance cannot be less than nothing.';
+                    f[key === 'distance' ? 'dist' : 'health'] = r;
+                    break;
+                }
+                case 'x': case 'y': case 'z': {
+                    const n = this._coord(v, at[key]);
+                    if (neg || !Number.isFinite(n)) return `${key}= wants a number.`;
+                    f['o' + key] = n;
+                    break;
+                }
+                case 'dx': case 'dy': case 'dz': {
+                    const n = v.trim() === '' ? NaN : Number(v);
+                    if (neg || !Number.isFinite(n)) return `${key}= wants a number.`;
+                    vol[key] = n;
+                    break;
+                }
+                case 'limit': {
+                    const n = Number(v);
+                    if (neg || !Number.isInteger(n) || n < 1) return 'limit= wants a whole number, 1 or more.';
+                    if (sel.self) return '@s is only ever whoever asked: it takes no limit.';
+                    limit = n;
+                    break;
+                }
+                case 'sort': {
+                    const s = v.toLowerCase();
+                    if (neg || !SORTS.includes(s)) return `sort= is ${SORTS.join(', ')}.`;
+                    if (sel.self) return '@s is only ever whoever asked: it takes no sort.';
+                    sort = s;
+                    break;
+                }
+                default:
+                    return `There is no selector argument "${key}". Arguments: ${ARGS}.`;
+            }
+        }
+        if (sel.players && f.types.some(t => t !== 'player')) return `@${base} picks players only: @e or @n picks mobs.`;
+        // A box from x, y, z out by dx, dy, dz (one block more each way it reaches, as in Minecraft).
+        if (vol.dx !== undefined || vol.dy !== undefined || vol.dz !== undefined) {
+            const [dx, dy, dz] = [vol.dx ?? 0, vol.dy ?? 0, vol.dz ?? 0];
+            f.box = [Math.min(f.ox, f.ox + dx), Math.min(f.oy, f.oy + dy), Math.min(f.oz, f.oz + dz),
+                Math.max(f.ox, f.ox + dx) + 1, Math.max(f.oy, f.oy + dy) + 1, Math.max(f.oz, f.oz + dz) + 1];
+        }
+        return { f, sort, limit };
+    }
+
+    /**
+     * Who and what a selector means: { list, f, every } — the entities, the
+     * filter they were picked by, and whether it takes in every one that
+     * matches (no limit), so that other games may be asked for theirs. `extra`:
+     * words after the selector — a mob ("cow"), "player", a tag ("fleeing"),
+     * or argument=value — each as if it were one more argument in the brackets.
+     */
+    _select(actor, text, extra = []) {
+        const sel = parseSelector(text);
+        if (typeof sel === 'string') return sel;
+        for (const word of extra) {
+            const eq = word.indexOf('='), w = word.toLowerCase();
+            if (eq > 0) sel.args.push([w.slice(0, eq), word.slice(eq + 1)]);
+            else if (w === 'player' || w === 'players') sel.args.push(['type', 'player']);
+            else if (this.api.mobs().includes(w)) sel.args.push(['type', w]);
+            else if (MOB_TAGS.includes(w)) sel.args.push(['tag', w]);
+            else return `"${word}" is not a mob, a tag or argument=value. Mobs: ${this.api.mobs().join(', ')}. Tags: ${MOB_TAGS.join(', ')}.`;
+        }
+        const me = this._target(actor);
+        const read = this._filter(sel.base, sel.args, me);
+        if (typeof read === 'string') return read;
+        const { f, sort, limit } = read, def = SELECTORS[sel.base];
+
+        const players = this.api.players().map(p => ({ ...p, type: 'player', player: true, health: null, tags: [] }));
+        let list = def.self ? players.filter(p => p.id === actor.id) : players;
+        if (!def.players && !def.self) {
+            for (const m of this.api.entities?.() ?? []) list.push({ ...m, name: m.type, player: false, tags: m.tags ?? [] });
+        }
+        list = list.filter(e => entityMatches(f, e));
+
+        const d2 = (e) => (e.x - f.ox) ** 2 + (e.y - f.oy) ** 2 + (e.z - f.oz) ** 2;
+        if (sort === 'nearest') list.sort((a, b) => d2(a) - d2(b));
+        else if (sort === 'furthest') list.sort((a, b) => d2(b) - d2(a));
+        else if (sort === 'random') {
+            for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
+        }
+        if (list.length > limit) list.length = limit;
+        return { list, f, every: limit === Infinity && !def.players && !def.self };
     }
 
     // ── The commands ──────────────────────────────────────────────────────────
@@ -303,11 +534,45 @@ export class CommandRunner {
         this.api.announce(`${actor.name} healed ${p.id === actor.id ? 'themselves' : p.name}.`);
     }
 
-    _kill(actor, [name]) {
-        const p = this._target(actor, name);
-        if (!p) return;
-        this.api.act(p.id, { k: 'kill' });
-        this.api.announce(p.id === actor.id ? `${actor.name} ended it all.` : `${actor.name} struck ${p.name} down.`);
+    _kill(actor, args) {
+        if (!args.length || args[0][0] !== '@') {
+            // A player by name (a name with spaces may come in quotes, or not).
+            const name = args.length ? args.join(' ') : undefined;
+            const p = (name && this._player(name)) || this._target(actor, args[0]);
+            if (!p) {
+                if (args.length && this.api.mobs().includes(args[0].toLowerCase())) this.api.reply(actor, `To kill every ${args[0].toLowerCase()}: /kill @e[type=${args[0].toLowerCase()}]`);
+                return;
+            }
+            this.api.act(p.id, { k: 'kill' });
+            this.api.announce(p.id === actor.id ? `${actor.name} ended it all.` : `${actor.name} struck ${p.name} down.`);
+            return;
+        }
+        // A selector split at its spaces ("@e[type=cow, limit=2]") is put back together.
+        let text = args[0], i = 1;
+        const open = (s) => (s.match(/\[/g) ?? []).length > (s.match(/\]/g) ?? []).length;
+        while (open(text) && i < args.length) text += ' ' + args[i++];
+        const got = this._select(actor, text, args.slice(i));
+        if (typeof got === 'string') return void this.api.reply(actor, got);
+
+        const players = [], mobs = new Map();
+        for (const e of got.list) {
+            if (e.player) { this.api.act(e.id, { k: 'kill' }); players.push(e); }
+            else if (this.api.killMob(e.id)) mobs.set(e.type, (mobs.get(e.type) ?? 0) + 1);
+        }
+        // Every one that matches: the mobs round other players that this game is
+        // not told of are killed by the games that run them, which are asked.
+        const asked = got.every && (got.f.types.length === 0 || got.f.types.some(t => t !== 'player')) ? (this.api.killMobsElsewhere?.(got.f) ?? 0) : 0;
+
+        if (!players.length && !mobs.size) {
+            return void this.api.reply(actor, asked ? 'Nothing here matched; the other players\' games will kill any round them that do.' : 'Nothing matched: nobody and no mob was killed.');
+        }
+        if (players.length === 1 && !mobs.size) {
+            const p = players[0];
+            return void this.api.announce(p.id === actor.id ? `${actor.name} ended it all.` : `${actor.name} struck ${p.name} down.`);
+        }
+        const parts = players.length > 4 ? [`${players.length} players`] : players.map(p => (p.id === actor.id ? 'themselves' : p.name));
+        for (const [type, n] of [...mobs].sort((a, b) => b[1] - a[1])) parts.push(counted(n, type));
+        this.api.announce(`${actor.name} killed ${listed(parts)}.`);
     }
 
     _summon(actor, [type, count]) {

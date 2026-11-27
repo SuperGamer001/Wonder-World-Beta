@@ -13,11 +13,13 @@
  *      heights in [0, 1] of the voxel: nothing of it is drawn, stood on or
  *      aimed at outside the cube it is.
  *   2. A Mesh block always shows that it is there. Every top off a slope
- *      reaches the top of its block somewhere: at a corner it shares with
- *      ground as high, or — where every corner drops, as for a lone block or a
- *      ridge one block wide — at a crest the full height of the block. On a
- *      slope a top is part of the slope's plane, and is never level. Nothing
- *      flattens away or shrinks to a little bump, whatever it is put down on.
+ *      reaches the top of its block somewhere, at a corner it shares with
+ *      ground as high — except where every corner drops, as for a lone block
+ *      or a ridge one block wide: that is a low crest, SMOOTH_CREST above the
+ *      ground it stands on, plainly there but no jolt out of the ground (the
+ *      user, 2026-11-26: "very subtle, but visible"; it was the full height of
+ *      the block). On a slope a top is part of the slope's plane, and is never
+ *      level. Nothing flattens away, whatever it is put down on.
  *   3. As smooth as it can be, and as little like blocks. A slope of steps is
  *      one plane from the edge of each step to the foot of the next where they
  *      are within the gentle radius, and elsewhere the edge of every step down
@@ -91,13 +93,14 @@
  * ── Crests: when every corner drops ──────────────────────────────────────────
  * A top whose four corners all drop — a lone block, a ridge or a ring one
  * block wide, the end of an arm — would lie flat at the bottom of its block.
- * It becomes a crest instead: a rounded ridge at the full height of the block
- * (SMOOTH_CREST) from its centre to the middle of every side it shares with
- * another open top on its level; a lone block, a round dome. A side both of
- * whose corners drop, between two open tops on one level, carries the crest
- * across it as a hump in its edge curve, full height at its middle, so thin
- * shapes join into one piece and a thin arm runs on into the wide ground it
- * is joined to. Whether a side carries it is decided by its own two corners.
+ * It becomes a crest instead: a low rounded ridge, SMOOTH_CREST (a quarter of
+ * a block) over the patch of its corners, from its centre to the middle of
+ * every side it shares with another open top on its level; a lone block, a
+ * low round swell. A side both of whose corners drop, between two open tops
+ * on one level, carries the crest across it as a hump in its edge curve, as
+ * high at its middle, so thin shapes join into one piece and a thin arm runs
+ * on into the wide ground it is joined to. Whether a side carries it is
+ * decided by its own two corners.
  *
  * ── Slopes ───────────────────────────────────────────────────────────────────
  * The edge rule pins every corner along a step line to a whole level, and
@@ -164,7 +167,7 @@ export const SENTINEL = 0xFFFF;
 //   2 — quarters: an edge that rises in a shoulder. Half way across is a
 //       sample, so a step is drawn as high there as it is (three quarters).
 //   3 — eighths: an edge that carries a crest, and a crest voxel, so the
-//       crest line is drawn at its full height and a lone block is a dome.
+//       crest line is drawn at its full height and a lone block is round.
 // The sets are nested, which is what lets two voxels sample a shared edge at
 // different resolutions without cracks: every sample either one takes lies on
 // the polyline through that edge's own samples (see edgeSample).
@@ -175,8 +178,30 @@ export const SMOOTH_SAMPLES = Object.freeze([
     Object.freeze([0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]),
 ]);
 
-// How high a crest stands, as a fraction of its block: all of it (rule 2).
-export const SMOOTH_CREST = 1;
+// How far a crest rises above the ground it stands on, as a fraction of its
+// block: a low swell, plainly there but no jolt (the user, 2026-11-26: a lone
+// block or a ridge one wide "very subtle, but visible"). It was the whole block.
+// Beside water on its level a crest still rises to the top of its block: lower,
+// it would be under the water's surface (WATER_SURFACE), and a path of blocks
+// put down across a pond would be drawn as if it were under water.
+export const SMOOTH_CREST = 0.25;
+
+// How high the middle of a two-by-two standing alone is (a knob: see
+// SmoothField._knob), as a fraction of its block (the user, 2026-11-26: "lower
+// the 2x2 mounds too"). It was the whole block, which made a mound two wide a
+// block tall while one wide was a quarter.
+export const SMOOTH_KNOB = 0.35;
+
+/**
+ * How far a crest rises over a surface at height h: SMOOTH_CREST, or (`tall`:
+ * beside water) up to the top of its block; never past it. out[0] = the rise,
+ * out[1] = how it changes with h.
+ */
+function riseOf(h, tall, out) {
+    if (h >= 1) { out[0] = 0; out[1] = 0; }
+    else if (tall || h > 1 - SMOOTH_CREST) { out[0] = 1 - h; out[1] = -1; }
+    else { out[0] = SMOOTH_CREST; out[1] = 0; }
+}
 
 // The gentle-ground radius (a world's hidden `gentleRadius`, see "Slopes"):
 // how far a corner on a hillside looks along it for the edge of the step down
@@ -301,6 +326,20 @@ const SPAN_FULL  = 2 | (2 << 2) | SPAN_HELD | SPAN_CUBE;
 const SPAN_DONE  = 0x8000;   // memo: worked out
 const spanT      = (s) => ((s >> 2) & 3) * 0.5;
 
+// A corner where a slope climbs a block a block in x and in z at once (see
+// "Half corners"): bits 9–10 say which of the ground round it this level is
+// the top of — 1 the lowest, 2 the two in between, 3 the highest — and the
+// open top on this level has its corner there, at HALF[…] of its block.
+const HALF_SHIFT = 9;
+const HALF = [NaN, 1.5, 0.5, -0.5];
+const spanHalf = (s) => (s >> HALF_SHIFT) & 3;
+/** The height of a half corner (SmoothField.half: 1, 2 or 3) in the block of the top it is a corner of. */
+export const halfHeight = (h) => HALF[h];
+// Ring masks (a bit per voxel round a corner): how many are set, and the
+// voxel diagonal to a single one (ring r ↔ 3 − r).
+const BITS4 = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+const REV4  = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+
 // What a corner is, on its level, for a slope looking along a line (_seek):
 // the foot of higher ground, the edge of lower ground, level ground, or
 // something a slope does not run across — a thin sheet, nothing at all, a
@@ -359,6 +398,7 @@ export class SmoothField {
         this.straight = flipped;
         this.samples  = SMOOTH_SAMPLES;
         this._ks = new Uint8Array(4);
+        this._tops = new Int32Array(4);
         this._box = box;
         if (box) {
             this._x0 = box.x0; this._z0 = box.z0; this._y0 = box.y0;
@@ -456,12 +496,11 @@ export class SmoothField {
                 if (ks[r] === KIND_CUBE && (ks[RING_N1[r]] !== KIND_EMPTY || ks[RING_N2[r]] !== KIND_EMPTY)) return SPAN_FULL;
             }
         }
-        // Where ground higher and lower meet round one corner (three levels: a
-        // slope that climbs in x and in z together), the higher ground keeps
-        // it, and a triangle of wall shows on the lower side. (Meeting half way
-        // was tried: every slope with a drop beside it — the side of a
-        // staircase — broke into tiles, and blocks put down there showed less.)
-        let filled = 0, topHeld = false, botHeld = false, wet = 0;
+        // Where ground higher and lower meet round one corner (three levels),
+        // the higher ground keeps it, and a triangle of wall shows on the
+        // lower side — unless it is a slope climbing a block a block in x and
+        // in z together, whose ground meets half way (see "Half corners").
+        let filled = 0, topHeld = false, botHeld = false, wet = 0, open = 0, held = 0;
         for (let r = 0; r < 4; r++) {
             if (ks[r] !== KIND_MESH) {
                 if (ks[r] === KIND_EMPTY && this.wet[get(X + RING_DX[r], y, Z + RING_DZ[r])] === 1) wet = SPAN_WET;
@@ -469,14 +508,66 @@ export class SmoothField {
             }
             const x = X + RING_DX[r], z = Z + RING_DZ[r];
             filled++;
-            if (!topHeld && kind[get(x, y + 1, z)] !== KIND_EMPTY) topHeld = true;
+            if (kind[get(x, y + 1, z)] !== KIND_EMPTY) { topHeld = true; held |= 1 << r; } else open |= 1 << r;
             if (!botHeld && kind[get(x, y - 1, z)] !== KIND_EMPTY) botHeld = true;
         }
         if (filled === 0) return SPAN_EMPTY;
         let t2 = topHeld || filled === 4 ? 2 : 0;
         let b2 = botHeld || filled === 4 ? 0 : 2;
         if (b2 > t2) { t2 = 1; b2 = 1; }
-        return 2 | (t2 << 2) | (b2 << 4) | (topHeld ? SPAN_HELD : 0) | wet;
+        // What a half corner looks like on each of its levels, before the
+        // columns are looked at: the lowest top alone open among four (the
+        // rest held up); the two between open, beside the gap of the lowest
+        // and diagonal to the highest, held; the highest alone, on ground.
+        let half = 0;
+        if (filled === 4 ? BITS4[open] === 1
+            : filled === 3 ? BITS4[open] === 2 && held === REV4[15 ^ (open | held)]
+            : filled === 1 && open !== 0 && botHeld) half = this._half(X, y, Z);
+        return 2 | (t2 << 2) | (b2 << 4) | (topHeld ? SPAN_HELD : 0) | wet | (half << HALF_SHIFT);
+    }
+
+    /**
+     * Is the corner at lattice (X, Z) one of a slope that climbs a block a
+     * block in x and in z at once, and which of its ground is level y the top
+     * of? The four columns round it have tops (an open block with two of its
+     * own under it) at three levels, L, L + 1 twice and L + 2, the lowest and
+     * the highest diagonal to each other. 1: y is L; 2: L + 1; 3: L + 2; 0: no.
+     */
+    _half(X, y, Z) {
+        const tops = this._tops;
+        let lo = Infinity, hi = -Infinity;
+        for (let r = 0; r < 4; r++) {
+            const t = this._colTop(X + RING_DX[r], y, Z + RING_DZ[r]);
+            if (t !== t) return 0;
+            tops[r] = t;
+            if (t < lo) lo = t;
+            if (t > hi) hi = t;
+        }
+        if (hi - lo !== 2 || y < lo || y > hi) return 0;
+        let rl = -1;
+        for (let r = 0; r < 4; r++) if (tops[r] === lo) { if (rl >= 0) return 0; rl = r; }
+        if (tops[3 - rl] !== hi || tops[RING_N1[rl]] !== lo + 1 || tops[RING_N2[rl]] !== lo + 1) return 0;
+        return y - lo + 1;
+    }
+
+    /**
+     * The top of column (x, z) within two levels of y: a Mesh block with
+     * nothing above it and two more under it. NaN if there is none, or two.
+     */
+    _colTop(x, y, z) {
+        const kind = this.kind, get = this.get;
+        let top = NaN;
+        let k2 = kind[get(x, y + 3, z)], k1 = kind[get(x, y + 2, z)];
+        for (let t = y + 2; t >= y - 2; t--) {
+            const k0 = kind[get(x, t - 1, z)];
+            // k2: t + 1, k1: t, k0: t − 1
+            if (k2 === KIND_EMPTY && k1 === KIND_MESH && k0 === KIND_MESH && kind[get(x, t - 2, z)] === KIND_MESH) {
+                if (top === top) return NaN;
+                top = t;
+            }
+            k2 = k1; k1 = k0;
+        }
+        return top;
     }
 
     /**
@@ -486,11 +577,24 @@ export class SmoothField {
     top(X, y, Z) { return spanT(this.span(X, y, Z)); }
 
     /**
-     * The height the surface has at corner (X, Z) on level y: the edge rule's,
-     * or — at a corner of level ground on a hillside — its lean (see "Slopes").
+     * Which of the ground round the corner at lattice (X, Z) level y is the
+     * top of, at a corner of a slope that climbs in x and in z at once (see
+     * "Half corners"): 1 the lowest, 2 between, 3 the highest; 0 none. The
+     * open top on the level has its corner at halfHeight(…) of its block.
      */
-    corner(X, y, Z) {
+    half(X, y, Z) { return spanHalf(this.span(X, y, Z)); }
+
+    /**
+     * The height the surface has at corner (X, Z) on level y: the edge rule's,
+     * or — at a corner of level ground on a hillside — its lean (see "Slopes"),
+     * or for the open top on this level at a corner of a slope that climbs in
+     * x and in z at once, half way (see "Half corners"). `open`: for a voxel
+     * with nothing above it on this level (a block held up by one above it
+     * keeps the edge rule's corner).
+     */
+    corner(X, y, Z, open = true) {
         const s = this.span(X, y, Z);
+        if (open) { const h = spanHalf(s); if (h !== 0) return HALF[h]; }
         if (this.straight || spanType(s) !== C_LEVEL) return spanT(s);
         return this.lean(X, y, Z);
     }
@@ -524,7 +628,24 @@ export class SmoothField {
         return v;
     }
 
+    /**
+     * Is the corner at lattice (X, Z), level y — level ground (C_LEVEL) — the
+     * middle of a two-by-two standing alone: are its eight neighbouring corners
+     * all the edge of lower ground (C_DOWN)? Then it is a knob, at SMOOTH_KNOB,
+     * and the four blocks round it a low mound. (A two-by-two with an arm off
+     * it is one too; beside water or a Solid block it is not, and keeps its
+     * full height.) It reads the columns round the two-by-two, two blocks from
+     * its far side: a block put down there can make it one, or stop it being one.
+     */
+    _knob(X, y, Z) {
+        for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+            if ((dx !== 0 || dz !== 0) && spanType(this.span(X + dx, y, Z + dz)) !== C_DOWN) return false;
+        }
+        return true;
+    }
+
     _computeLean(X, y, Z) {
+        if (this._knob(X, y, Z)) return SMOOTH_KNOB;
         // The one corner a block has that is not at the edge of lower ground
         // (a tooth: the outer corner of a group, a block put down beside a
         // slope) is what makes it show (rule 2), so it leans at most half way
@@ -670,10 +791,10 @@ export class SmoothField {
      * `s`. False when all four are at 1: a level top, with nothing more to say.
      */
     cornersInto(x, y, z, s) {
-        const c = s.c;
+        const c = s.c, open = this._isEmpty(x, y + 1, z);
         let bent = false;
         for (let i = 0; i < 4; i++) {
-            const v = this.corner(x + CORNER_U[i], y, z + CORNER_V[i]);
+            const v = this.corner(x + CORNER_U[i], y, z + CORNER_V[i], open);
             c[i] = v;
             if (v !== 1) bent = true;
         }
@@ -697,9 +818,21 @@ export class SmoothField {
         // voxel instead (see "Crests" in the header). Dropped by the edge rule:
         // a corner that only leans into a slope does not count.
         const open = this._openTop(x, y, z);
-        let drops = 0;
-        if (open) for (let i = 0; i < 4; i++) if (this.top(x + CORNER_U[i], y, z + CORNER_V[i]) !== 1) drops |= 1 << i;
+        let drops = 0, wet = 0;
+        s.knob = -1;
+        if (open) for (let i = 0; i < 4; i++) {
+            const X = x + CORNER_U[i], Z = z + CORNER_V[i], sp = this.span(X, y, Z);
+            if (spanT(sp) !== 1) drops |= 1 << i;
+            if (sp & SPAN_WET) wet |= 1 << i;
+            // The middle of a two-by-two standing alone (a knob, at SMOOTH_KNOB).
+            if (!this.straight && spanType(sp) === C_LEVEL && spanHalf(sp) === 0 && this._knob(X, y, Z)) s.knob = i;
+        }
         s.crest = drops === 15;
+        // A crest beside water on its level rises to the top of its block (see
+        // SMOOTH_CREST). Decided for each side by its own two corners, so both
+        // voxels beside it agree; the crest's middle by all four.
+        for (let e = 0; e < 4; e++) s.tall[e] = ((wet >> EDGE_A[e]) | (wet >> EDGE_B[e])) & 1;
+        s.tallC = wet !== 0;
 
         // A sheet with air under it has a bottom surface too, whose edges are
         // straight. Where a top and a bottom edge start and end together, a
@@ -729,8 +862,11 @@ export class SmoothField {
             // (a staircase): straight. Neither (the top of a terrace, a mound,
             // a plateau's edge): a shoulder. One (a block beside a step that
             // runs across it): half way. 1: straight; 0: a shoulder.
+            // (An edge from a dropped corner up to a knob is a shoulder too: the
+            // ground does not go on upward past a two-by-two.)
             let k = 1;
-            if (!this.straight && thin[e] === 0 && ca !== cb && (ca === 0 || ca === 1) && (cb === 0 || cb === 1)) {
+            const knobEdge = (s.knob === a && cb === 0) || (s.knob === b && ca === 0);
+            if (!this.straight && thin[e] === 0 && ca !== cb && (knobEdge || ((ca === 0 || ca === 1) && (cb === 0 || cb === 1)))) {
                 k = this._rising(x, y, z, e, cb > ca ? b : a) * 0.5;
             }
             s.prof[e] = k;
@@ -759,6 +895,9 @@ export function newSurface() {
         c:     new Float64Array(4),   // corner heights: 0, ½ or 1
         prof:  new Float64Array(4),   // per edge: how it rises — 1 a straight line, 0 a shoulder (edgeAt)
         hump:  new Uint8Array(4),     // per edge: carries a crest (see finishTop)
+        tall:  new Uint8Array(4),     // per edge: a crest across it rises to the top of the block (water beside it)
+        tallC: false,                 // … and the crest's middle
+        knob:  -1,                    // the corner that is the middle of a two-by-two standing alone, or −1
         thin:  new Uint8Array(4),     // per edge: beside a voxel with air under it — drawn straight
         elev:  new Uint8Array(4),     // per edge: SMOOTH_SAMPLES level it is drawn with
         crest: false,                 // every corner drops: crest profile over the patch
@@ -816,9 +955,10 @@ export function describeVoxel(field, flipped, x, y, z, out) {
  */
 export function isDeformed(field, flipped, x, y, z) {
     const kind = field.kind, get = field.get;
-    if (kind[get(x, y + 1, z)] !== KIND_EMPTY && kind[get(x, y - 1, z)] !== KIND_EMPTY) return false;
-    for (let i = 0; i < 4; i++) if (field.corner(x + CORNER_U[i], y, z + CORNER_V[i]) !== 1) return true;
-    for (let i = 0; i < 4; i++) if (flipped.corner(x + CORNER_U[i], -1 - y, z + CORNER_V[i]) !== 1) return true;
+    const up = kind[get(x, y + 1, z)] === KIND_EMPTY, down = kind[get(x, y - 1, z)] === KIND_EMPTY;
+    if (!up && !down) return false;
+    for (let i = 0; i < 4; i++) if (field.corner(x + CORNER_U[i], y, z + CORNER_V[i], up) !== 1) return true;
+    for (let i = 0; i < 4; i++) if (flipped.corner(x + CORNER_U[i], -1 - y, z + CORNER_V[i], down) !== 1) return true;
     return false;
 }
 
@@ -850,18 +990,24 @@ export function edgeAt(s, e, p, out, shading = false, plain = false) {
         v = lo + h * (k * q + (1 - k) * shoulder(q));
         d = (up ? h : -h) * (k + (1 - k) * shoulderSlope(q));
     }
-    if (s.hump[e] && !plain && v < SMOOTH_CREST) {
-        // The crest crosses a side that carries it at its middle.
+    if (s.hump[e] && !plain && v < 1) {
+        // The crest crosses a side that carries it at its middle, SMOOTH_CREST
+        // over the edge (or up to the top of the block: see riseOf).
         const off = p < 0.5 ? 0.5 - p : p - 0.5;
-        const B = bump(off), up = SMOOTH_CREST - v;
-        d = d * (1 - B) + up * bumpSlope(off) * (p < 0.5 ? -1 : 1);
+        const B = bump(off);
+        riseOf(v, s.tall[e] === 1, _rs);
+        const up = _rs[0];
+        d = d * (1 + _rs[1] * B) + up * bumpSlope(off) * (p < 0.5 ? -1 : 1);
         v = v + up * B;
     }
-    out[0] = v < 0 ? 0 : v > 1 ? 1 : v;
+    // Within the block — or, from a half corner, as far as that (see "Half corners").
+    const lo = a < 0 || b < 0 ? Math.min(a, b) : 0, hi = a > 1 || b > 1 ? Math.max(a, b) : 1;
+    out[0] = v < lo ? lo : v > hi ? hi : v;
     out[1] = d;
 }
 
 const _es = new Float64Array(2);
+const _rs = new Float64Array(2), _rc = new Float64Array(2);
 
 /**
  * Height of edge e *as drawn* at parameter p: the polyline through the edge's
@@ -895,24 +1041,47 @@ export function edgeSample(s, e, p, out) {
  * With no links it is a round dome; one link, a ridge with a rounded cap; two
  * or more, a bend, a straight run, a T or a cross.
  */
-function crestAt(link, u, v, out) {
-    const du = u - 0.5, dv = v - 0.5;
+function crestAdd(s, h, hu, hv, u, v, out) {
+    const link = s.hump, du = u - 0.5, dv = v - 0.5;
+    out[0] = 0; out[1] = 0; out[2] = 0;
+    // How far the crest rises at its middle (riseOf: _rc), and along each arm.
+    riseOf(h, s.tallC, _rc);
+    const rc = _rc[0], rcu = _rc[1] * hu, rcv = _rc[1] * hv;
     // From the centre the distance is the 4-norm, whose "circle" of radius ½
     // nearly fills the square: a lone block is a mound the width of the block,
     // not a cone in the middle of it.
     const q = du * du * du * du + dv * dv * dv * dv;
-    let d = Math.sqrt(Math.sqrt(q)), gu = 0, gv = 0;
-    if (d > 1e-9) { const k = 1 / (d * d * d); gu = du * du * du * k; gv = dv * dv * dv * k; }   // its gradient
-    const au = Math.abs(du), av = Math.abs(dv);
-    if (link[2] && u <= 0.5 && av < d) { d = av; gu = 0; gv = dv < 0 ? -1 : 1; }   // to −x side
-    if (link[3] && u >= 0.5 && av < d) { d = av; gu = 0; gv = dv < 0 ? -1 : 1; }   // to +x side
-    if (link[0] && v <= 0.5 && au < d) { d = au; gu = du < 0 ? -1 : 1; gv = 0; }   // to −z side
-    if (link[1] && v >= 0.5 && au < d) { d = au; gu = du < 0 ? -1 : 1; gv = 0; }   // to +z side
-    if (d >= 0.5) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
-    const sl = bumpSlope(d);
-    out[0] = bump(d);
-    out[1] = sl * gu;
-    out[2] = sl * gv;
+    const d4 = Math.sqrt(Math.sqrt(q));
+    if (d4 < 0.5) {
+        let gu = 0, gv = 0;
+        if (d4 > 1e-9) { const k = 1 / (d4 * d4 * d4); gu = du * du * du * k; gv = dv * dv * dv * k; }
+        const B = bump(d4), sl = bumpSlope(d4) * rc;
+        out[0] = rc * B; out[1] = rcu * B + sl * gu; out[2] = rcv * B + sl * gv;
+    }
+    // Each arm to the middle of a side that carries the crest on: its rise runs
+    // from the middle's (at t = 0) to that side's (t = 1, with no slope there,
+    // so the voxel beyond, which rises as much there, joins it smoothly).
+    for (let e = 0; e < 4; e++) {
+        if (!link[e]) continue;
+        // e: 0 −z, 1 +z, 2 −x, 3 +x. Across the arm: d; along it: t.
+        const alongX = e >= 2, sgn = e === 1 || e === 3 ? 1 : -1;
+        const a = alongX ? du : dv, c = alongX ? dv : du;
+        if (a * sgn < 0) continue;                    // the other half of the voxel
+        const d = c < 0 ? -c : c;
+        if (d >= 0.5) continue;
+        const t = 2 * a * sgn, S = t * t * (3 - 2 * t), St = 12 * t * (1 - t) * sgn;   // dS/d(u or v)
+        riseOf(h, s.tall[e] === 1, _rs);
+        const re = _rs[0], R = rc + (re - rc) * S;
+        const B = bump(d);
+        if (R * B <= out[0]) continue;
+        const rEu = _rs[1] * hu, rEv = _rs[1] * hv;
+        let Ru = rcu + (rEu - rcu) * S, Rv = rcv + (rEv - rcv) * S;
+        if (alongX) Ru += (re - rc) * St; else Rv += (re - rc) * St;
+        const sl = bumpSlope(d) * R * (c < 0 ? -1 : 1);
+        out[0] = R * B;
+        out[1] = Ru * B + (alongX ? 0 : sl);
+        out[2] = Rv * B + (alongX ? sl : 0);
+    }
 }
 
 const _ea = new Float64Array(2);
@@ -938,6 +1107,17 @@ export function patchAt(s, u, v, out, shading = false) {
     // the sides, fuller than the blend below in the middle (a corner keeps
     // its height), and never over the top of the block.
     if (!crest && (s.hump[0] | s.hump[1] | s.hump[2] | s.hump[3]) === 0) {
+        // One block of a two-by-two standing alone (its knob a little up, the
+        // rest down): the same, scaled to the knob's height.
+        const kn = s.knob;
+        if (kn >= 0 && c[kn] > 0 && c[(kn + 1) & 3] === 0 && c[(kn + 2) & 3] === 0 && c[(kn + 3) & 3] === 0) {
+            edgeAt(s, CORNER_V[kn] === 1 ? 1 : 0, u, _ea); const a = _ea[0], au = _ea[1];
+            edgeAt(s, CORNER_U[kn] === 1 ? 3 : 2, v, _ea); const b = _ea[0], bv = _ea[1];
+            const H = c[kn];
+            out[0] = a * b / H; out[1] = au * b / H; out[2] = a * bv / H;
+            if (out[0] < 0) out[0] = 0; else if (out[0] > 1) out[0] = 1;
+            return;
+        }
         let ones = 0, zeros = 0, i1 = -1, i0 = -1;
         for (let i = 0; i < 4; i++) {
             if (c[i] === 1) { ones++; i1 = i; } else if (c[i] === 0) { zeros++; i0 = i; }
@@ -967,14 +1147,14 @@ export function patchAt(s, u, v, out, shading = false) {
     let hv = dSv * (c1 - c0) + (1 - Su) * d0v + Su * d1v
            - dSv * ((1 - Su) * (c[3] - c[0]) + Su * (c[2] - c[1]));
 
-    if (crest && h < SMOOTH_CREST) {
-        crestAt(s.hump, u, v, _cr);
-        const C = _cr[0], up = SMOOTH_CREST - h;
-        hu = hu * (1 - C) + up * _cr[1];
-        hv = hv * (1 - C) + up * _cr[2];
-        h  = h + up * C;
+    if (crest && h < 1) {
+        // SMOOTH_CREST over the plain patch (or up to the top of the block: see
+        // riseOf). On a linked side this is exactly that side's hump (edgeAt).
+        crestAdd(s, h, hu, hv, u, v, _cr);
+        h += _cr[0]; hu += _cr[1]; hv += _cr[2];
     }
-    out[0] = h < 0 ? 0 : h > 1 ? 1 : h;
+    const lo = Math.min(0, c[0], c[1], c[2], c[3]), hi = Math.max(1, c[0], c[1], c[2], c[3]);
+    out[0] = h < lo ? lo : h > hi ? hi : h;
     out[1] = hu;
     out[2] = hv;
 }
@@ -1134,6 +1314,21 @@ const FULL_BOT = Object.freeze({ us: SMOOTH_SAMPLES[0], vs: SMOOTH_SAMPLES[0], h
 // Most chunks the collider keeps shapes for at once before starting over.
 const MAX_TILES = 96;
 
+/** The highest (wantMax) or lowest height a grid has. */
+function gridLimit(g, wantMax) {
+    const h = g.h;
+    let best = h[0];
+    for (let i = 1; i < h.length; i++) if (wantMax ? h[i] > best : h[i] < best) best = h[i];
+    return best;
+}
+
+/** A grid moved up (or down) by d, split the same way: the surface of the voxel over (under) this one. */
+function shiftGrid(g, d) {
+    const h = new Float64Array(g.h.length);
+    for (let i = 0; i < h.length; i++) h[i] = g.h[i] + d;
+    return { us: g.us, vs: g.vs, h, diag: g.diag, n: null, shifted: true };
+}
+
 /**
  * Collision against smooth terrain, for the player and mobs.
  *
@@ -1231,22 +1426,41 @@ export class SmoothTerrain {
     }
 
     _build(x, y, z) {
-        const s = this._scratch;
-        if (!describeVoxel(this._field, this._flipped, x, y, z, s)) return null;
-        const top = this.kind[this._block(x, y + 1, z)] === KIND_EMPTY ? surfaceGrid(s.top, false) : FULL_TOP;
-        const bot = surfaceGrid(s.bot, true, false, top === FULL_TOP ? null : top);
-        return { top, bot };
+        const s = this._scratch, kind = this.kind;
+        const up = kind[this._block(x, y + 1, z)], down = kind[this._block(x, y - 1, z)];
+        let top = null, bot = null;
+        if (describeVoxel(this._field, this._flipped, x, y, z, s)) {
+            top = up === KIND_EMPTY ? surfaceGrid(s.top, false) : FULL_TOP;
+            bot = surfaceGrid(s.bot, true, false, top === FULL_TOP ? null : top);
+        }
+        // Ground on a slope that climbs in x and in z at once can dip half a
+        // block under its own (see "Half corners"): into this voxel, the one
+        // under that top, whose top it then is — a block up. And a ceiling
+        // can rise into the one over it. (Only a top with two of its own
+        // under it does: so the one over this voxel, with this voxel and the
+        // one under it Mesh: its own shape never asks for this voxel's.)
+        if (up === KIND_MESH && down === KIND_MESH && kind[this._block(x, y + 2, z)] === KIND_EMPTY) {
+            const over = this.shapeAt(x, y + 1, z);
+            if (over && gridLimit(over.top, false) < 0) { top = shiftGrid(over.top, 1); bot ??= FULL_BOT; }
+        }
+        if (down === KIND_MESH && up === KIND_MESH && kind[this._block(x, y - 2, z)] === KIND_EMPTY) {
+            const under = this.shapeAt(x, y - 1, z);
+            if (under && gridLimit(under.bot, true) > 1) { bot = shiftGrid(under.bot, -1); top ??= FULL_TOP; }
+        }
+        return top === null ? null : { top, bot };
     }
 
     /**
      * Does the AABB [x0,x1]×[y0,y1]×[z0,z1] (world space) intersect the Mesh
      * voxel at (bx, by, bz)? Uses the highest point of the top surface and the
      * lowest point of the bottom surface under the box's footprint, which is
-     * exact for terrain (a single surface over solid ground).
+     * exact for terrain (a single surface over solid ground). The box may be
+     * above or below the voxel: ground on a slope that climbs in x and z at
+     * once reaches half a block over or under its block (see "Half corners").
      */
     cellBlocks(bx, by, bz, x0, y0, z0, x1, y1, z1) {
         const shape = this.shapeAt(bx, by, bz);
-        if (!shape) return true;
+        if (!shape) return by + 1 > y0 && by <= y1;
         const u0 = Math.max(0, x0 - bx), u1 = Math.min(1, x1 - bx);
         const v0 = Math.max(0, z0 - bz), v1 = Math.min(1, z1 - bz);
         if (u0 > u1 || v0 > v1) return false;
@@ -1273,5 +1487,55 @@ export class SmoothTerrain {
         if (!shape) return true;
         const u = x - bx, v = z - bz, h = y - by;
         return h < gridHeightAt(shape.top, u, v) && h > gridHeightAt(shape.bot, u, v);
+    }
+
+    /**
+     * Is the world-space point, in a voxel that is not ground (air, water, a
+     * plant), inside the ground of the voxel under it rising into it (-1), or
+     * of a ceiling over it hanging into it (+1)? 0: neither. Only on a slope
+     * that climbs in x and in z at once does ground leave its block (see
+     * "Half corners").
+     */
+    pointInRise(x, y, z) {
+        const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+        const u = x - bx, v = z - bz, h = y - by, kind = this.kind;
+        if (kind[this._block(bx, by - 1, bz)] === KIND_MESH) {
+            const s = this.shapeAt(bx, by - 1, bz);
+            if (s !== null && h + 1 < gridHeightAt(s.top, u, v)) return -1;
+        }
+        if (kind[this._block(bx, by + 1, bz)] === KIND_MESH) {
+            const s = this.shapeAt(bx, by + 1, bz);
+            if (s !== null && h - 1 > gridHeightAt(s.bot, u, v)) return 1;
+        }
+        return 0;
+    }
+
+    /**
+     * Whose ground is the point (px, py, pz), met in the Mesh voxel (bx, by,
+     * bz)? 0: its own. +1: the voxel over it, whose top dips into this one
+     * there; −1: the one under it, a ceiling rising into it (see "Half
+     * corners") — met on that surface, within a look's step of it.
+     */
+    ownerAt(bx, by, bz, px, py, pz) {
+        const sh = this.shapeAt(bx, by, bz);
+        if (sh === null) return 0;
+        const u = px - bx, v = pz - bz, h = py - by;
+        if (sh.top.shifted && gridHeightAt(sh.top, u, v) - h < 0.1) return 1;
+        if (sh.bot.shifted && h - gridHeightAt(sh.bot, u, v) < 0.1) return -1;
+        return 0;
+    }
+
+    /** Does ground of the voxel under or over (bx, by, bz) reach into it at all? */
+    mayRise(bx, by, bz) {
+        const kind = this.kind;
+        if (kind[this._block(bx, by - 1, bz)] === KIND_MESH) {
+            const s = this.shapeAt(bx, by - 1, bz);
+            if (s !== null && s.top !== FULL_TOP && gridLimit(s.top, true) > 1) return true;
+        }
+        if (kind[this._block(bx, by + 1, bz)] === KIND_MESH) {
+            const s = this.shapeAt(bx, by + 1, bz);
+            if (s !== null && s.bot !== FULL_BOT && gridLimit(s.bot, false) < 0) return true;
+        }
+        return false;
     }
 }

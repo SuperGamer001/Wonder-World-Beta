@@ -9,17 +9,32 @@
 - Quiddles' faces now move: they blink, smile, scowl when they fight and wince when they are hurt, and your Quiddle's mouth moves when you say something in the chat.
 - Your look from the last version is carried over as closely as it can be.
 - On a controller, LB and RB move between the Character screen's tabs, and LT and RT turn your Quiddle.
+- Fixed the world's Quiddles losing their clothes, hair and much of their face when a world was opened again: only part of each Quiddle's look was being saved. Quiddles that were saved that way get new clothes and hair in place of what was lost (it cannot be brought back), and keep the rest of their look from now on.
 
 ### Terrain
 - Rebuilt how smooth terrain is shaped. The ground never reaches outside its own blocks, and on level ground placing or digging a block only changes the blocks right next to it.
 - Hillsides are smooth slopes instead of stairs: where the steps in the ground are close together, the ground runs in one even slope from each step to the next, and everywhere else the edge of every step is a gentle ramp instead of a steep drop. Diagonal slopes are smoother too.
 - Placing a block or digging a hole close to a step in a slope blends it into the slope. Elsewhere, blocks you place and holes you dig only change the ground right next to them. Small builds keep their shape, and wider platforms keep a flat top with gently rounded edges.
-- Every block of ground you put down shows: a single block on flat ground is a round mound as tall as the block, and walls and ridges one block wide stand their full height.
+- Every block of ground you put down shows. A single block, a line of blocks one wide, or a 2×2 is a low, gentle swell rather than a lump sticking out of the ground, and the tops of hills no longer end in a spike. In water they still stand out above the surface.
 - Steps in the ground are rounded slopes that meet the ground above and below smoothly, and a staircase of one-block steps is one even slope.
 - Holes you dig are rounded bowls.
 
 ### Saving
+- The game now saves a little at a time as you play, so opening a menu or the autosave no longer makes the game stutter after you have explored a lot.
 - Fixed builds not being saved at long render distances: a world's first save at render distance 16 was too large for the game to send, so nothing in it was kept. This happened every time in Flat worlds. Builds that were lost this way cannot be brought back.
+
+### Night
+- The moon's phase now lights the night: under a full moon it is bright enough to see far, with moonlit shadows; under a new moon it is really dark, and the stars are out.
+
+### Performance
+- Fixed the game freezing for a moment (up to a second or two, with keys and the mouse not answering) when Quiddles came into view or a village woke up: their looks are now put together a little at a time.
+- Fixed key presses and clicks being missed when the game is running slowly: a quick tap of a key or a click now always counts.
+- Smoother when flying over new land at long render distances, and a little faster with shadows on.
+- Smoother with shadows on at long render distances: as the sun moves, the shadows are now redrawn a little at a time over a few frames instead of all at once every second or so, which caused regular stutters at render distance 16.
+- Shadow edges are softer, and take less than half the work to draw.
+
+### Fixes
+- Fixed the inside of a block covering the whole screen when your head was in one: the health bars, the hotbar, the crosshair, the chat and "Click to play" now stay on top of it, and it is darker. In the views from behind and in front it no longer covers a view that can see the world.
 
 ### Water
 - The surface of water now sits a little lower than the top of its block.
@@ -32,8 +47,11 @@
 ### Graphics
 - Added Surfaces (Settings → Video → Graphics). On Detailed, water reflects the sky and the clouds, with waves and ripples that move with the wind, white water where it runs fast and the sun glinting on it, and the textures of the ground catch the sunlight. Simple keeps the old look. Every preset but Simple uses Detailed.
 
-### Multiplayer
-- Everyone in an online game must be on 0.3.0.
+### Commands
+- /kill now takes target selectors: @a (every player), @p (the nearest player), @r (a random player), @e (every player and mob), @n (the nearest player or mob) and @s (yourself), or a player's name.
+- Narrow them down in brackets: type (a mob, or player; type=!player leaves players out), name, distance (such as ..20 for within 20 blocks), limit, sort (nearest, furthest, random), health, x, y, z and dx, dy, dz, and tag (passive, defensive, aquatic, land, fleeing, angry, grazing, hurt). For example, /kill @e[type=cow,distance=..20] kills every cow within 20 blocks.
+- Or just name the mob after the selector: /kill @e pig kills every pig.
+- As in Minecraft, @e and @n include you unless you leave players out.
 
 ---
 

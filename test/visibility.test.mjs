@@ -191,7 +191,7 @@ function checkOrder(label, chunks, below) {
         if (sections[0] !== 0 || sections[SECTIONS] !== indices.length) unsorted++;
         for (let s = 0; s < SECTIONS; s++) {
             if (sections[s + 1] < sections[s] || sections[s] % 3 !== 0) unsorted++;
-            const lo = s * SECTION_SIZE - below, hi = (s + 1) * SECTION_SIZE;
+            const lo = s * SECTION_SIZE - below, hi = (s + 1) * SECTION_SIZE + below;
             for (let i = sections[s]; i < sections[s + 1]; i += 3) {
                 tris++;
                 let y0 = Infinity, y1 = -Infinity;
@@ -352,9 +352,10 @@ for (const smooth of [false, true]) {
     const chunks = meshAll(smooth);
     check(`${label}: joined faces match a cell-by-cell flood`, floodDiffer === 0, `${floodDiffer} of ${chunks.size} chunks differ`);
     check(`${label}: … and what the mesher's row words give`, rowsDiffer === 0, `${rowsDiffer} of ${chunks.size} chunks differ`);
-    // Nothing of a smooth surface leaves its own voxel (SmoothShape.js, rule 1),
-    // so every triangle is in the section it was given.
-    checkOrder(label, chunks, 0);
+    // A smooth surface leaves its own voxel only on a slope that climbs in x
+    // and z at once, by half a block over or under it (SmoothShape.js, "Half
+    // corners"): every triangle is in the section it was given, or that near.
+    checkOrder(label, chunks, smooth ? 0.5 : 0);
     checkVisibility(label, chunks);
 }
 
