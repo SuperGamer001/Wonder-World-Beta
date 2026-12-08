@@ -28,7 +28,12 @@
  *                             { k: 'mode', mode } | { k: 'tp', x, y, z } |
  *                             { k: 'give', item, n } | { k: 'heal' } | { k: 'kill' }
  *   hours() / setHours(h)     the time of day, 0 … 24
- *   weathers() → [id];  setWeather(id)      ('dynamic' is always one of them)
+ *   weathers() → [id];  setWeather(id)      ('dynamic' is always one of them: the weather
+ *                             the land would have); weatherCycle() → whether it goes on
+ *                             changing by itself afterwards
+ *   settings() → { name, gameMode, difficulty, daylightCycle, weatherCycle, pvp }
+ *   setSetting(key, value)    change one of them, as the World Settings screen would
+ *                             (saved with the world and put to work at once)
  *   mobs() → [type];    summon(type, x, y, z) → boolean
  *   entities() → [{ id, type, x, y, z, health, tags }]   the living mobs this game has
  *                             (health null where it is not known: another game runs it)
@@ -47,6 +52,24 @@
 export const CHAT_MAX = 200;        // characters in a line of chat
 
 const MODES = { survival: 'SURVIVAL', s: 'SURVIVAL', creative: 'CREATIVE', c: 'CREATIVE', spectator: 'SPECTATOR', sp: 'SPECTATOR' };
+const DIFFICULTIES = { peaceful: 'PEACEFUL', p: 'PEACEFUL', easy: 'EASY', e: 'EASY', normal: 'NORMAL', n: 'NORMAL', hard: 'HARD', h: 'HARD' };
+const ON_OFF = { on: true, off: false, true: true, false: false, yes: true, no: false, 1: true, 0: false };
+const onOff = (v) => ON_OFF[String(v).toLowerCase()];
+/**
+ * What /settings can change: the world's own settings, the ones on its World
+ * Settings screen. `key` is the setting's name in world.json, `read` turns
+ * what was typed into its value (undefined: not a value it can have), `show`
+ * writes a value for the chat.
+ */
+const WORLD_SETTINGS = {
+    name:          { key: 'name', usage: '<name>', read: (v) => String(v).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || undefined, show: (v) => `"${v}"` },
+    gamemode:      { key: 'gameMode', usage: '<survival|creative|spectator>', read: (v) => MODES[String(v).toLowerCase()], show: (v) => String(v).toLowerCase() },
+    difficulty:    { key: 'difficulty', usage: '<peaceful|easy|normal|hard>', read: (v) => DIFFICULTIES[String(v).toLowerCase()], show: (v) => String(v).toLowerCase() },
+    daylightcycle: { key: 'daylightCycle', usage: '<on|off>', read: onOff, show: (v) => (v ? 'on' : 'off') },
+    weathercycle:  { key: 'weatherCycle', usage: '<on|off>', read: onOff, show: (v) => (v ? 'on' : 'off') },
+    pvp:           { key: 'pvp', usage: '<on|off>', read: onOff, show: (v) => (v ? 'on' : 'off') },
+};
+const SETTING_ALIASES = { mode: 'gamemode', gm: 'gamemode', daylight: 'daylightcycle', daycycle: 'daylightcycle', timecycle: 'daylightcycle', dodaylightcycle: 'daylightcycle', weatherchange: 'weathercycle', doweathercycle: 'weathercycle', worldname: 'name' };
 const TIMES = { sunrise: 6, dawn: 6, morning: 8, day: 9, noon: 12, midday: 12, afternoon: 15, sunset: 18, dusk: 18, night: 21, midnight: 0 };
 const GIVE_MAX = 640, SUMMON_MAX = 16;
 
@@ -195,7 +218,8 @@ export class CommandRunner {
             kick:      c('/kick <player>', 'Send a player away. They are not let back in while the world stays open.', true, this._kick),
             pvp:       c('/pvp <on|off>', 'Whether players can hurt each other.', true, this._pvp),
             time:      c('/time set <day|noon|sunset|night|midnight|0-24>  ·  /time add <hours>', 'Change the time of day.', true, this._time),
-            weather:   c('/weather <type>', 'Change the weather ("dynamic" lets it change by itself again).', true, this._weather),
+            weather:   c('/weather <type>', 'Change the weather now. With the Weather Cycle on it goes on changing by itself afterwards ("dynamic": whatever the land would have now).', true, this._weather),
+            settings:  c('/settings  ·  /settings <setting>  ·  /settings <setting> <value>', 'See or change the world\'s settings: ' + Object.entries(WORLD_SETTINGS).map(([n, d]) => `${n} ${d.usage}`).join(', ') + '.', true, this._settings),
             gamemode:  c('/gamemode <survival|creative|spectator> [player]', 'Change how a player plays.', true, this._gamemode),
             tp:        c('/tp <player>  ·  /tp <x> <y> <z>  ·  /tp <who> <player>  ·  /tp <who> <x> <y> <z>', 'Move a player. "~" is where they are now: ~ ~10 ~ is ten blocks up.', true, this._tp),
             give:      c('/give <item> [count] [player]', 'Hand a player some of an item.', true, this._give),
@@ -205,7 +229,7 @@ export class CommandRunner {
             summon:    c('/summon <mob> [count]', 'Bring mobs to where you stand.', true, this._summon),
             setblock:  c('/setblock <x> <y> <z> <block>', 'Put a block somewhere ("air" removes one).', true, this._setblock),
         };
-        this.aliases = { gm: 'gamemode', teleport: 'tp', '?': 'help', players: 'list', who: 'list' };
+        this.aliases = { setting: 'settings', worldsettings: 'settings', gm: 'gamemode', teleport: 'tp', '?': 'help', players: 'list', who: 'list' };
     }
 
     /** Run what `actor` typed. Returns true if it was a command (known or not). */
@@ -471,7 +495,28 @@ export class CommandRunner {
         const id = all.find(w => w === want) ?? all.find(w => w.replace(/_/g, '') === want.replace(/[_-]/g, ''));
         if (!id) return void this.api.reply(actor, `There is no weather "${type}". /weather lists them.`);
         this.api.setWeather(id);
-        this.api.announce(id === 'dynamic' ? `${actor.name} let the weather change by itself.` : `${actor.name} set the weather to ${title(id)}.`);
+        const after = this.api.weatherCycle?.() === false ? ' It stays so: the Weather Cycle is off.' : '';
+        this.api.announce((id === 'dynamic' ? `${actor.name} let the weather be what the land would have now.` : `${actor.name} set the weather to ${title(id)}.`) + after);
+    }
+
+    _settings(actor, [name, ...rest]) {
+        const now = this.api.settings?.();
+        if (!now) return void this.api.reply(actor, 'This world\'s settings cannot be reached from here.');
+        if (name === undefined) {
+            this.api.reply(actor, 'World settings: ' + Object.entries(WORLD_SETTINGS).map(([n, d]) => `${n} ${d.show(now[d.key])}`).join(' · '));
+            this.api.reply(actor, '/settings <setting> <value> changes one.');
+            return;
+        }
+        const n = String(name).toLowerCase().replace(/[_-]/g, '');
+        const id = SETTING_ALIASES[n] ?? n;
+        const def = Object.hasOwn(WORLD_SETTINGS, id) ? WORLD_SETTINGS[id] : null;
+        if (!def) return void this.api.reply(actor, `There is no setting "${name}". The settings are: ${Object.keys(WORLD_SETTINGS).join(', ')}.`);
+        if (!rest.length) return void this.api.reply(actor, `${id} is ${def.show(now[def.key])}. /settings ${id} ${def.usage} changes it.`);
+        const value = def.read(id === 'name' ? rest.join(' ') : rest[0]);
+        if (value === undefined || (id !== 'name' && rest.length > 1)) return void this.api.reply(actor, `Usage: /settings ${id} ${def.usage}`);
+        if (value === now[def.key]) return void this.api.reply(actor, `${id} is ${def.show(value)} already.`);
+        if (!this.api.setSetting(def.key, value)) return void this.api.reply(actor, `${id} could not be changed.`);
+        this.api.announce(`${actor.name} set the world's ${id} to ${def.show(value)}.`);
     }
 
     _gamemode(actor, [mode, name]) {

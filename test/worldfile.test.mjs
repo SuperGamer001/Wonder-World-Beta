@@ -30,10 +30,11 @@ const world = await (await fetch(`${base}/api/worlds`, {
 })).json();
 const dir = path.join(WORLDS, world.id);
 
-/** A region file as the server writes them: "WWR2", a count, then each chunk. */
+/** A region file as the server writes them: "WWR3", the height, a count, then each chunk. */
 function region(chunks) {
-    const parts = [Buffer.from('WWR2', 'latin1'), Buffer.alloc(2)];
-    parts[1].writeUInt16LE(chunks.length);
+    const parts = [Buffer.from('WWR3', 'latin1'), Buffer.alloc(4)];
+    parts[1].writeUInt16LE(CHUNK_VOLUME / 256, 0);
+    parts[1].writeUInt16LE(chunks.length, 2);
     for (const [lx, lz, salt] of chunks) {
         const palette = [0, 1, 3, 19, 40 + salt], head = Buffer.alloc(4 + palette.length * 2);
         head.writeUInt8(lx, 0); head.writeUInt8(lz, 1); head.writeUInt16LE(palette.length, 2);

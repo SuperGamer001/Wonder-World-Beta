@@ -1,0 +1,84 @@
+{
+  "name": "PINE_BARRENS",
+  "slot": 52,
+  "since": 5,
+  "category": "land",
+  "priority": 1,
+  "temperature": 0.56,
+  "humidity": 0.52,
+  "mapColor": "#4f7a45",
+  "select": {
+    "temperature": [
+      0.52,
+      0.62
+    ],
+    "humidity": [
+      0.44,
+      0.54
+    ],
+    "elevation": [
+      58,
+      100
+    ]
+  },
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 3
+      },
+      {
+        "block": "DIRT",
+        "depth": 1
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "COARSE_DIRT",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SAND",
+        "scale": 12,
+        "threshold": 0.35,
+        "under": true
+      },
+      {
+        "block": "PODZOL",
+        "scale": 18,
+        "threshold": 0.55
+      }
+    ]
+  },
+  "structures": {
+    "pine_tree": {
+      "frequency": 0.022
+    },
+    "scrub_bush": {
+      "frequency": 0.002
+    },
+    "oak_tree": {
+      "frequency": 0.0005
+    }
+  },
+  "weather": {
+    "precipitation": 0.9
+  }
+}

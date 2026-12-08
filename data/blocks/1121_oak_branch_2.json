@@ -1,0 +1,30 @@
+{
+  "id": 1121,
+  "name": "OAK_BRANCH_2",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 2
+  },
+  "textures": {
+    "top": "Log_Top.png",
+    "side": "Log_Side.png",
+    "bottom": "Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.45,
+    0.3,
+    0.15
+  ],
+  "hardness": 0.8,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "oak_branch_2",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

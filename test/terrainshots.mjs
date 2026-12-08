@@ -90,19 +90,95 @@ add('mountains', peak, peak && vista(peak, 190, 30, 0.9, 0.02));
 add('far-range', peak, peak && vista(peak, 620, 25, 2.6, 0.03));
 const river = find((c, x, z) => (c.flags & COL_RIVER) && c.water !== NO_WATER && around(x, z, 40, q => q.water === NO_WATER && q.top > 72) >= 2);
 add('river-valley', river, river && vista(river, 60, 28, 2.2, -0.28));
+// Rivers of worldGen 3 (Geography RIVER_MARGIN): where one steps down a
+// level (a waterfall), where one comes out of a cave in a hillside, and a rare
+// canyon river cut down to the sea.
+/** The first column within `r` of (x, z) that `pred` likes, searched block by block outward. */
+function near(x, z, r, pred) {
+    for (let d = 0; d <= r; d++) for (let dx = -d; dx <= d; dx++) for (const dz of (Math.abs(dx) === d ? Array.from({ length: 2 * d + 1 }, (_, i) => i - d) : [-d, d])) {
+        const c = geo.column(x + dx, z + dz);
+        if (pred(c, x + dx, z + dz)) return { x: x + dx, z: z + dz, top: c.top, biome: nameOf(c), c: { ...c } };   // (column() hands back one scratch object)
+    }
+    return null;
+}
+const stepDown = (c) => c.fall !== NO_WATER && c.water !== NO_WATER && c.fall - c.water >= 2;
+let falls = null;
+for (let tries = 0, from = null; tries < 12 && !falls; tries++) {
+    from = find((c, x, z) => (c.flags & COL_RIVER) && c.water !== NO_WATER && c.water > 70 && Math.hypot(x, z) > (from ? Math.hypot(from.x, from.z) + 40 : 0));
+    if (!from) break;
+    falls = near(from.x, from.z, 48, stepDown);
+}
+if (falls) {
+    // From downstream: the side away from the higher water.
+    // Walk away from the step over the lower water, and look back at it from there.
+    const lower = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dz]) => geo.column(falls.x + dx, falls.z + dz).water === falls.c.water) ?? [1, 0];
+    let cx = falls.x, cz = falls.z;
+    for (let k = 0; k < 16; k++) {
+        const opts = [[lower[0], lower[1]], [lower[0] + lower[1], lower[1] + lower[0]], [lower[0] - lower[1], lower[1] - lower[0]]];
+        const nx = opts.map(([dx, dz]) => [cx + dx, cz + dz]).find(([x, z]) => geo.column(x, z).water === falls.c.water);
+        if (!nx) break;
+        [cx, cz] = nx;
+    }
+    add('waterfall', falls, { x: cx + 0.5, y: falls.c.fall + 3, z: cz + 0.5, yaw: Math.atan2(-(falls.x - cx), -(falls.z - cz)), pitch: -0.15 });
+} else console.log('(no waterfall found)');
+let cave = null, caveFrom = null;
+{
+    const t = find((c, x, z) => c.tunWater !== NO_WATER && around(x, z, 10, q => (q.flags & COL_RIVER) && q.water !== NO_WATER && q.tunTop === NO_WATER) >= 1);
+    if (t) {
+        caveFrom = near(t.x, t.z, 12, (q) => (q.flags & COL_RIVER) && q.water !== NO_WATER && q.tunTop === NO_WATER);
+        cave = t;
+    }
+}
+if (cave && caveFrom) {
+    const dx = caveFrom.x - cave.x, dz = caveFrom.z - cave.z, l = Math.hypot(dx, dz) || 1;
+    const cx = Math.round(cave.x + dx / l * 22), cz = Math.round(cave.z + dz / l * 22);
+    add('river-cave', cave, { x: cx + 0.5, y: Math.max(caveFrom.c.water, geo.column(cx, cz).top) + 5, z: cz + 0.5, yaw: Math.atan2(-(cave.x - cx), -(cave.z - cz)), pitch: -0.12 });
+} else console.log('(no river cave found)');
+// A river meeting the sea, seen from above the land, looking out along it to open water.
+// (`--at x,y,z,yaw,pitch` adds a view of your own, named `at`.)
+{
+    const at = arg('at', '');
+    if (at) {
+        const [x, y, z, yaw = 0, pitch = -0.3] = at.split(',').map(Number);
+        const c = geo.column(Math.floor(x), Math.floor(z));
+        views.push({ name: 'at', target: { x, z, top: c.top, biome: nameOf(c) }, cam: { x, y, z, yaw, pitch } });
+    }
+}
+{
+    const mouth = find((c, x, z) => (c.flags & COL_RIVER) && c.water === 64 && (c.flags & 16) && around(x, z, 45, q => q.water !== NO_WATER && q.top < 48) >= 1, 9000, 24);
+    if (mouth) {
+        const sea = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dz]) => geo.column(mouth.x + dx * 45, mouth.z + dz * 45).top < 48) ?? [1, 0];
+        const cx = mouth.x - sea[0] * 40, cz = mouth.z - sea[1] * 40;
+        add('river-mouth', mouth, { x: cx + 0.5, y: Math.max(geo.column(cx, cz).top, 64) + 28, z: cz + 0.5, yaw: Math.atan2(-sea[0], -sea[1]), pitch: -0.35 });
+    } else console.log('(no river mouth found)');
+}
+const canyon = find((c, x, z) => (c.flags & COL_RIVER) && c.water === 64 && around(x, z, 30, q => q.top > 100) >= 2, 9000, 32);
+add('canyon', canyon, canyon && vista(canyon, 45, 30, 1.1, -0.35));
 const lake = find(c => (c.flags & COL_LAKE) && c.water > 72);
 add('lake', lake, lake && vista(lake, 70, 22, 0.3, -0.2));
 const cliff = find((c, x, z) => nameOf(c) === 'STONY_SHORE' || (c.water === NO_WATER && c.top > 76 && around(x, z, 12, q => q.water !== NO_WATER && q.top < 58) >= 1));
 add('coast', cliff, cliff && vista(cliff, 55, 14, 3.6, -0.12));
 const fjord = find((c, x, z) => c.water !== NO_WATER && c.temp < 0.3 && c.top < 52 && around(x, z, 45, q => q.top > 120) >= 2);
 add('fjord', fjord, fjord && vista(fjord, 30, 8, 1.2, 0.05));
-for (const [name, b, dist, up] of [
+for (const [name, b, dist, up, reach] of [
     ['desert', 'DESERT', 60, 20], ['badlands', 'BADLANDS', 110, 26], ['jungle', 'JUNGLE', 40, 26],
     ['taiga', 'TAIGA', 40, 22], ['snowy-taiga', 'SNOWY_TAIGA', 40, 22], ['swamp', 'SWAMP', 36, 14],
     ['savanna', 'SAVANNA', 50, 20], ['birch-forest', 'BIRCH_FOREST', 40, 20], ['dense-forest', 'DENSE_FOREST', 40, 22],
     ['meadow', 'MEADOW', 60, 20], ['plains', 'PLAINS', 60, 14],
+    // The biomes of worldGen 4 (the fifth number: how far round the target is the same biome).
+    ['steppe', 'STEPPE', 60, 16], ['cold-desert', 'COLD_DESERT', 40, 24], ['rocky-desert', 'ROCKY_DESERT', 60, 22],
+    ['salt-flats', 'SALT_FLATS', 60, 12, 12], ['scrubland', 'SCRUBLAND', 45, 18], ['fern-forest', 'FERN_FOREST', 40, 20],
+    ['heathland', 'HEATHLAND', 40, 14], ['cloud-forest', 'CLOUD_FOREST', 40, 24], ['volcanic-fields', 'VOLCANIC_FIELDS', 40, 24, 20],
+    ['tidal-flats', 'TIDAL_FLATS', 70, 36, 8],
+    // … of worldGen 5, and some of the variants.
+    ['prairie', 'PRAIRIE', 60, 14], ['peat-bog', 'PEAT_BOG', 40, 14], ['loess-hills', 'LOESS_HILLS', 60, 20],
+    ['chalk-downs', 'CHALK_DOWNS', 60, 16], ['outback', 'OUTBACK', 60, 18], ['geyser-basin', 'GEYSER_BASIN', 40, 20, 16],
+    ['lavender-hills', 'LAVENDER_HILLS', 45, 16], ['marsh', 'MARSH', 40, 12], ['karst', 'KARST', 60, 26],
+    ['fell', 'FELL', 50, 20], ['black-sand-beach', 'BLACK_SAND_BEACH', 50, 20, 8], ['palm-coast', 'PALM_COAST', 40, 16, 8],
+    ['pine-barrens', 'PINE_BARRENS', 40, 20], ['painted-hills', 'PAINTED_HILLS', 110, 26], ['forest-glades', 'FOREST_GLADES', 40, 20],
+    ['olive-groves', 'OLIVE_GROVES', 45, 18], ['moorland', 'MOORLAND', 40, 14], ['thornveld', 'THORNVELD', 50, 20],
 ]) {
-    const t = find((c, x, z) => nameOf(c) === b && around(x, z, 30, q => nameOf(q) === b) === 4);
+    const t = find((c, x, z) => nameOf(c) === b && around(x, z, reach ?? 30, q => nameOf(q) === b) === 4);
     add(name, t, t && vista(t, dist, up, 0.5, -0.2));
     // Standing in the plains, looking level across open land: where the chunks
     // end and far terrain begins is in plain view.
@@ -181,12 +257,22 @@ await send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => 
 // A new data folder has no player yet, and the game would stop to ask for a
 // name (src/players.js). This run is not about that: say who is playing.
 process.env.WW_RELEASE_NOTES = 'none';      // no notes file: "What is New" does not come up over this run
+process.env.WW_SPLASH = '0';                  // no "Press any button to Play" first: straight to the title
 await fetch(`${base}/api/profiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Tester' }) });
 await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playerName: 'Tester' }) });
 await send('Page.navigate', { url: `${base}/game.html` });
 for (let i = 0; i < 80; i++) {
     await sleep(500);
     if (await evalJs(`(() => { const t = document.getElementById('TitleScreen'); return !!t && !t.classList.contains('hidden'); })()`).catch(() => false)) break;
+}
+// --menu: a picture of the title screen, over the place behind the menus (data/menu/scene.glb), first.
+if (process.argv.includes('--menu')) {
+    for (let i = 0; i < 60 && !(await evalJs(`!!window.__wwMenuScene?.state?.().ready`).catch(() => false)); i++) await sleep(500);
+    await sleep(2500);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    const file = path.join(OUT, `${SEED}-menu.png`);
+    fs.writeFileSync(file, Buffer.from(data, 'base64'));
+    console.log(`menu → ${file}`);
 }
 
 let world = await (await fetch(`${base}/api/worlds`, {
@@ -212,7 +298,7 @@ const presets = {
     classic: { renderDistance: 8, farTerrain: 0,  fogStart: 0.82, shadows: 'off',    clouds: 'fast',  sky: 'simple', eyeAdaptation: 'off' },
 };
 await dispatch('applySettings', { ...presets[PRESET] ?? presets.normal, particles: 'medium', ...(FAR != null ? { farTerrain: Number(FAR) } : {}) });
-await dispatch('setAtmosphere', { hours: Number(arg('hours', 11)), weather: arg('weather', 'sunny'), immediate: true, daylightCycle: false });
+await dispatch('setAtmosphere', { hours: Number(arg('hours', 11)), weather: arg('weather', 'sunny'), immediate: true, weatherCycle: false, daylightCycle: false });
 if (arg('clouds', null)) await dispatch('applySettings', { clouds: arg('clouds', 'fast') });
 
 async function settle(label, limitMs = 60000) {
@@ -355,7 +441,7 @@ if (CULL_CHECK) {
     // Nothing may move between the frames compared: no swaying leaves, no flicker.
     await evalJs(`(() => { const u = window.__wwAtmos().uniforms.uTime; Object.defineProperty(u, 'value', { get: () => 0, set: () => {} }); return 1; })()`);
     await dispatch('applySettings', { reduceMotion: true });
-    await dispatch('setAtmosphere', { hours: 11, weather: 'clear', immediate: true, daylightCycle: false });
+    await dispatch('setAtmosphere', { hours: 11, weather: 'clear', immediate: true, weatherCycle: false, daylightCycle: false });
     // A spectator: no mobs come to wander through the picture, and the camera stays where it is put.
     await dispatch('setGameMode', { gameMode: 'SPECTATOR' });
 }
@@ -385,7 +471,7 @@ for (const v of todo) {
     // Asked for again now that the view has loaded: the world's own clock and
     // weather start when the world has, which is after the first asking.
     if (arg('weather', null) || arg('hours', null)) {
-        await dispatch('setAtmosphere', { hours: Number(arg('hours', 11)), weather: arg('weather', 'sunny'), immediate: true, daylightCycle: false });
+        await dispatch('setAtmosphere', { hours: Number(arg('hours', 11)), weather: arg('weather', 'sunny'), immediate: true, weatherCycle: false, daylightCycle: false });
         await sleep(1500);
     }
     // --eval "<js>": something to do in the page before the picture is taken (open a menu, stand a mob there).

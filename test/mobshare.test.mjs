@@ -284,7 +284,8 @@ const ids = (mobs) => mobs.map(m => m.id).sort((a, b) => a - b).join();
     check('a mob standing in the player pushes them away from it', push.x < -0.3 && Math.abs(push.z) < 0.01, `${push.x.toFixed(2)}, ${push.z.toFixed(2)}`);
     run(2);
     const apart = Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z), off = Math.hypot(c.pos.x - g.pos.x, c.pos.z - g.pos.z);
-    check('two mobs in one place are pushed apart, and one standing in the player out of them', apart > 0.85 && off > 0.7, `apart ${apart.toFixed(2)}, off the player ${off.toFixed(2)}`);
+    // (Out of the player: a sheep's half width and the player's, 0.45 + 0.25 since the player is half a block wide.)
+    check('two mobs in one place are pushed apart, and one standing in the player out of them', apart > 0.85 && off > 0.65, `apart ${apart.toFixed(2)}, off the player ${off.toFixed(2)}`);
     check('… and nothing is pushed when nothing stands in anything', em.pushOn(20.5, G, 20.5).x === 0);
 }
 

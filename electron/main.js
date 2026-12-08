@@ -71,6 +71,13 @@ if (process.platform === 'win32') app.commandLine.appendSwitch('force_high_perfo
 // before it may make a sound; this is the game's own window, so it need not.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
+// The menu music is not the player's media. Left to itself Chromium lists it
+// in the system's media controls as if it were a song: the keyboard's
+// play/pause key went to the game instead of the player's music app, and the
+// game's own check for other media playing (server/mediaWatch.js — the music
+// pauses for a video or a music app) would find the game's music there too.
+app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+
 let mainWindow   = null;
 let serverOrigin = null;
 

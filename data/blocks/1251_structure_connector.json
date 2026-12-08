@@ -1,0 +1,22 @@
+{
+  "id": 1251,
+  "name": "STRUCTURE_CONNECTOR",
+  "terrainType": "solid",
+  "model": "connector",
+  "noCollision": true,
+  "color": [
+    0.57,
+    0.38,
+    0.84
+  ],
+  "hardness": 0.2,
+  "drops": [
+    {
+      "itemId": "structure_connector",
+      "count": 1
+    }
+  ],
+  "sound": "glass",
+  "flammable": 0,
+  "texture": "Glass.png"
+}

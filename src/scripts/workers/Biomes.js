@@ -50,6 +50,13 @@ const FALLBACK = {
     JUNGLE_LEAVES: 'LEAVES', ACACIA_LEAVES: 'LEAVES', CACTUS: 'LEAVES', LEAVES: 'WOOD',
     MUSHROOM_STEM: 'WOOD', RED_MUSHROOM_BLOCK: 'WOOD', BROWN_MUSHROOM_BLOCK: 'WOOD',
     MOSSY_STONE: 'STONE', WOODEN_PLANKS: 'WOOD', GLASS: 'WOODEN_PLANKS', WOOD: 'STONE',
+    JUNGLE_LOG: 'WOOD', ACACIA_LOG: 'WOOD', DARK_OAK_LOG: 'WOOD', WILLOW_LOG: 'WOOD', CHERRY_LOG: 'BIRCH_LOG',
+    DARK_OAK_LEAVES: 'LEAVES', WILLOW_LEAVES: 'LEAVES', CHERRY_LEAVES: 'BIRCH_LEAVES',
+    SALT: 'WHITE_TERRACOTTA', SCORIA: 'ANDESITE', VOLCANIC_ASH: 'GRAVEL',
+    OLIVE_LEAVES: 'ACACIA_LEAVES', AUTUMN_RED_LEAVES: 'LEAVES', AUTUMN_GOLD_LEAVES: 'BIRCH_LEAVES', FERN_FRONDS: 'JUNGLE_LEAVES',
+    // worldGen 5's.
+    PEAT: 'MUD', LOESS: 'SAND', CHALK: 'DIORITE', BLACK_SAND: 'GRAVEL', SHELL_SAND: 'SAND', RED_EARTH: 'RED_SAND',
+    TRAVERTINE: 'LIMESTONE', SULFUR_CRUST: 'YELLOW_TERRACOTTA', SILT: 'MUD', LICHEN_STONE: 'STONE', PALM_FRONDS: 'JUNGLE_LEAVES',
 };
 
 /** The id of block `name` in `reg`, or of its nearest stand-in (never AIR). */
@@ -168,6 +175,10 @@ export function normaliseBiome(b, index) {
         ores: b.ores ?? [],
         weather: b.weather ?? {},
         mapColor: b.mapColor ?? null,
+        // A variant of another biome (worldGen 5 on): never chosen by the
+        // climate itself, it takes patches of its base's land (BiomeSet.select).
+        variantOf: typeof b.variantOf === 'string' && b.variantOf ? b.variantOf : null,
+        variants: [],
         // Kept for the old generator's worlds (LegacyTerrainGenerator reads the
         // raw definitions itself; nothing here uses them).
         legacy: b,
@@ -175,12 +186,52 @@ export function normaliseBiome(b, index) {
 }
 
 const out = (v, r) => v < r[0] ? r[0] - v : v > r[1] ? v - r[1] : 0;
+
+/**
+ * Where a biome's variant takes its place: where the variant noise
+ * (Geography, `p.variant`, roughly −1 … 1) is over this — about a quarter of
+ * the base biome's land, in patches some hundreds of blocks across.
+ */
+export const VARIANT_EDGE = 0.3;
 const inside = (v, r) => v >= r[0] && v <= r[1];
 
+/**
+ * The biomes a world of generator version `worldGen` has, each at its place.
+ *
+ * A biome added later says which version brought it (`since`): an older world
+ * goes on without it, so the land it has not explored yet is the land it was
+ * always going to have. And a biome's place in the list seeds its patches and
+ * bands (TerrainGenerator._compile), so it must not move: each of ours says
+ * where it goes (`slot`) — the order the files happened to be read in, which
+ * differs from one system to another, no longer decides it — and the slot of
+ * one taken out stays, empty (`RETIRED_<slot>`: never chosen), so the biomes
+ * after it keep theirs. MUSHROOM_FIELDS (slot 12) was taken out on 2026-12-01.
+ * A pack's biome without a slot goes after ours, in the order it came.
+ */
+export function biomesOf(defs, worldGen = Infinity) {
+    const own = [], rest = [];
+    for (const b of defs ?? []) {
+        if (b.since > worldGen) continue;
+        if (Number.isInteger(b.slot) && b.slot >= 0 && b.slot < 4096 && !own[b.slot]) own[b.slot] = b;
+        else rest.push(b);
+    }
+    const list = [];
+    for (let i = 0; i < own.length; i++) {
+        list.push(own[i] ?? { name: `RETIRED_${i}`, category: 'land', retired: true, require: { temperature: [9, 9] } });
+    }
+    return list.concat(rest);
+}
+
 export class BiomeSet {
-    /** @param {object[]} defs biome definitions from the GamePack */
-    constructor(defs) {
-        this.list = (defs ?? []).map(normaliseBiome);
+    /**
+     * @param {object[]} defs biome definitions from the GamePack
+     * @param {number} [worldGen] the world's generator version: the biomes it
+     *        has (biomesOf). Without it, all of them.
+     */
+    constructor(defs, worldGen = Infinity) {
+        // (Geography reads it too: some of what it does is a version's.)
+        this.worldGen = worldGen;
+        this.list = biomesOf(defs, worldGen).map(normaliseBiome);
         // A pack with no biomes, or none for a category, still generates: every
         // category falls back to a plain default rather than leaving holes.
         const fallback = {
@@ -199,11 +250,19 @@ export class BiomeSet {
                 this.list.push(normaliseBiome(def, this.list.length));
             }
         }
+        // Variants: each listed on its base (of its own category), and never a
+        // candidate itself — one whose base is not here is never chosen at all.
+        for (const b of this.list) {
+            if (!b.variantOf) continue;
+            const base = this.list.find(x => x.name === b.variantOf && !x.variantOf && x.category === b.category);
+            if (base) base.variants.push(b.index);
+        }
+        this.hasVariants = this.list.some(b => b.variants.length > 0);
         this.byCategory = {};
         this.fallback = {};
         const open = (b) => Object.values(b.require).every(r => r[0] <= -1e9 && r[1] >= 1e9);
         for (const cat of CATEGORIES) {
-            this.byCategory[cat] = this.list.filter(b => b.category === cat);
+            this.byCategory[cat] = this.list.filter(b => b.category === cat && !b.variantOf);
             // Used when no candidate's requirements are met; never a rare biome.
             this.fallback[cat] = this.byCategory[cat].find(open) ?? this.byCategory[cat][0];
         }
@@ -232,6 +291,11 @@ export class BiomeSet {
             const dp = out(p.plateau,     s.plateau)     * W_PLAT;
             const d = dt * dt + dh * dh + de * de + ds * ds + dp * dp - b.priority * 1e-6;
             if (d < bestD) { bestD = d; best = b; }
+        }
+        // … or one of its variants, where the variant noise says (worlds that have any).
+        const v = best.variants;
+        if (v.length && p.variant > VARIANT_EDGE) {
+            return v[Math.min(v.length - 1, Math.floor((p.variant - VARIANT_EDGE) / (1.2 - VARIANT_EDGE) * v.length))];
         }
         return best.index;
     }

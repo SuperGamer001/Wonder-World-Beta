@@ -1,0 +1,67 @@
+{
+  "name": "FEN",
+  "slot": 75,
+  "since": 5,
+  "variantOf": "SWAMP",
+  "category": "land",
+  "temperature": 0.66,
+  "humidity": 0.85,
+  "mapColor": "#5c9a6a",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "underwater": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "MOSS",
+        "scale": 9,
+        "threshold": 0.2
+      },
+      {
+        "block": "PEAT",
+        "scale": 12,
+        "threshold": 0.4,
+        "under": true
+      },
+      {
+        "block": "MUD",
+        "scale": 8,
+        "threshold": 0.65
+      }
+    ],
+    "underwaterPatches": [
+      {
+        "block": "CLAY",
+        "scale": 12,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {
+    "swamp_tree": {
+      "frequency": 0.0024
+    },
+    "huge_mushroom": {
+      "frequency": 0.00006
+    }
+  }
+}

@@ -20,9 +20,13 @@
  *     column's own faces and strips take over.
  *   • Every Mesh voxel hides faces drawn against it (`occ`). See
  *     buildOccluderTable for why that is safe even for deformed ones.
- *   • Standing water beside the ground is carried on over it, as far as the
- *     ground stays under its surface (_emitShores): the water meets the shore
- *     along a curve, and no edge of it hangs in the air over the ground.
+ *   • Water is open ground to the shapes, as air is: ground under and beside
+ *     it is smooth, as on land (the user, 2026-12-04). So a shore comes down
+ *     under the water's surface, and the water is drawn on over it as far as
+ *     the ground stays under its surface (_emitShores): the water meets the
+ *     shore along a curve, and no edge of it hangs in the air over the ground
+ *     sloping away under it. (From 2026-12-02 to then water held the ground
+ *     beside and under it to cubes, and this was taken out.)
  *
  * Patches are shaded smoothly: each vertex carries the surface normal at that
  * point (GreedyMesher's signed-byte `normals`), neighbouring patches compute
@@ -45,7 +49,7 @@ import { FLUID_SOURCE, WATER_SURFACE } from '../engine/BlockRegistry.js';
 import { FACE_NORMAL8, markSection } from './GreedyMesher.js';
 import { SECTION_SHIFT } from '../engine/Visibility.js';
 import {
-    KIND_EMPTY, KIND_MESH, SENTINEL, SMOOTH_REACH, SMOOTH_SAMPLES, GENTLE_DEFAULT,
+    KIND_EMPTY, KIND_MESH, SENTINEL, SMOOTH_REACH, SMOOTH_SAMPLES, GENTLE_DEFAULT, SMOOTH_DEEP,
     EDGE_A, EDGE_B, CORNER_U, CORNER_V,
     SmoothField, buildKindTable, buildOccluderTable, describeVoxel, isDeformed, newShape,
     edgeSample, surfaceGrid, gridHeightAt,
@@ -69,17 +73,6 @@ const SIDES = [
 const AROUND_DX = [-1, 1, 0, 0, -1, 1, -1, 1];
 const AROUND_DZ = [0, 0, -1, 1, -1, -1, 1, 1];
 
-/** A normal component (-1..1) as a signed byte, as GreedyMesher stores them. */
-const n8 = (v) => Math.round((v > 1 ? 1 : v < -1 ? -1 : v) * 127);
-
-/** The block face (0..5 = +X -X +Y -Y +Z -Z) closest to a direction; ties go to ±Y. */
-function closestFace(nx, ny, nz) {
-    const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
-    if (ay >= ax && ay >= az) return ny > 0 ? 2 : 3;
-    if (ax >= az)             return nx > 0 ? 0 : 1;
-    return nz > 0 ? 4 : 5;
-}
-
 /** How far the point (u, v) of a voxel is from the side or corner `k` of AROUND. */
 function distTo(k, u, v) {
     switch (k) {
@@ -92,6 +85,17 @@ function distTo(k, u, v) {
         case 6: return Math.hypot(u, 1 - v);
         default: return Math.hypot(1 - u, 1 - v);
     }
+}
+
+/** A normal component (-1..1) as a signed byte, as GreedyMesher stores them. */
+const n8 = (v) => Math.round((v > 1 ? 1 : v < -1 ? -1 : v) * 127);
+
+/** The block face (0..5 = +X -X +Y -Y +Z -Z) closest to a direction; ties go to ±Y. */
+function closestFace(nx, ny, nz) {
+    const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+    if (ay >= ax && ay >= az) return ny > 0 ? 2 : 3;
+    if (ax >= az)             return nx > 0 ? 0 : 1;
+    return nz > 0 ? 4 : 5;
 }
 
 export class SmoothMesher {
@@ -121,21 +125,29 @@ export class SmoothMesher {
         // Room for a strip's samples, and two more between each pair (a wall
         // is cut off at the top of its level: see _emitWall; a side, where
         // the ground beside crosses its edges: _emitSide).
-        const most    = SMOOTH_SAMPLES[SMOOTH_SAMPLES.length - 1].length * 3;
+        // (A clipped strip: up to four more between each pair, _clippedStrip.)
+        const most    = SMOOTH_SAMPLES[SMOOTH_SAMPLES.length - 1].length * 5;
         this._stripT  = new Float64Array(most);
         this._stripB  = new Float64Array(most);
         this._stripP  = new Float64Array(most);
+        this._lineA   = new Float64Array(most);
+        this._lineB   = new Float64Array(most);
+        this._qs      = new Float64Array(4);
         this._cut     = new Float64Array(4);
         // A piece of a shore's water: a grid triangle cut to where the ground
         // is under the water (at most four corners), u and v.
         this._wu = new Float64Array(8);
         this._wv = new Float64Array(8);
+        this._pu = new Float64Array(3);
+        this._pv = new Float64Array(3);
+        this._ph = new Float64Array(3);
 
         // Set per job by prepare().
         this._v = null;
         this._px = this._nx = this._pz = this._nz = null;
         this._cpp = this._cpn = this._cnp = this._cnn = null;
         this._list = [];
+        this._cuts = [];   // blocks a top's surface comes down into: (lx, ly, lz, id, how far under the top)
     }
 
     /**
@@ -145,7 +157,7 @@ export class SmoothMesher {
      * @param {object}      neighbors  { "1,0", "-1,0", "0,1", "0,-1" } expanded chunks
      * @param {object}      diagonals  { "1,1", "1,-1", "-1,1", "-1,-1" } expanded chunks
      * @param {{min,max}}   yRange
-     * @returns {{ occ, partial, emit(sink), shore(sink), read(lx, ly, lz) }} context for GreedyMesher.meshGroup
+     * @returns {{ occ, partial, emit(sink), shore(sink), read(lx, ly, lz) }} context for GreedyMesher.meshGroup (shore: standing water on over its shore, into the transparent sink)
      */
     prepare(voxels, neighbors, diagonals, yRange) {
         this._v   = voxels;
@@ -190,6 +202,28 @@ export class SmoothMesher {
             }
         }
 
+        // A top whose surface comes down into the ground under it — on steep
+        // ground (SmoothShape, "Steep ground"), or half a block at a half
+        // corner — cuts those blocks too: they leave the greedy pass, and draw
+        // what of their sides is left above the ground beside them (_emitCut).
+        // The top's own patch is the surface, all of it.
+        const cuts = this._cuts;
+        cuts.length = 0;
+        for (let i = 0; i < list.length; i += 4) {
+            const lx = list[i], ly = list[i + 1], lz = list[i + 2];
+            if (kind[this._read(lx, ly + 1, lz)] !== KIND_EMPTY) continue;
+            let m = 0;
+            for (let c = 0; c < 4; c++) { const v = this.field.corner(lx + CORNER_U[c], ly, lz + CORNER_V[c], true); if (v < m) m = v; }
+            if (m >= -0.5) continue;
+            const d = Math.min(SMOOTH_DEEP - 1, Math.ceil(-m - 1e-9));
+            for (let j = 1; j <= d && ly - j >= 0; j++) {
+                const ci = lx + (ly - j) * SY + lz * SZ;
+                if (kind[voxels[ci]] !== KIND_MESH || partial[ci]) break;
+                partial[ci] = 1;
+                cuts.push(lx, ly - j, lz, voxels[ci], j);
+            }
+        }
+
         return {
             occ: this.occ,
             partial,
@@ -197,6 +231,10 @@ export class SmoothMesher {
             // For what stands on the ground (a plant): is this block ground, and how high is its surface.
             isMesh: (id) => this.kind[id] === KIND_MESH,
             topHeight: (lx, ly, lz) => this.topHeight(lx, ly, lz),
+            // The height of the ground's surface at the lattice corner (X, Z) of level ly, in that
+            // level's blocks: what every voxel round that corner draws there (GreedyMesher._emitFluids).
+            corner: (X, ly, Z) => this.field.corner(X, ly, Z, true),
+            shore: (sink) => this._emitShores(sink),
             emit: (sink) => {
                 for (let i = 0; i < list.length; i += 4) {
                     // Everything a deformed voxel draws is inside its own cell,
@@ -205,8 +243,11 @@ export class SmoothMesher {
                     describeVoxel(this.field, this.flipped, list[i], list[i + 1], list[i + 2], s);
                     this._emitVoxel(sink, list[i], list[i + 1], list[i + 2], list[i + 3], s);
                 }
+                for (let i = 0; i < cuts.length; i += 5) {
+                    markSection(sink, cuts[i + 1] >> SECTION_SHIFT);
+                    this._emitCut(sink, cuts[i], cuts[i + 1], cuts[i + 2], cuts[i + 3], cuts[i + 4]);
+                }
             },
-            shore: (sink) => this._emitShores(sink),
         };
     }
 
@@ -240,13 +281,15 @@ export class SmoothMesher {
         const occ = this.occ;
         const above = this._read(lx, ly + 1, lz);
         // (The bottom of a thin sheet is split into triangles as its top is.)
+        const below = this._read(lx, ly - 1, lz);
         const g = occ[above] ? null : this._emitPatch(sink, s.top, false, lx, ly, lz, id, null);
-        if (!occ[this._read(lx, ly - 1, lz)]) this._emitPatch(sink, s.bot, true,  lx, ly, lz, id, g);
-        const surface = this.kind[above] === KIND_EMPTY;
+        if (!occ[below]) this._emitPatch(sink, s.bot, true,  lx, ly, lz, id, g);
+        const surface = this.kind[above] === KIND_EMPTY, ceiling = this.kind[below] === KIND_EMPTY;
         for (const sd of SIDES) {
             const nid = this._read(lx + sd.dx, ly, lz + sd.dz);
             if (!occ[nid]) this._emitSide(sink, s, sd, lx, ly, lz, id);
-            if (surface)   this._emitWall(sink, s, sd, lx, ly, lz, nid);
+            if (surface)   this._emitWall(sink, s, sd, lx, ly, lz, nid, false);
+            if (ceiling)   this._emitWall(sink, s, sd, lx, ly, lz, nid, true);
         }
     }
 
@@ -266,7 +309,14 @@ export class SmoothMesher {
         const r0 = h[0], r1 = h[nu], r3 = h[nv * w], r2 = h[nv * w + nu];
         const sx = ((r1 + r2) - (r0 + r3)) / 2, sz = ((r3 + r2) - (r0 + r1)) / 2;
         const ni = flip ? closestFace(sx, -1, sz) : closestFace(-sx, 1, -sz);
-        const layer = (ni === 2 ? m._layerTop : ni === 3 ? m._layerBottom : m._layerSide)[id];
+        // A top coming down through the ground under it, steep enough to be
+        // drawn as a side (steep ground), shows what the block is made of
+        // under its top — earth under grass, rock under rock — not its side,
+        // whose top edge (a grass block's fringe) would come round again at
+        // every level the slope passes and draw it as steps.
+        let deep = false;
+        if (!flip && ni !== 2 && ni !== 3) for (let k = 0; k < h.length && !deep; k++) if (h[k] < 0) deep = true;
+        const layer = (ni === 2 ? m._layerTop : ni === 3 || deep ? m._layerBottom : m._layerSide)[id];
         const cb = id * 18 + ni * 3;
         // Textured: the blend bytes (MeshFormat.js) — on a top patch showing
         // its top texture, the ground that spreads over its edges.
@@ -358,6 +408,83 @@ export class SmoothMesher {
     }
 
     /**
+     * A block a top's surface comes down into, `j` blocks under that top (see
+     * prepare): the top's patch draws the surface; this draws, on this level,
+     * what shows of the sides round it. Toward open ground (air, water): its
+     * own side, from its foot up to the top's edge. Toward ground beside: the
+     * wall of that ground, from the top's edge up to that ground's surface
+     * on this level — so between two columns the lower one draws the wall, on
+     * every level, as a top does on its own (_emitWall); the higher one, whose
+     * edge is above the other's, draws nothing there.
+     */
+    _emitCut(sink, lx, L, lz, id, j) {
+        const kind = this.kind, s = this._shape, ev = this._e;
+        describeVoxel(this.field, this.flipped, lx, L + j, lz, s);
+        const top = s.top;
+        const la = this._lineA, ha = this._lineB;
+        for (const sd of SIDES) {
+            const e = sd.edge, eo = e ^ 1, nx = lx + sd.dx, nz = lz + sd.dz;
+            const nid = this._read(nx, L, nz), nk = kind[nid];
+            if (nk !== KIND_MESH && this.occ[nid]) continue;                  // a Solid block hides it
+            let other = null, off = 0;
+            const wall = nk === KIND_MESH;
+            if (wall) {
+                // That ground's surface on this level: its top's, on this level
+                // or within reach over it — else it is whole here.
+                for (let q = 0; q < SMOOTH_DEEP; q++) {
+                    const kq = kind[this._read(nx, L + q + 1, nz)];
+                    if (kq === KIND_MESH) continue;
+                    if (kq === KIND_EMPTY && describeVoxel(this.field, this.flipped, nx, L + q, nz, this._shape2)) { other = this._shape2.top; off = q; }
+                    break;
+                }
+            }
+            const S = top.sets[other ? Math.max(top.elev[e], other.elev[eo]) : top.elev[e]];
+            for (let k = 0; k < S.length; k++) {
+                edgeSample(top, e, S[k], ev);
+                const mine = ev[0] + j;
+                if (!wall) { la[k] = 0; ha[k] = mine; continue; }
+                la[k] = mine;
+                if (other) { edgeSample(other, eo, S[k], ev); ha[k] = ev[0] + off; } else ha[k] = 1;
+            }
+            this._clippedStrip(sink, sd, lx, L, lz, S, la, ha, !wall, wall ? nid : id);
+        }
+    }
+
+    /**
+     * A strip on side `sd` of voxel (lx, ly, lz) between two lines given at
+     * the positions S (each straight between them), both clipped to the
+     * voxel's own level: where either line passes the bottom or the top of the
+     * level between two positions, a sample exactly there, so strips of the
+     * levels over and under meet it on the line.
+     */
+    _clippedStrip(sink, sd, lx, ly, lz, S, la, ha, outward, id) {
+        const P = this._stripP, lo = this._stripB, hi = this._stripT, qs = this._qs;
+        let n = 0, any = false;
+        const clip = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+        for (let k = 0; k < S.length; k++) {
+            if (k > 0) {
+                const p0 = S[k - 1], p1 = S[k], l0 = la[k - 1], l1 = la[k], h0 = ha[k - 1], h1 = ha[k];
+                let m = 0;
+                if (l0 * l1 < 0) qs[m++] = l0 / (l0 - l1);
+                if ((l0 - 1) * (l1 - 1) < 0) qs[m++] = (1 - l0) / (l1 - l0);
+                if (h0 * h1 < 0) qs[m++] = h0 / (h0 - h1);
+                if ((h0 - 1) * (h1 - 1) < 0) qs[m++] = (1 - h0) / (h1 - h0);
+                for (let a = 1; a < m; a++) for (let b = a; b > 0 && qs[b - 1] > qs[b]; b--) { const t = qs[b]; qs[b] = qs[b - 1]; qs[b - 1] = t; }
+                for (let i = 0; i < m; i++) {
+                    const q = qs[i];
+                    P[n] = p0 + (p1 - p0) * q; lo[n] = clip(l0 + (l1 - l0) * q); hi[n] = clip(h0 + (h1 - h0) * q);
+                    if (hi[n] > lo[n]) any = true;
+                    n++;
+                }
+            }
+            P[n] = S[k]; lo[n] = clip(la[k]); hi[n] = clip(ha[k]);
+            if (hi[n] > lo[n]) any = true;
+            n++;
+        }
+        if (any) this._strip(sink, sd, lx, ly, lz, P, n, lo, hi, outward, id);
+    }
+
+    /**
      * The lines, along side `sd` of voxel (lx, ly, lz), of the ground in the
      * column beside that leaves its own block into this level: its top rising
      * from the level under (into this cell's neighbour, which is open), and a
@@ -391,14 +518,24 @@ export class SmoothMesher {
      * draws its own side). Nothing when the two columns draw the same line
      * along the edge, which is what a slope is made of.
      *
+     * `flip`: the same for a ceiling — a voxel with air under it — upside
+     * down: whatever of the next column hangs below this voxel's bottom edge
+     * there, down to the bottom of this level. Where a ceiling climbs a block
+     * a block in x and in z at once, the ceilings of its columns meet half way
+     * (SmoothShape, "Half corners"), and a block held up by the one under it
+     * keeps its corner: a sliver of its side shows under the ceiling beside
+     * it, which nothing drew — a hole in the roof of every such cave.
+     *
      * @param nid the block across that side, on this level
      */
-    _emitWall(sink, s, sd, lx, ly, lz, nid) {
+    _emitWall(sink, s, sd, lx, ly, lz, nid, flip) {
         const kind = this.kind, nk = kind[nid];
         // Open ground beside: it draws nothing over this voxel's edge (no
         // surface leaves its own block).
         if (nk !== KIND_MESH) return;
-        const e = sd.edge, top = s.top;
+        // Upside down, everything is as it is for a top: the surface, "up",
+        // and the heights (1 − h), which are turned back at the end.
+        const e = sd.edge, top = flip ? s.bot : s.top, up = flip ? -1 : 1;
         const a = EDGE_A[e], b = EDGE_B[e];
         const ca = top.c[a], cb = top.c[b];
         if (ca >= 1 && cb >= 1) return;                   // this edge is at full height: nothing shows over it
@@ -408,47 +545,37 @@ export class SmoothMesher {
         // level), and that column's own top voxel within reach, if it has one
         // (sy; NaN: it goes on up, or is built on).
         let sy = NaN;
-        const u1 = kind[this._read(nx, ly + 1, nz)];
+        const u1 = kind[this._read(nx, ly + up, nz)];
         if (u1 === KIND_EMPTY) return;                    // a top voxel on this level: it shares the edge
         if (u1 === KIND_MESH) {
-            const u2 = kind[this._read(nx, ly + 2, nz)];
-            if (u2 === KIND_EMPTY) sy = ly + 1;
-            else if (u2 === KIND_MESH && kind[this._read(nx, ly + 3, nz)] === KIND_EMPTY) sy = ly + 2;
+            const u2 = kind[this._read(nx, ly + 2 * up, nz)];
+            if (u2 === KIND_EMPTY) sy = ly + up;
+            else if (u2 === KIND_MESH && kind[this._read(nx, ly + 3 * up, nz)] === KIND_EMPTY) sy = ly + 2 * up;
         }
 
         const eo = e ^ 1;        // the same lattice edge, as the voxel across it numbers it
         let other = null, off = 0;
         if (sy === sy) {
-            off = sy - ly;
-            if (describeVoxel(this.field, this.flipped, nx, sy, nz, this._shape2)) other = this._shape2.top;
+            off = (sy - ly) * up;
+            if (describeVoxel(this.field, this.flipped, nx, sy, nz, this._shape2)) other = flip ? this._shape2.bot : this._shape2.top;
         }
 
-        // Both lines at every sample either takes — and where the other
-        // column's line passes the top of this level, a sample exactly there:
-        // cut off sample by sample, the wall would lose the corner between.
-        const cap = 1;
+        // Both lines at every sample either takes, kept to this level: where
+        // the other column's line passes its top, or this edge (coming down
+        // through the ground under it, on steep ground) its bottom, a sample
+        // exactly there. Under this level, the blocks this top comes down into
+        // draw the wall on theirs (_emitCut).
         const S = top.sets[other ? Math.max(top.elev[e], other.elev[eo]) : top.elev[e]];
-        const P = this._stripP, lo = this._stripB, hi = this._stripT, ev = this._e;
-        let n = 0, any = false, pl = 0, ll = 0, hl = 0;
+        const la = this._lineA, ha = this._lineB, ev = this._e;
         for (let k = 0; k < S.length; k++) {
             const p = S[k];
             edgeSample(top, e, p, ev);
-            const l = ev[0];
-            let h = cap;
-            if (other) { edgeSample(other, eo, p, ev); h = ev[0] + off; }
-            else if (sy === sy) h = 1 + off;                  // a whole block
-            if (k > 0 && (hl - cap) * (h - cap) < 0) {
-                const q = (cap - hl) / (h - hl);
-                P[n] = pl + (p - pl) * q; lo[n] = ll + (l - ll) * q; hi[n] = cap;
-                if (hi[n] > lo[n]) any = true;
-                n++;
-            }
-            P[n] = p; lo[n] = l; hi[n] = h > cap ? cap : h;
-            if (hi[n] > lo[n]) any = true;
-            n++;
-            pl = p; ll = l; hl = h;
+            la[k] = ev[0];
+            if (other) { edgeSample(other, eo, p, ev); ha[k] = ev[0] + off; }
+            else ha[k] = sy === sy ? 1 + off : 1;              // a whole block
+            if (flip) { const t = 1 - la[k]; la[k] = 1 - ha[k]; ha[k] = t; }
         }
-        if (any) this._strip(sink, sd, lx, ly, lz, P, n, lo, hi, false, nid);
+        this._clippedStrip(sink, sd, lx, ly, lz, S, la, ha, false, nid);
     }
 
     /**
@@ -511,50 +638,73 @@ export class SmoothMesher {
     /**
      * Standing water carried on over the ground of its shore.
      *
-     * Ground beside water comes down to the bottom of its block at the water's
-     * edge (water is open ground to it), which is under the water's surface
-     * (WATER_SURFACE). So the surface of the water is drawn on over the
-     * ground, wherever the ground is under it: the shoreline is where the
-     * ground comes up out of the water — a curve across the block, the same
-     * curve in both blocks either side of a seam, since both draw that seam's
-     * line — and the edge of the water's own block, which used to hang in the
-     * air over the ground sloping away under it, is covered.
+     * Water is open ground to the shapes, so ground beside it comes down to
+     * the bottom of its block at the water's edge — under the water's surface
+     * (WATER_SURFACE) — and on steep ground further, through the blocks under
+     * it (SmoothShape, "Steep ground"). So the surface of the water is drawn
+     * on over the ground, wherever the ground is under it: the shoreline is
+     * where the ground comes up out of the water — a curve across the block,
+     * the same curve in both blocks either side of a seam, since both draw
+     * that seam's line — and the edge of the water's own block, which would
+     * hang in the air over the ground sloping away under it, is covered.
      *
-     * Only standing water open to the sky, on this voxel's level, beside it or
-     * at one of its corners; and only on the part of the voxel nearer that
-     * water than any dry open ground beside it, so the water does not reach
-     * across to ground that runs down somewhere dry. In the transparent mesh,
-     * twice like all the water (once facing each way).
+     * Only standing water open to the sky, on the level of the top it is
+     * carried over or one the top comes down to, beside it or at one of its
+     * corners; and only on the part of the voxel nearer that water than any
+     * dry open ground beside it, so the water does not reach across to ground
+     * that runs down somewhere dry. In the transparent mesh, twice like all
+     * the water (once facing each way).
      */
     _emitShores(sink) {
-        const list = this._list, m = this.mesher, kind = this.kind, s = this._shape;
-        const flow = m._flow, airLike = m._airLike, cutout = m._cutout;
-        const W = WATER_SURFACE;
+        const list = this._list, m = this.mesher, kind = this.kind, s = this._shape, field = this.field;
+        const flow = m._flow;
         for (let i = 0; i < list.length; i += 4) {
             const lx = list[i], ly = list[i + 1], lz = list[i + 2];
             const over = this._read(lx, ly + 1, lz);
             if (kind[over] !== KIND_EMPTY || flow[over] !== 0) continue;   // covered, or under water itself
-            // Which of the eight round it are water whose surface is open, and
-            // which are dry open ground (air, a plant, flowing water).
-            let wet = 0, dry = 0, layer = -1;
-            for (let k = 0; k < 8; k++) {
-                const x = lx + AROUND_DX[k], z = lz + AROUND_DZ[k];
-                const id = this._read(x, ly, z);
-                if (flow[id] === FLUID_SOURCE) {
-                    const up = this._read(x, ly + 1, z);
-                    if (airLike[up] === 1 || cutout[up] === 1) {
-                        wet |= 1 << k;
-                        if (layer < 0) layer = m._layerTop[id];
-                        continue;
-                    }
-                }
-                if (kind[id] === KIND_EMPTY) dry |= 1 << k;
+            // The levels its top reaches down to: its own, and on steep ground those under it.
+            let low = 0;
+            for (let c = 0; c < 4; c++) { const v = field.corner(lx + CORNER_U[c], ly, lz + CORNER_V[c], true); if (v < low) low = v; }
+            const deepest = ly - Math.min(SMOOTH_DEEP, Math.ceil(-low - 1e-9));
+            for (let L = ly; L >= deepest; L--) {
+                if (L < ly && kind[this._read(lx, L, lz)] !== KIND_MESH) break;   // the column is open here: not a top come down through it
+                const w = this._shoreAt(lx, L, lz);
+                if (w === null) continue;
+                if (!describeVoxel(field, this.flipped, lx, ly, lz, s)) break;
+                this._shoreWater(sink, surfaceGrid(s.top, false), lx, ly, lz, L - ly + WATER_SURFACE, L + 1, w.wet, w.dry, w.layer);
+                break;
             }
-            if (wet === 0) continue;
-            if (!describeVoxel(this.field, this.flipped, lx, ly, lz, s)) continue;
-            const g = surfaceGrid(s.top, false);
-            this._shoreWater(sink, g, lx, ly, lz, W, wet, dry, layer);
         }
+    }
+
+    /**
+     * Which of the eight columns round (lx, lz) hold water on level L with its
+     * surface open (`wet`): standing water, or a flow seven eighths deep, whose
+     * surface is as high (WATER_SURFACE) — the water on top of every step a
+     * river comes down (a fall with a 7 over it), and a stream level with the
+     * water it runs out of. Which are dry open ground (`dry`: air, a plant, a
+     * shallower flow). Or null with no water there.
+     */
+    _shoreAt(lx, L, lz) {
+        const m = this.mesher, kind = this.kind, flow = m._flow, airLike = m._airLike, cutout = m._cutout;
+        let wet = 0, dry = 0, layer = -1;
+        for (let k = 0; k < 8; k++) {
+            const x = lx + AROUND_DX[k], z = lz + AROUND_DZ[k];
+            const id = this._read(x, L, z);
+            if (flow[id] === FLUID_SOURCE || flow[id] === 7) {
+                const up = this._read(x, L + 1, z);
+                if (airLike[up] === 1 || cutout[up] === 1) {
+                    wet |= 1 << k;
+                    if (layer < 0) layer = m._layerTop[id];
+                    continue;
+                }
+            }
+            if (kind[id] === KIND_EMPTY) dry |= 1 << k;
+        }
+        if (wet === 0) return null;
+        const r = this._shoreHit ?? (this._shoreHit = { wet: 0, dry: 0, layer: -1 });
+        r.wet = wet; r.dry = dry; r.layer = layer;
+        return r;
     }
 
     /** Is (u, v) at least as near the water (`wet`) as any dry open ground (`dry`)? */
@@ -568,8 +718,13 @@ export class SmoothMesher {
         return dw <= dd + 1e-9;
     }
 
-    /** The water over one shore voxel: each triangle of its top grid, cut to where the ground is under level W. */
-    _shoreWater(sink, g, lx, ly, lz, W, wet, dry, layer) {
+    /**
+     * The water over one shore voxel: each triangle of its top grid, cut to
+     * where the ground is under level W (of the voxel's own block: under 0 on
+     * a top that comes down into the blocks under it). `plane` is the level
+     * the water's own top is on, for the order translucent faces are drawn in.
+     */
+    _shoreWater(sink, g, lx, ly, lz, W, plane, wet, dry, layer) {
         const us = g.us, vs = g.vs, nu = us.length - 1, nv = vs.length - 1, w = nu + 1, h = g.h;
         let lowest = Infinity;
         for (let k = 0; k < h.length; k++) if (h[k] < lowest) lowest = h[k];
@@ -581,24 +736,26 @@ export class SmoothMesher {
                 const h00 = h[k], h10 = h[k + 1], h01 = h[k + w], h11 = h[k + w + 1];
                 if (h00 >= W && h10 >= W && h01 >= W && h11 >= W) continue;
                 if (g.diag[j * nu + i] === 0) {
-                    this._waterTri(sink, u0, v0, h00, u1, v0, h10, u1, v1, h11, lx, ly, lz, W, wet, dry, layer);
-                    this._waterTri(sink, u0, v0, h00, u1, v1, h11, u0, v1, h01, lx, ly, lz, W, wet, dry, layer);
+                    this._waterTri(sink, u0, v0, h00, u1, v0, h10, u1, v1, h11, lx, ly, lz, W, plane, wet, dry, layer);
+                    this._waterTri(sink, u0, v0, h00, u1, v1, h11, u0, v1, h01, lx, ly, lz, W, plane, wet, dry, layer);
                 } else {
-                    this._waterTri(sink, u0, v0, h00, u1, v0, h10, u0, v1, h01, lx, ly, lz, W, wet, dry, layer);
-                    this._waterTri(sink, u1, v0, h10, u1, v1, h11, u0, v1, h01, lx, ly, lz, W, wet, dry, layer);
+                    this._waterTri(sink, u0, v0, h00, u1, v0, h10, u0, v1, h01, lx, ly, lz, W, plane, wet, dry, layer);
+                    this._waterTri(sink, u1, v0, h10, u1, v1, h11, u0, v1, h01, lx, ly, lz, W, plane, wet, dry, layer);
                 }
             }
         }
     }
 
     /** The part of one ground triangle that is under level W, as a piece of water's surface at W. */
-    _waterTri(sink, ua, va, ha, ub, vb, hb, uc, vc, hc, lx, ly, lz, W, wet, dry, layer) {
-        const U = this._wu, V = this._wv;
+    _waterTri(sink, ua, va, ha, ub, vb, hb, uc, vc, hc, lx, ly, lz, W, plane, wet, dry, layer) {
+        const U = this._wu, V = this._wv, pu = this._pu, pv = this._pv, ph = this._ph;
+        pu[0] = ua; pu[1] = ub; pu[2] = uc;
+        pv[0] = va; pv[1] = vb; pv[2] = vc;
+        ph[0] = ha; ph[1] = hb; ph[2] = hc;
         let n = 0;
         // Clip the triangle to h < W (the ground is planar over it).
-        const pu = [ua, ub, uc], pv = [va, vb, vc], ph = [ha, hb, hc];
         for (let a = 0; a < 3; a++) {
-            const b = (a + 1) % 3;
+            const b = a === 2 ? 0 : a + 1;
             const ina = ph[a] < W, inb = ph[b] < W;
             if (ina) { U[n] = pu[a]; V[n] = pv[a]; n++; }
             if (ina !== inb) {
@@ -619,6 +776,6 @@ export class SmoothMesher {
             p[q * 3] = lx + U[src]; p[q * 3 + 1] = y; p[q * 3 + 2] = lz + V[src];
             t[q * 2] = V[src]; t[q * 2 + 1] = U[src];
         }
-        m._fluidQuad(sink, 1, ly + 1, layer, 0, 127, 0);
+        m._fluidQuad(sink, 1, plane, layer, 0, 127, 0);
     }
 }

@@ -1,5 +1,6 @@
 {
   "name": "DESERT",
+  "slot": 6,
   "category": "land",
   "temperature": 0.9,
   "humidity": 0.1,

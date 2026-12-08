@@ -105,17 +105,20 @@ export function blockTextureLayers(reg) {
         if (!index.has(p)) { index.set(p, layers.length); layers.push(p); }
         return index.get(p);
     };
-    const defs = reg.serialize().filter(b => b.textures && !BLOCK_FACE_MAP[b.id]);
+    // (A built-in block is here only for the sprigs its leaves grow: `tuftTexture`.)
+    const defs = reg.serialize().filter(b => (b.textures && !BLOCK_FACE_MAP[b.id]) || b.tuftTexture);
     // Leaves first, so their layers form one run the vertex shader can test.
     defs.sort((a, b) => (b.leaves ? 1 : 0) - (a.leaves ? 1 : 0));
     let lo = -10, hi = -10;
+    const run = (l) => { if (lo < 0) lo = l; if (l > hi) hi = l; };
     for (const b of defs) {
-        const face = { top: layerOf(b.textures.top), side: layerOf(b.textures.side), bottom: layerOf(b.textures.bottom) };
+        const builtIn = BLOCK_FACE_MAP[b.id];
+        const face = builtIn ? { ...builtIn }
+            : b.textures ? { top: layerOf(b.textures.top), side: layerOf(b.textures.side), bottom: layerOf(b.textures.bottom) }
+            : { top: -1, side: -1, bottom: -1 };
+        if (b.leaves && !builtIn && b.textures) { run(face.top); run(face.side); run(face.bottom); }
+        if (b.tuftTexture) { face.tuft = layerOf(b.tuftTexture); if (b.leaves) run(face.tuft); }
         faceMap[b.id] = face;
-        if (b.leaves) {
-            if (lo < 0) lo = face.top;
-            hi = Math.max(hi, face.top, face.side, face.bottom);
-        }
     }
     return { layers, faceMap, swayRange: [lo, hi] };
 }

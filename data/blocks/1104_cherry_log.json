@@ -1,0 +1,29 @@
+{
+  "id": 1104,
+  "name": "CHERRY_LOG",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 7
+  },
+  "textures": {
+    "top": "Cherry_Log_Top.png",
+    "side": "Cherry_Log.png",
+    "bottom": "Cherry_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.38,
+    0.22,
+    0.2
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "cherry_log",
+      "count": 1
+    }
+  ]
+}

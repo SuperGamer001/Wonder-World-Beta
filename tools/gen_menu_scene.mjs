@@ -40,8 +40,10 @@
 // sway, water) and on the scene (the views, where the player's figure and the
 // animals stand, the fog).
 //
-// **The views are part of the bake.** Move a camera (SCENE.views) and run this
-// again: what it leaves out depends on where they are.
+// **The views are part of the bake**, and so is the way between them
+// (SCENE.paths, flown by engine/MenuPath.js in the menu and here alike). Move a
+// camera or the path and run this again: what it leaves out depends on where
+// they are.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,6 +57,7 @@ import { computeSkylight }  from '../src/scripts/workers/Skylight.js';
 import { UV_SCALE, NO_LAYER } from '../src/scripts/engine/MeshFormat.js';
 import { BLOCK_FACE_MAP, blockTextureLayers } from '../src/scripts/engine/BlockTextures.js';
 import { SKY_MAX, SKY_FALLOFF, SKY_MIN } from '../src/scripts/engine/Sun.js';
+import { pathPose } from '../src/scripts/engine/MenuPath.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (name, def) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : def; };
@@ -62,35 +65,56 @@ const ALL = process.argv.includes('--all');
 const OUT = arg('out', path.join(root, 'data', 'menu', 'scene.glb'));
 
 // ── The place ────────────────────────────────────────────────────────────────
-// Open grass with a few houses and trees on it, a mountain with snow on its
-// peak standing two hundred blocks behind, and the sea round to the left.
-// Each view is where the camera stands (x, z; it is put at eye height over the
-// ground there) and the way it looks (yaw and pitch as the game's camera:
-// yaw 0 looks along −z). `figure` and `animals` are placed from a view: so far
-// ahead of it, and so far to its right.
+// A plain running down to a sandy bay of the sea, and on the left a long ridge
+// of mountain whose peak (265 high, snow on it) stands 250 blocks off. (Found
+// on the seed's geography by what a camera there would see: open sea over the
+// land ahead, a summit that fits in the picture to one side. Until 2026-11-28
+// it was a meadow on seed 4242 with the mountain behind and the sea to one side.)
+//
+// Each view is where the camera is (x, z) and the way it looks (yaw and pitch
+// as the game's camera: yaw 0 looks along −z). It stands at eye height over the
+// ground there (`eye`, or SCENE.eye), or at `y` if it says one (in the air). `figure` and `animals`
+// are placed from a view: so far ahead of it, and so far to its right.
+//
+// `path` is the way between title and worlds, as engine/MenuPath.js flies it:
+// a curve through two control points (world positions) — away over the
+// figure's head and up, then round onto the peak and in at it — the camera
+// turned to its new view over the first `turn` of the way.
 const SCENE = {
-    seed: 4242,
-    center: [-2160, -3288],
-    radius: 17,                       // chunks
+    seed: 2026,
+    center: [-1090, -2245],
+    radius: 27,                       // chunks: wide enough for the distant view while the game loads
     hours: 16.2,                      // the afternoon it always is there
-    fog: [236, 268],                  // blocks: where the haze begins, and where it is complete
+    fog: [275, 325],                  // blocks: where the haze begins, and where it is complete (a view may say its own)
     eye: 1.7,
     views: {
-        title:  { at: [-2155.4, -3286.1], yaw: -0.39, pitch: 0.15, fov: 72 }, // the mountain over the meadow, a house to the left
-        worlds: { at: [-2184, -3276], yaw: 0.95, pitch: 0.05, fov: 70 },      // along the hill to the sea, the cliffs on the right
+        // While the game loads: high up and far back, the whole bay and the mountain (2026-11-29).
+        intro:  { at: [-905, -2060], y: 185, yaw: 0.28, pitch: -0.24, fov: 62, fog: [350, 450] },
+        // The bay behind, the mountain on the left, and the player's Quiddle close in front, taking the middle
+        // of the screen (low, a couple of blocks off: the user's "center stage", 2026-11-29).
+        title:  { at: [-1008, -2160], eye: 0.75, yaw: 0.46, pitch: -0.02, fov: 78 },
+        worlds: { at: [-1000, -2290], y: 175, yaw: 1.33, pitch: 0.17, fov: 58 },  // out over the bay, along the ridge to the peak
     },
-    figure: { view: 'title', ahead: 6.4, right: -3.6 },
+    paths: [
+        // Down from on high, round behind the Quiddle, and in to the title.
+        { from: 'intro', to: 'title', c1: [-919, 155, -2108], c2: [-997, 92, -2138], turn: 0.75 },
+        // Out over the beach and the bay, climbing, and round to the left onto the mountain: it comes in from the east.
+        { from: 'title', to: 'worlds', c1: [-1000, 90, -2205], c2: [-955, 165, -2275], turn: 0.7 },
+    ],
+    // Places to keep the view from besides those (each { at: [x, y, z], yaw, pitch, fov }): for trying a
+    // new view before it is one — bake, then window.__wwMenuScene.view(look) in the menu. Empty when shipped.
+    looks: [],
+    // Right of the middle, with room over it for the player's name and under it for the Character button.
+    figure: { view: 'title', ahead: 2.5, right: 0.1 },
     animals: [
-        { type: 'cow', view: 'title', ahead: 15.5, right: 8.5 }, { type: 'cow', view: 'title', ahead: 24, right: 10 },
-        { type: 'sheep', view: 'title', ahead: 15, right: 1.5 }, { type: 'chicken', view: 'title', ahead: 9, right: 3.5 },
-        { type: 'sheep', view: 'worlds', ahead: 15, right: 5 }, { type: 'sheep', view: 'worlds', ahead: 19, right: 8 },
-        { type: 'sheep', view: 'worlds', ahead: 14, right: 11 },
-        { type: 'cow', view: 'worlds', ahead: 26, right: 4 }, { type: 'pig', view: 'worlds', ahead: 7.5, right: -6.5 },
+        { type: 'cow', view: 'title', ahead: 14, right: -11 }, { type: 'cow', view: 'title', ahead: 18.5, right: -15.5 },
+        { type: 'sheep', view: 'title', ahead: 14, right: 9.5 }, { type: 'sheep', view: 'title', ahead: 20, right: 13 },
+        { type: 'chicken', view: 'title', ahead: 9, right: -3.5 }, { type: 'pig', view: 'title', ahead: 8.5, right: -6.5 },
     ],
 };
 const FOOT = 0.35;                                      // an animal stands on the highest ground within this of its middle
 const LIT_MIN = Math.pow(SKY_FALLOFF, SKY_MAX - 5);     // a face darker than sky light 5 is a cave's
-const PATH_STEPS = 24;                                  // places along the way from one view to the other that are looked from
+const PATH_STEPS = 32;                                  // places along the way from one view to the other that are looked from
 const STILL = [2560, 1440], MOVING = [1280, 720];       // the pictures faces are tested against: where the camera rests, and on its way
 // Half of what the widest view takes in sideways (the picture is 16:9), and a tenth of a turn more.
 const WEDGE = Math.atan(Math.tan(Math.max(...Object.values(SCENE.views).map(v => v.fov)) * Math.PI / 360) * 16 / 9) + 0.19;
@@ -100,7 +124,9 @@ const reg = new BlockRegistry();
 for (const f of fs.readdirSync(path.join(root, 'data/blocks'))) reg.register(JSON.parse(fs.readFileSync(path.join(root, 'data/blocks', f), 'utf8')));
 const readDir = (d) => fs.readdirSync(path.join(root, d)).map(f => JSON.parse(fs.readFileSync(path.join(root, d, f), 'utf8')));
 const { layers: LAYERS, faceMap, swayRange } = blockTextureLayers(reg);
-const gen    = new TerrainGenerator(SCENE.seed, reg, readDir('data/biomes'), readDir('data/terrain'));
+// The place was chosen as worldGen 3 makes it (a green plain down to the bay):
+// with the biomes of 4 nearly half of it would be steppe. So it is baked as 3.
+const gen    = new TerrainGenerator(SCENE.seed, reg, readDir('data/biomes'), readDir('data/terrain'), null, 3);
 const mesher = new GreedyMesher(reg, faceMap);
 const smooth = new SmoothMesher(reg, mesher);
 const key = (cx, cz) => `${cx},${cz}`;
@@ -110,20 +136,42 @@ const leafLayer = (l) => l === BLOCK_FACE_MAP[7]?.top || (l >= swayRange[0] && l
 // ── Where the camera will be ─────────────────────────────────────────────────
 const fwdOf = (yaw) => [-Math.sin(yaw), -Math.cos(yaw)];
 const [ccx, ccz] = SCENE.center.map(v => Math.floor(v / CHUNK_SIZE));
-const poses = [];
-{
-    const a = SCENE.views.title, b = SCENE.views.worlds;
-    for (let i = 0; i <= PATH_STEPS; i++) {
-        const t = i / PATH_STEPS;
-        poses.push({ x: a.at[0] + (b.at[0] - a.at[0]) * t, z: a.at[1] + (b.at[1] - a.at[1]) * t, yaw: a.yaw + (b.yaw - a.yaw) * t, y: 0,
-                     pitch: a.pitch + (b.pitch - a.pitch) * t, fov: a.fov + (b.fov - a.fov) * t, still: i === 0 || i === PATH_STEPS });
+/** A view as the menu has it: { at: [x, y, z], yaw, pitch, fov }, at eye height over `ground` unless it is up in the air. */
+const view3 = (v, ground) => ({ at: [v.at[0], v.y ?? ground + (v.eye ?? SCENE.eye), v.at[1]], yaw: v.yaw, pitch: v.pitch, fov: v.fov });
+/**
+ * Every place the camera will be: the two views, and the way between them as
+ * the menu flies it — evenly along the curve, which is where the land is
+ * passed. `groundAt(x, z)` gives the ground under a view on the ground; until
+ * the land is generated only where the camera is across the map matters, so 0 does.
+ */
+// Where the haze is complete from a view: past that nothing can be seen from it (on the way between two
+// views it goes from one's to the other's, as the menu blends them).
+const fogEndOf = (v) => (v.fog ?? SCENE.fog)[1];
+function makePoses(groundAt) {
+    const out = [], rests = new Set();
+    for (const P of SCENE.paths) {
+        const a = SCENE.views[P.from], b = SCENE.views[P.to];
+        const from = view3(a, groundAt(a.at[0], a.at[1])), to = view3(b, groundAt(b.at[0], b.at[1]));
+        for (let i = 0; i <= PATH_STEPS; i++) {
+            const s = i / PATH_STEPS, still = i === 0 || i === PATH_STEPS;
+            // A view at the end of two paths is one place to look from.
+            if (still) { const name = i === 0 ? P.from : P.to; if (rests.has(name)) continue; rests.add(name); }
+            const p = pathPose(from, to, P, s);
+            out.push({ x: p.at[0], y: p.at[1], z: p.at[2], yaw: p.yaw, pitch: p.pitch, fov: p.fov, still,
+                       fogEnd: fogEndOf(a) + (fogEndOf(b) - fogEndOf(a)) * s });
+        }
     }
+    for (const l of SCENE.looks ?? []) out.push({ x: l.at[0], y: l.at[1], z: l.at[2], yaw: l.yaw, pitch: l.pitch, fov: l.fov, still: true, fogEnd: SCENE.fog[1] });
+    return out;
 }
+let poses = makePoses(() => 0);
 const facing = (cx, cz) => {
     const x = cx * CHUNK_SIZE + 8, z = cz * CHUNK_SIZE + 8;
     for (const p of poses) {
         const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz);
         if (d < 44) return true;
+        if (d > p.fogEnd + 24) continue;                 // all in the haze from here
+
         const [fx, fz] = fwdOf(p.yaw);
         if (Math.acos(Math.max(-1, Math.min(1, (dx * fx + dz * fz) / d))) <= WEDGE) return true;
     }
@@ -140,16 +188,23 @@ const t0 = performance.now();
 const voxels = new Map(), chunks = new Map();
 const need = new Set();
 for (const [cx, cz] of wanted) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) need.add(key(cx + dx, cz + dz));
+// The small plants are left out, as they always were (the scene is the land, its
+// trees and the figure: grass by the camera would stand in front of it). They
+// count for nothing to the ground, the light or the trees, so taking them out
+// changes nothing else.
+const PLANT = new Uint8Array(65536);
+for (const d of reg.serialize()) if (d.model && d.soft) PLANT[d.id] = 1;
 for (const k of need) {
     const [cx, cz] = k.split(',').map(Number);
     const v = gen.generate(cx, cz), cd = new ChunkData(cx, cz);
+    for (let i = 0; i < v.length; i++) if (PLANT[v[i]]) v[i] = 0;
     cd.loadVoxels(v);
     voxels.set(k, v); chunks.set(k, cd);
 }
 console.log(`generated ${need.size} chunks (${wanted.length} to draw) in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 
 /** The top of the ground at a column, from the voxels: the highest block that is not air, leaves or a log. */
-const SOFT = new Set(reg.serialize().filter(b => /LEAVES|LOG|WOOD|CACTUS|MUSHROOM/.test(b.name)).map(b => b.id));
+const SOFT = new Set(reg.serialize().filter(b => /LEAVES|LOG|WOOD|BRANCH|CACTUS|MUSHROOM/.test(b.name)).map(b => b.id));
 function columnTop(x, z) {
     const v = voxels.get(key(Math.floor(x / CHUNK_SIZE), Math.floor(z / CHUNK_SIZE)));
     if (!v) return 64;
@@ -160,7 +215,57 @@ function columnTop(x, z) {
     }
     return 64;
 }
-for (const p of poses) p.y = columnTop(p.x, p.z) + SCENE.eye;
+
+/** One chunk through the game's meshers, as the game meshes it. */
+function meshChunk(cx, cz) {
+    const c = chunks.get(key(cx, cz)), v = voxels.get(key(cx, cz));
+    const nb = {}, diag = {};
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) nb[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
+    for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) diag[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
+    const yRange = { min: c.minFilledY, max: c.maxFilledY };
+    // Model blocks (the branches trees are made of, plants) and leaves' sprigs too, as the game draws them.
+    return mesher.meshGroup(v, nb, ALL_FACES, yRange, smooth.prepare(v, nb, diag, yRange), true, { fluids: false, diagonals: diag, cx, cz });
+}
+
+/**
+ * Where the upright line through (x, z) meets a face of chunk (cx, cz)'s mesh that looks up, and is no
+ * higher than the land's own top there (not a roof or a treetop) — the ground as it is drawn — or null.
+ * `P`, `I`: the chunk's positions and indices; `t`: the triangle (index into I).
+ */
+function upFaceAt(P, I, t, cx, cz, x, z) {
+    const a = I[t], b = I[t + 1], d = I[t + 2];
+    const ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+    const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az;
+    const vx = P[d * 3] - ax, vy = P[d * 3 + 1] - ay, vz = P[d * 3 + 2] - az;
+    if (uz * vx - ux * vz <= 0) return null;                   // does not look up (this is the face's ny)
+    const px = x - cx * CHUNK_SIZE, pz = z - cz * CHUNK_SIZE;
+    const d1 = (uz * vx - ux * vz), e1 = ((px - ax) * -vz + (pz - az) * vx) / d1, e2 = ((px - ax) * uz - (pz - az) * ux) / d1;
+    if (!(e1 >= -1e-6 && e2 >= -1e-6 && e1 + e2 <= 1 + 1e-6)) return null;
+    const y = ay + e1 * uy + e2 * vy + WORLD_MIN_Y;
+    return y <= columnTop(x, z) + 0.5 ? y : null;
+}
+
+/** The ground as it is drawn under (x, z): smooth ground is lower than the top of its block. */
+function drawnGround(x, z) {
+    const cx = Math.floor(x / CHUNK_SIZE), cz = Math.floor(z / CHUNK_SIZE);
+    const geo = meshChunk(cx, cz);
+    let best = null;
+    for (let t = 0; t < geo.indices.length; t += 3) {
+        const y = upFaceAt(geo.positions, geo.indices, t, cx, cz, x, z);
+        if (y !== null && (best === null || y > best)) best = y;
+    }
+    return best ?? columnTop(x, z);
+}
+
+// A camera on the ground is put at eye height over the ground as it is drawn, here and in the menu alike.
+// (It was put over the top of the block, up to a block higher than the menu put it, and the ground just in
+// front of the menu's camera, below the bottom of every picture taken here, was left out: holes in the land.)
+poses = makePoses(drawnGround);
+// The way must not go through the land: say so if it comes within a block and a half of it.
+for (const p of poses) {
+    const g = columnTop(p.x, p.z);
+    if (!p.still && p.y < g + 1.5) console.warn(`  the way between the views passes ${(p.y - g).toFixed(1)} over the ground at ${p.x.toFixed(0)}, ${p.z.toFixed(0)}`);
+}
 
 // Places whose exact height on the drawn ground is wanted: the views, the figure, the animals.
 const from = (view, ahead, right) => {
@@ -189,14 +294,7 @@ const bright = (level) => Math.max(Math.pow(SKY_FALLOFF, SKY_MAX - level), SKY_M
 let trisIn = 0, trisOut = 0;
 const t1 = performance.now();
 for (const [cx, cz] of wanted) {
-    const c = chunks.get(key(cx, cz)), v = voxels.get(key(cx, cz));
-    const nb = {}, diag = {};
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) nb[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
-    for (const [dx, dz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-        diag[key(dx, dz)] = voxels.get(key(cx + dx, cz + dz));
-    }
-    const yRange = { min: c.minFilledY, max: c.maxFilledY };
-    const geo = mesher.meshGroup(v, nb, ALL_FACES, yRange, smooth.prepare(v, nb, diag, yRange));
+    const geo = meshChunk(cx, cz);
 
     // The sky light round this chunk, as the game's shader reads it: half a block out along the normal.
     const views = [], minY = [], maxY = [];
@@ -236,12 +334,8 @@ for (const [cx, cz] of wanted) {
                 for (const s of spots) {
                     if (s.x - cx * CHUNK_SIZE < -2 || s.z - cz * CHUNK_SIZE < -2 || s.x - cx * CHUNK_SIZE > 18 || s.z - cz * CHUNK_SIZE > 18) continue;
                     for (const q of s.pts) {
-                        const px = q.x - cx * CHUNK_SIZE, pz = q.z - cz * CHUNK_SIZE;
-                        const d1 = (uz * vx - ux * vz), e1 = ((px - ax) * -vz + (pz - az) * vx) / d1, e2 = ((px - ax) * uz - (pz - az) * ux) / d1;
-                        if (!(e1 >= -1e-6 && e2 >= -1e-6 && e1 + e2 <= 1 + 1e-6)) continue;
-                        const y = ay + e1 * uy + e2 * vy + WORLD_MIN_Y;
-                        // Not a roof or a treetop: the first ground at or under where the land's own top is.
-                        if (y <= columnTop(q.x, q.z) + 0.5 && (q.y === null || y > q.y)) q.y = y;
+                        const y = upFaceAt(P, I, t, cx, cz, q.x, q.z);
+                        if (y !== null && (q.y === null || y > q.y)) q.y = y;
                     }
                 }
             }
@@ -322,8 +416,14 @@ function visible(pose, [W, H], seen, slivers = true) {
     const S = new Float32Array(9);       // the triangle on the picture: x, y and distance for each corner
     const NEAR = 0.1;
     /** Put triangle g on the picture. 0: not in it; 1: it is; 2: it comes through the camera (kept without asking). */
+    const far2 = (pose.fogEnd + 3) * (pose.fogEnd + 3);
     const project = (g) => {
         const o = g * 9;
+        // In the haze from here, all of it: the menu draws it in the haze's colour, and with it left out the sky
+        // shows there, nearly the same colour (which is what was already beyond the edge of what is baked).
+        let near2 = Infinity;
+        for (let k = 0; k < 9; k += 3) { const dx = TP[o + k] - pose.x, dz = TP[o + k + 2] - pose.z, d2 = dx * dx + dz * dz; if (d2 < near2) near2 = d2; }
+        if (near2 > far2) return 0;
         // Turned away from here: a card would not draw it either.
         const e1x = TP[o + 3] - TP[o], e1y = TP[o + 4] - TP[o + 1], e1z = TP[o + 5] - TP[o + 2];
         const e2x = TP[o + 6] - TP[o], e2y = TP[o + 7] - TP[o + 1], e2z = TP[o + 8] - TP[o + 2];
@@ -472,7 +572,7 @@ for (const b of [...buckets.values()].sort((p, q) => (p.water - q.water) || (p.l
     // The blend's layer is the game's; in the file it is the image's place.
     for (let i = 0; i < b.blend.length; i += 4) if (textured && b.blend[i + 1] !== 0) b.blend[i] = image(b.blend[i]);
     const name = textured ? gltf.images[tex].name : 'Plain';
-    const leaves = textured && leafLayer(b.layer), cutout = textured && /leaves|glass/i.test(name);
+    const leaves = textured && leafLayer(b.layer), cutout = textured && (leaves || /leaves|glass/i.test(name));
     // A texture coordinate in the file is the game's: tiles × UV_SCALE, as a short. The material says so.
     const scaled = { index: tex, extensions: { KHR_texture_transform: { scale: [1 / UV_SCALE, 1 / UV_SCALE] } } };
     gltf.materials.push({
@@ -531,11 +631,14 @@ const spotY = (s) => +(s.y ?? columnTop(s.x, s.z)).toFixed(3);
 const views = {};
 for (const s of spots.filter(s => s.kind === 'view')) {
     const v = SCENE.views[s.name];
-    views[s.name] = { at: [v.at[0], +(spotY(s) + SCENE.eye).toFixed(3), v.at[1]], yaw: v.yaw, pitch: v.pitch, fov: v.fov };
+    views[s.name] = { at: [v.at[0], v.y ?? +(spotY(s) + (v.eye ?? SCENE.eye)).toFixed(3), v.at[1]], yaw: v.yaw, pitch: v.pitch, fov: v.fov,
+                      ...(v.fog ? { fog: v.fog } : {}) };
 }
 const fig = spots.find(s => s.kind === 'figure');
 gltf.scenes[0].extras = { wonderWorld: {
     seed: SCENE.seed, hours: SCENE.hours, fog: SCENE.fog, views,
+    // The way between two views (engine/MenuPath.js): the menu flies it, and it is what was looked from here.
+    paths: SCENE.paths.map(({ from, to, c1, c2, turn }) => ({ from, to, c1, c2, turn })),
     figure: { at: [fig.x, spotY(fig), fig.z], faces: SCENE.figure.view },
     animals: spots.filter(s => s.kind === 'animal').map(s => ({ type: s.type, at: [+s.x.toFixed(2), spotY(s), +s.z.toFixed(2)] })),
     whole: ALL,

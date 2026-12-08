@@ -16,14 +16,16 @@ export const CHUNK_MASK   = 0x0F;                            // CHUNK_SIZE - 1
 // CHUNK_VOLUME bytes, so a saved chunk from a differently-sized world cannot be
 // read back. Bump WORLD_FORMAT whenever they change; the save layer uses it to
 // reject mismatched chunks instead of silently truncating them.
-export const CHUNK_SIZE_Y = 448;                             // Full world height
+export const CHUNK_SIZE_Y = 640;                             // Full world height
 export const WORLD_MIN_Y  = -128;                            // Bottom of the world (bedrock floor)
-export const WORLD_MAX_Y  = WORLD_MIN_Y + CHUNK_SIZE_Y - 1;  // 319 — top of the world
-export const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE_Y * CHUNK_SIZE; // 16 × 448 × 16 = 114,688
+export const WORLD_MAX_Y  = WORLD_MIN_Y + CHUNK_SIZE_Y - 1;  // 511 — top of the world
+export const CHUNK_VOLUME = CHUNK_SIZE * CHUNK_SIZE_Y * CHUNK_SIZE; // 16 × 640 × 16 = 163,840
+/** How tall the world was before 2026-12-05 (WORLD_FORMAT 2: −128 … 319): what a world saved then is laid out in. */
+export const OLD_HEIGHT   = 448;
 
 // Save-format version. Incremented when the chunk payload layout or the world
 // dimensions change. Stored in each world's metadata.
-export const WORLD_FORMAT = 2;
+export const WORLD_FORMAT = 3;
 
 // Palette indices are stored in a Uint8Array, so a chunk can hold at most this
 // many distinct block types. Exceeding it is a hard error rather than a silent
@@ -191,6 +193,22 @@ export class ChunkData {
     }
 
     /** Whether the chunk holds any block `test(id)` is true of — by its palette, so without reading a voxel. */
+    /**
+     * Put block `to` wherever block `from` is, for every from → to of `map`,
+     * by the palette alone (so it costs nothing however much of it there is).
+     * Returns whether anything changed. (world.js: the logs of worlds made
+     * before trees were grown of branches are the wood's block of wood.)
+     */
+    remapIds(map) {
+        const pal = this._palette;
+        let changed = false;
+        for (let i = 0; i < pal.length; i++) {
+            const to = map.get(pal[i]);
+            if (to !== undefined) { pal[i] = to; changed = true; }
+        }
+        return changed;
+    }
+
     paletteHas(test) {
         const pal = this._palette;
         for (let i = 0; i < pal.length; i++) if (test(pal[i])) return true;
@@ -331,19 +349,29 @@ export class ChunkData {
      * That is how the chunk is stored, so for a chunk nobody has built above or
      * below it is one copy of _indices. Every mesh or light job copies nine of
      * these on this thread. Expanded by worldWorker.
+     *
+     * `take(bytes)`, if given, may hand over an ArrayBuffer at least that big
+     * to copy the indices into (WorkerPool.takeBuffer: the buffers workers
+     * have given back). Allocating a fresh one is most of a snapshot's cost —
+     * 25 µs against 2 for the copy, for a typical chunk — and every one was
+     * garbage the moment a worker had read it.
      */
-    snapshot() {
+    snapshot(take = null) {
         const lo = this.minFilledY, hi = this.maxFilledY;
         const band = (hi - lo + 1) * ROW;
+        const len = band * CHUNK_SIZE;
+        const buf = take?.(len);
         let indices;
         if (lo === this._lo && band === this._band) {
-            indices = this._indices.slice();
+            if (buf) { indices = new Uint8Array(buf, 0, len); indices.set(this._indices); }
+            else indices = this._indices.slice();
         } else {
             // The stored rows and the filled band differ (an edit grew the
             // storage, or a chunk built by hand): copy where they overlap.
-            indices = new Uint8Array(band * CHUNK_SIZE);
+            indices = buf ? new Uint8Array(buf, 0, len) : new Uint8Array(len);
             const air = this._palette.indexOf(0);
-            if (air > 0) indices.fill(air);
+            // (A buffer used before holds old bytes: the rows left out are AIR's slot, or slot 0.)
+            if (air > 0 || buf) indices.fill(air > 0 ? air : 0);
             const from = Math.max(lo, this._lo), to = Math.min(hi, this._lo + this._rows - 1);
             if (to >= from) {
                 const n = (to - from + 1) * ROW;

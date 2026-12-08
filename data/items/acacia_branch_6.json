@@ -1,0 +1,9 @@
+{
+  "id": "acacia_branch_6",
+  "name": "Acacia Heavy Bough",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

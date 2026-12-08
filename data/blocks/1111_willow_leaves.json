@@ -1,0 +1,21 @@
+{
+  "id": 1111,
+  "name": "WILLOW_LEAVES",
+  "terrainType": "solid",
+  "transparent": true,
+  "noCollision": true,
+  "leaves": true,
+  "color": [
+    0.36,
+    0.5,
+    0.2
+  ],
+  "hardness": 0.2,
+  "drops": [],
+  "texture": "Willow_Leaves.png",
+  "render": "cutout",
+  "flammable": 70,
+  "sound": "leaves",
+  "tufts": "hang",
+  "tuftTexture": "Willow_Leaves_Sprig.png"
+}

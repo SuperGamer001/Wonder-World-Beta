@@ -17,12 +17,13 @@
  * after it, as before. Both modes are one shader (a uniform branch), so
  * switching is free. Colours come from DayCycle via Atmosphere.
  *
- * The horizon is always fogColorFor(dir) — exactly what the terrain fades into —
- * so distant land never shows a seam against the sky.
+ * Under the sun, moon, stars and clouds the sky is skyColorFor(dir) (AtmosGLSL)
+ * — exactly what the terrain fades into — so distant land never shows a seam
+ * against the sky, however high it stands in the view.
  */
 
 import * as THREE from 'three';
-import { ATMOS_GLSL, OUTPUT_GLSL } from './AtmosGLSL.js';
+import { ATMOS_GLSL, OUTPUT_GLSL, UNDER_GLSL, CIRRUS_Y } from './AtmosGLSL.js';
 import { SUN_TILT } from './engine/DayCycle.js';
 
 export const SKY_MODES = ['simple', 'pretty'];
@@ -36,7 +37,7 @@ void main() {
 }
 `;
 
-const FRAG = ATMOS_GLSL + OUTPUT_GLSL + `
+const FRAG = ATMOS_GLSL + OUTPUT_GLSL + UNDER_GLSL + `
 uniform int   uSkyMode;          // 0 simple, 1 pretty
 uniform vec3  uZenith;
 uniform vec3  uOvercast;         // colour of a fully overcast sky
@@ -50,6 +51,7 @@ uniform float uStars;
 uniform mat3  uStarRot;
 uniform vec3  uPathAxis;         // axis the sun and moon turn about
 uniform vec3  uSkyFlash;         // lightning
+uniform float uCirrus;           // how much high cloud there is, 0 … 1
 
 in vec3 vDir;
 out vec4 fragColor;
@@ -90,12 +92,9 @@ void main() {
     // defined.
     float px = max(length(fwidth(d)), 1e-5);
     float h = d.y;
-    vec3 col = fogColorFor(d);
-    if (uSkyMode == 1) {
-        float t = pow(1.0 - clamp(h, 0.0, 1.0), 2.6);
-        vec3 zen = mix(uZenith, uOvercast, uOvercastAmt) * uSkyLit;
-        col = mix(zen, col, t);
-    }
+    // The horizon's colour, rising to the zenith's in the pretty sky: the same
+    // function the fog of distance fades land into, so the two always agree.
+    vec3 col = skyColorFor(d);
 
     float above = smoothstep(-0.03, 0.02, h);
     float fogA = skyFog(d);
@@ -158,7 +157,33 @@ void main() {
         if (pretty) col += vec3(0.6, 0.65, 0.8) * pow(mm, 3000.0) * 0.15 * uMoonVis * clearSky * (0.5 + 0.5 * -cos(uMoonPhase));
     }
 
+    // High cloud (the user, 2026-12-05: "more advanced clouds"): thin wisps of
+    // ice ${CIRRUS_Y} blocks up, far over the heaps, streaked along the wind
+    // and drifting with it — white by day, gold and pink as the sun goes down,
+    // brightest near the sun — and in front of the sun, the moon and the stars.
+    // Only the sky shows it, so no mountain is veiled by it; the heaps, drawn
+    // after the sky, are in front of it.
+    if (uCirrus > 0.005 && h > 0.012 && cameraPosition.y < ${CIRRUS_Y}.0) {
+        float t = (${CIRRUS_Y}.0 - cameraPosition.y) / h;
+        vec2 xz = cameraPosition.xz + d.xz * t + uCloudOffA * 1.6;
+        vec2 w = dot(uWind.xy, uWind.xy) > 1e-4 ? normalize(uWind.xy) : vec2(0.8, 0.6);
+        vec2 q = vec2(dot(xz, w), dot(xz, vec2(-w.y, w.x)));          // along the wind, across it
+        float pat = textureLod(uCloudMap, q * vec2(0.0001563, 0.0003846) + vec2(0.17, 0.41), 0.0).r;
+        float streak = textureLod(uCloudMap, q * vec2(0.0006667, 0.0066667) + vec2(0.53, 0.29), 0.0).r;
+        if (pretty) streak = streak * 0.65 + 0.35 * textureLod(uCloudMap, q * vec2(0.0019231, 0.0208333) + vec2(0.81, 0.07), 0.0).r;
+        float dens = smoothstep(0.7 - 0.32 * uCirrus, 0.97, pat) * smoothstep(0.38, 0.78, streak);
+        dens *= (1.0 - smoothstep(6000.0, 16000.0, t)) * smoothstep(0.012, 0.1, h);
+        if (dens > 0.0) {
+            float sunUp = smoothstep(-0.12, 0.08, uSkySunDir.y);
+            float fwd = pow(max(mu, 0.0), 5.0);
+            vec3 cc = uSunColor * (0.75 * sunUp + 0.9 * fwd) + uAmbient * 0.55 + col * 0.25;
+            col = mix(col, cc, clamp(dens * 0.6 * uCirrus, 0.0, 0.7) * clearSky * uSkyLit);
+        }
+    }
+
     col += uSkyFlash * above;
+    // From under the water the sky is the water — but for the window straight up through its surface.
+    if (uUnder.y > 0.5) col = underFog(col, d * 1000.0);
     fragColor = displayOut(vec4(col, 1.0));
 }
 `;
@@ -186,6 +211,7 @@ export class Sky {
             uStarRot:     { value: new THREE.Matrix3() },
             uPathAxis:    { value: new THREE.Vector3(0, -Math.sin(SUN_TILT), Math.cos(SUN_TILT)) },
             uSkyFlash:    { value: new THREE.Vector3() },
+            uCirrus:      { value: 0 },
         };
         this.material = new THREE.ShaderMaterial({
             glslVersion: THREE.GLSL3,
@@ -207,6 +233,7 @@ export class Sky {
     setMode(mode) {
         this.mode = SKY_MODES.includes(mode) ? mode : 'simple';
         this.uniforms.uSkyMode.value = this.mode === 'pretty' ? 1 : 0;
+        this.uniforms.uSkyGrad.value = this.mode === 'pretty' ? 1 : 0;   // shared: the fog on the land follows the sky
     }
 
     /** Follow the camera and turn the stars. `sunAngle` is the sun's angle along its path. */

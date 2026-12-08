@@ -18,6 +18,7 @@ import { OnlineSession, OnlineAuth, OnlineWorldClient, OnlineError } from './eng
 import * as codec from './engine/net/ChunkCodec.js';
 import { gentleRadius } from './engine/SmoothShape.js';
 import { contentHash, cleanCode, showCode, HARD_MAX_PLAYERS, PROTOCOL } from './engine/net/OnlineProtocol.js';
+import { gamepacks } from './GamePacks.js';
 
 const HERE = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : 'http://127.0.0.1:3000';
 const SDK_SRC = '/node_modules/ably/build/ably.min.js';
@@ -84,11 +85,19 @@ async function auth() {
     return _auth = new OnlineAuth({ url: c.auth, storage: deviceStore });
 }
 
-/** What every game says of itself at the door. */
+/**
+ * What every game says of itself at the door: among the rest, what its world
+ * is made of (`content`: the game's definitions with the GamePacks in use laid
+ * over them), which packs those are (`gp`), and what it is made of without
+ * them (`baseContent`, which a public room is listed by).
+ */
 async function hello({ name, skin, slot = 0, gamepack, key = '' }) {
     const c = await config();
     const { WORLD_GEN } = await import('./workers/TerrainGenerator.js');
-    return { version: c.version, content: contentHash(gamepack), worldGen: WORLD_GEN, name: String(name ?? ''), skin: skin ?? {}, slot, pk: String(key ?? '') };
+    return {
+        version: c.version, content: contentHash(gamepack), worldGen: WORLD_GEN, name: String(name ?? ''), skin: skin ?? {}, slot, pk: String(key ?? ''),
+        gp: gamepacks.key, baseContent: contentHash(gamepacks.base ?? gamepack),
+    };
 }
 
 /** A world.json, as a guest's game needs it — and nothing else that is in one. */
@@ -133,6 +142,9 @@ export const online = {
     async host(world, who, { visibility = 'private' } = {}) {
         this.release();
         const session = new OnlineSession(await loadSdk(), await auth());
+        // A world with GamePacks: a game without them is offered them at the door, and this game sends them (GamePacks.js).
+        session.packOffer = await gamepacks.offer();
+        session.serve.pb = async ({ sg }) => { const d = await gamepacks.serve(sg); return d ? { d } : null; };
         await session.open(await hello(who), describe(world), HARD_MAX_PLAYERS, { visibility, roomName: world.name });
         this.session = session;
         this.remote = false;
@@ -142,11 +154,17 @@ export const online = {
     /**
      * Join the game with this code. `local`: it is hosted on this machine (a
      * further pane of the host's screen), so the world itself is at hand.
+     * `who.onPacks(offer, fetcher)`: the host's world has GamePacks this game
+     * has not — ask the player, download and lay them down (main.js:
+     * onlinePacks); resolves whether they were. Without it, such a game cannot be joined.
      */
     async join(code, who, local = false) {
         this.release();
         const session = new OnlineSession(await loadSdk(), await auth());
-        await session.enter(code, await hello(who));
+        const onPacks = typeof who.onPacks === 'function'
+            ? async (offer, fetcher) => ((await who.onPacks(offer, fetcher)) ? hello(who) : null)
+            : null;
+        await session.enter(code, await hello(who), { onPacks });
         this.session = session;
         this.remote = !local;
         return session;

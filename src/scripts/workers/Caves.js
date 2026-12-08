@@ -99,6 +99,9 @@ export class CaveCarver {
             let m = cols.water[c] !== NO_WATER ? top - 2 : top;
             const wf = cols.wetFloor[c];
             if (wf !== NO_WET_NEIGHBOUR && wf - 1 < m) m = wf - 1;
+            // Under and beside a river's cave, caves keep below its bed (Geography).
+            const rc = cols.caveCap?.[c];
+            if (rc !== undefined && rc < m) m = rc;
             cap[c] = m;
             if (m > yHi) yHi = m;
         }

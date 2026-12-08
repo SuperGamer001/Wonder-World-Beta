@@ -1,9 +1,10 @@
 {
   "id": "birch_log",
-  "name": "Birch Log",
+  "name": "Birch Wood",
   "type": "resource",
   "weight": 1,
   "maxStack": 64,
   "category": "Natural",
-  "group": "log"
+  "group": "log",
+  "places": "BIRCH_WOOD"
 }

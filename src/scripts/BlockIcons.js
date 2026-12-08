@@ -22,6 +22,7 @@
  * workstations.
  */
 import { compileShape } from './engine/BlockShapes.js';
+import { assetUrl } from './engine/Assets.js';
 
 // Cubes drawn as cubes: their top, the face toward the left of the picture (their front) and the one toward the right.
 const CUBES = {
@@ -66,15 +67,17 @@ function drawn(fn) {
 
 const _images = new Map();
 function image(file) {
-    if (!_images.has(file)) {
-        _images.set(file, new Promise((resolve) => {
+    // A GamePack in use may stand in for it (engine/Assets.js): kept by where it comes from.
+    const url = assetUrl(`data/textures/blocks/${file}`);
+    if (!_images.has(url)) {
+        _images.set(url, new Promise((resolve) => {
             const im = new Image();
             im.onload = () => resolve(im);
             im.onerror = () => resolve(null);
-            im.src = `data/textures/blocks/${file}`;
+            im.src = url;
         }));
     }
-    return _images.get(file);
+    return _images.get(url);
 }
 
 const texturesOf = (def) => (typeof def.texture === 'string'
@@ -90,13 +93,30 @@ function turned(b, c, s) {
 
 const matOf = (el, face, fallback) => (typeof el.mat === 'string' ? el.mat : (el.mat?.[face] ?? fallback));
 
+/**
+ * Round wood (a branch alone is a post, `cyl`) is shown as the box round it:
+ * bark on its sides, the cut end on its ends — at this size a log looks a log.
+ */
+function roundAsBox(el) {
+    if (el.cyl) {
+        const { axis, r, from, to } = el.cyl, f = [8 - r, 8 - r, 8 - r], t = [8 + r, 8 + r, 8 + r];
+        f[axis] = from; t[axis] = to;
+        const ends = axis === 0 ? 'ew' : axis === 1 ? 'ud' : 'sn';
+        const mat = {};
+        for (const k of 'ewsnud') mat[k] = ends.includes(k) ? 'top' : 'side';
+        return { from: f, to: t, mat };
+    }
+    return el;
+}
+
 /** Draw one block as it stands. `img`: { top, side, bottom } images. */
 function drawModel(ctx, shape, img) {
     const els = typeof shape.els === 'function' ? shape.els(0) : shape.els;
     const boxes = [], plants = [];
-    for (const el of els) {
+    for (let el of els) {
         if (el.cross) { plants.push(el); continue; }
         if (el.uv) continue;                           // a sheet of rectangles: those models are shown flat
+        el = roundAsBox(el);
         boxes.push({ el, b: turned(el, shape.cos, shape.sin) });
     }
     // Far to near, low to high: what is nearer the eye is drawn over what is behind it.
@@ -190,10 +210,11 @@ async function iconFor(def, byName) {
     });
 }
 
-window.__wwBlockIcons = async (blocks) => {
+// `only`: draw just these (lower-cased names) — the blocks a world's GamePacks change; the rest are as they were.
+window.__wwBlockIcons = async (blocks, only = null) => {
     const out = {};
     const byName = new Map((blocks ?? []).map(b => [b.name, b]));
-    await Promise.all((blocks ?? []).filter(b => (b.model && !b.variant) || CUBES[b.name]).map(async (b) => {
+    await Promise.all((blocks ?? []).filter(b => ((b.model && !b.variant) || CUBES[b.name]) && (!only || only.has(b.name.toLowerCase()))).map(async (b) => {
         try {
             const url = await iconFor(b, byName);
             if (url) out[b.name.toLowerCase()] = url;

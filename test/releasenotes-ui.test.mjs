@@ -37,6 +37,7 @@ process.env.WW_APP_VERSION = VERSION;
 
 process.env.WONDER_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-notes-ui-'));
 process.env.WW_RELEASE_NOTES = path.join(process.env.WONDER_DATA_DIR, 'ReleaseNotes.txt');
+process.env.WW_SPLASH = '0';                  // no "Press any button to Play" first: straight to the title
 fs.writeFileSync(process.env.WW_RELEASE_NOTES, NOTES);
 const server = await import('../server/server.js');
 const { port, host } = await server.serverReady;

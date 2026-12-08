@@ -1,0 +1,42 @@
+{
+  "name": "FROZEN_SHINGLE",
+  "slot": 69,
+  "since": 5,
+  "variantOf": "SNOWY_BEACH",
+  "category": "beach",
+  "temperature": 0.05,
+  "humidity": 0.4,
+  "mapColor": "#d8d8d0",
+  "surface": {
+    "top": "GRAVEL",
+    "layers": [
+      {
+        "block": "GRAVEL",
+        "depth": 2
+      },
+      {
+        "block": "SAND",
+        "depth": 1
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SAND",
+        "scale": 14,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {}
+}

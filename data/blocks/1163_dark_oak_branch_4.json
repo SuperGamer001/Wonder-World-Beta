@@ -1,0 +1,30 @@
+{
+  "id": 1163,
+  "name": "DARK_OAK_BRANCH_4",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 4
+  },
+  "textures": {
+    "top": "Dark_Oak_Log_Top.png",
+    "side": "Dark_Oak_Log.png",
+    "bottom": "Dark_Oak_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.26,
+    0.19,
+    0.11
+  ],
+  "hardness": 1.3,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "dark_oak_branch_4",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

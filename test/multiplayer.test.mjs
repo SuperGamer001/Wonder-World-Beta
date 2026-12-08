@@ -13,6 +13,7 @@ process.env.WW_BEACON_PORT = String(41000 + (process.pid % 2000));
 process.env.WW_ONLINE_AUTH = 'https://online.example.com/';        // where the online token service is, for this run
 
 const { serverReady } = await import('../server/server.js');
+const { CHUNK_VOLUME } = await import('../src/scripts/engine/ChunkData.js');
 const { port, host } = await serverReady;
 const base = `http://${host}:${port}`;
 
@@ -311,12 +312,12 @@ check('… and the key itself goes nowhere: not in an answer, not in the page\'s
 const pend = `${base}/api/worlds/${world.id}/pending-edits`;
 check('a world has no changes waiting to begin with', JSON.stringify(await (await json(pend)).json()) === '{}');
 await json(pend, 'PUT', {
-    '3,-2': [[5, 7], [114687, 0], [114688, 1], [-1, 1], [2.5, 1], [9, 70000], ['x', 1], [11, 3, 'extra']],
+    '3,-2': [[5, 7], [CHUNK_VOLUME - 1, 0], [CHUNK_VOLUME, 1], [-1, 1], [2.5, 1], [9, 70000], ['x', 1], [11, 3, 'extra']],
     'not a chunk': [[1, 1]], '4,4': 'nonsense', '5,5': [], '../../evil': [[1, 1]],
 });
 const kept = await (await json(pend)).json();
 check('changes are kept by chunk, and only what could be a block in one',
-    JSON.stringify(kept) === JSON.stringify({ '3,-2': [[5, 7], [114687, 0], [11, 3]] }), JSON.stringify(kept));
+    JSON.stringify(kept) === JSON.stringify({ '3,-2': [[5, 7], [CHUNK_VOLUME - 1, 0], [11, 3]] }), JSON.stringify(kept));
 check('… beside the world\'s other files, so they are copied and deleted with it',
     fs.existsSync(path.join(process.env.WONDER_DATA_DIR, 'user', 'worlds', world.id, 'pending-edits.json')));
 await json(pend, 'PUT', {});

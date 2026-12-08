@@ -219,7 +219,8 @@ const def = (n) => reg.getByName(n);
     const { faceMap } = blockTextureLayers(reg);
     const mesher = new GreedyMesher(reg, faceMap);
     const SY = CHUNK_SIZE, SZ = CHUNK_SIZE * CHUNK_SIZE_Y;
-    const models = blocks.filter(b => b.model);
+    // (A structure connector draws nothing: world.js shows it while its item is in hand.)
+    const models = blocks.filter(b => b.model && b.model !== 'connector');
     const vox = new Uint16Array(CHUNK_VOLUME);
     // One of each, three blocks apart, on a floor — in layers of 25.
     const where = new Map();
@@ -263,6 +264,250 @@ const def = (n) => reg.getByName(n);
     // A compiled shape is the same boxes whoever asks: the drawing and the collision go by one description.
     const sc = compileShape(reg.get(def('WOODEN_STAIRS_NORTH').id));
     check('stairs: two boxes drawn, two that stop a body', sc.els(STAIR_STRAIGHT).length === 2 && sc.hit[STAIR_STRAIGHT].length === 12 && sc.hit[STAIR_INNER_R].length === 18 && sc.shade && !sc.tall);
+}
+
+// Points in a plane: the convex hull (anticlockwise), and the distance from one to a segment.
+function convexHull(pts) {
+    const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (p.length < 3) return p;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lower = [], upper = [];
+    for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 1e-12) lower.pop(); lower.push(q); }
+    for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 1e-12) upper.pop(); upper.push(q); }
+    return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+function segDist(q, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy;
+    const t = l ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l)) : 0;
+    return Math.hypot(q[0] - a[0] - dx * t, q[1] - a[1] - dy * t);
+}
+
+// ── Trees of branches ────────────────────────────────────────────────────────
+// Wood reaches out to the wood beside it (BlockShapes 'branch'); a tree is
+// grown of it, every block of wood joined to the trunk through the blocks
+// beside it; leaves grow sprigs out of the faces that show (GreedyMesher).
+{
+    const shapes = reg.shapes;
+    const world = (cells) => ({ getBlock: (x, y, z) => cells[`${x},${y},${z}`] ?? 0 });
+    const twig = def('OAK_BRANCH_1'), mid = def('OAK_BRANCH_3'), log = def('WOOD'), stone = def('STONE');
+    // A branch three thick between a log (east) and a twig (west), on stone.
+    const w = world({ '1,0,0': log.id, '-1,0,0': twig.id, '0,-1,0': stone.id });
+    const c = shapes.conn(w, 0, 0, 0, shapes.of(mid.id));
+    const next = (d) => (c >>> (3 * d)) & 7, arm = (d) => Math.min(3, next(d));
+    check('a branch knows what is beside it (a branch\'s thickness, 7 for the ground), and reaches out to it as thick as the thinner of the two',
+        next(0) === 7 && next(1) === 1 && next(3) === 7 && arm(0) === 3 && arm(1) === 1 && arm(3) === 3 && next(2) === 0 && next(4) === 0 && next(5) === 0, `code ${c.toString(8)}`);
+    const lw = world({ '-1,0,0': mid.id, '0,0,1': stone.id });
+    const lc = shapes.conn(lw, 0, 0, 0, shapes.of(log.id));
+    check('… and a log reaches out to the branch at its side as thin as the branch, and to a block of stone beside it',
+        ((lc >>> 3) & 7) === 3 && ((lc >>> 12) & 7) === 7, `code ${lc.toString(8)}`);
+    check('a log stops light and rain and a body; a twig is walked through and lets light by, but can still be picked',
+        log.shade && log.rain === 16 && !reg.isNoCollision(log.id) && reg.isNoCollision(twig.id) && !twig.shade && reg.isTargetable(twig.id));
+    const hitAt = (id, cells, x, y, z) => shapes.pointIn(shapes.of(id), world(cells), x, y, z, true);
+    check('what stops a body is the branch and its arms, not the air round it',
+        hitAt(mid.id, { '1,0,0': log.id }, 0.5, 0.5, 0.5) && hitAt(mid.id, { '1,0,0': log.id }, 0.95, 0.5, 0.5) && !hitAt(mid.id, { '1,0,0': log.id }, 0.05, 0.5, 0.5) && !hitAt(mid.id, {}, 0.5, 0.95, 0.5));
+
+    // Every tree the generator grows: its wood all one piece, standing on its root.
+    const types = ['oak_tree', 'large_oak_tree', 'birch_tree', 'spruce_tree', 'acacia_tree', 'jungle_tree', 'swamp_tree', 'dark_oak_tree', 'cherry_tree'];
+    const loose = [], small = [];
+    const isWood = (id) => reg.get(id).model === 'branch';
+    for (const t of types) for (let seed = 1; seed <= 12; seed++) {
+        const list = treeBlocks(t, reg, seed * 7919);
+        const wood = new Set(), leaves = [];
+        for (let k = 0; k < list.length; k += 5) {
+            const key = `${list[k]},${list[k + 1]},${list[k + 2]}`;
+            if (isWood(list[k + 3])) wood.add(key); else if (reg.get(list[k + 3]).leaves) leaves.push(key);
+        }
+        const seen = new Set([...wood].filter(k => k.split(',')[1] === '0')), todo = [...seen];
+        while (todo.length) {
+            const [x, y, z] = todo.pop().split(',').map(Number);
+            for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+                const k = `${x + dx},${y + dy},${z + dz}`;
+                if (wood.has(k) && !seen.has(k)) { seen.add(k); todo.push(k); }
+            }
+        }
+        if (seen.size !== wood.size) loose.push(`${t}#${seed}: ${wood.size - seen.size} of ${wood.size}`);
+        if (wood.size < 3 || leaves.length < 10) small.push(`${t}#${seed}`);
+    }
+    check('every tree is one piece of wood from its root, each branch beside the next', loose.length === 0, few(loose));
+    check('… and has wood and leaves', small.length === 0, few(small));
+
+    // Leaves grow a sprig out of each face open to the air, and none inside a crown.
+    const { faceMap } = blockTextureLayers(reg);
+    const mesher = new GreedyMesher(reg, faceMap);
+    const SY = CHUNK_SIZE, SZ = CHUNK_SIZE * CHUNK_SIZE_Y;
+    const air = new Uint16Array(CHUNK_VOLUME);
+    const nb = { '1,0': air, '-1,0': air, '0,1': air, '0,-1': air };
+    const leafId = def('LEAVES').id, tuftLayer = faceMap[leafId]?.tuft;
+    const count = (v) => {
+        const geo = mesher.meshGroup(v, nb, [0, 1, 2, 3, 4, 5], { min: 0, max: 20 }, null, mesher.hasModels([leafId]));
+        let n = 0;
+        for (let i = 3; i < geo.tints.length; i += 4) if (Math.round(geo.tints[i]) === tuftLayer) n++;
+        return n / 4;     // four corners a sprig
+    };
+    const one = new Uint16Array(CHUNK_VOLUME); one[8 + 10 * SY + 8 * SZ] = leafId;
+    const cube = new Uint16Array(CHUNK_VOLUME);
+    for (let x = 6; x < 9; x++) for (let y = 9; y < 12; y++) for (let z = 6; z < 9; z++) cube[x + y * SY + z * SZ] = leafId;
+    check('leaves grow a sprig out of each face open to the air: six on one alone, and 54 on a crown of 3 × 3 × 3 (none inside)',
+        tuftLayer >= 0 && count(one) === 6 && count(cube) === 54, `${count(one)}, ${count(cube)}`);
+    // A crown drawn round is one closed surface, turned outward: every edge of
+    // its leaves (not the sprigs) is shared by two triangles that run along it
+    // in opposite directions — on one block alone, a cube, an L, and blobs with
+    // blocks that only touch at an edge or a corner.
+    {
+        const leafLayers = new Set([faceMap[leafId]?.top, faceMap[leafId]?.side, faceMap[leafId]?.bottom]);
+        const open = (v) => {
+            const geo = mesher.meshGroup(v, nb, [0, 1, 2, 3, 4, 5], { min: 0, max: 30 }, null, mesher.hasModels([leafId]));
+            const P = geo.positions, T = geo.tints, I = geo.indices;
+            const key = (i) => `${Math.round(P[i * 3] * 1e4)},${Math.round(P[i * 3 + 1] * 1e4)},${Math.round(P[i * 3 + 2] * 1e4)}`;
+            const edges = new Map();
+            let tris = 0, nan = 0;
+            for (let t = 0; t < I.length; t += 3) {
+                if (!leafLayers.has(Math.round(T[I[t] * 4 + 3]))) continue;
+                tris++;
+                for (let e = 0; e < 3; e++) {
+                    const a = key(I[t + e]), b = key(I[t + (e + 1) % 3]);
+                    const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+                    edges.set(k, (edges.get(k) ?? 0) + (a < b ? 1 : 1000));
+                }
+                for (let e = 0; e < 3; e++) if (!Number.isFinite(P[I[t + e] * 3])) nan++;
+            }
+            let bad = 0;
+            for (const n of edges.values()) if (n % 1000 !== Math.floor(n / 1000)) bad++;   // as often one way as the other (two blocks meeting only along an edge share it four times)
+            return { tris, bad, nan };
+        };
+        const lShape = new Uint16Array(CHUNK_VOLUME);
+        for (const [x, y, z] of [[5, 10, 5], [6, 10, 5], [7, 10, 5], [5, 10, 6], [5, 10, 7], [5, 11, 5], [6, 11, 5]]) lShape[x + y * SY + z * SZ] = leafId;
+        const blobs = [];
+        for (let seed = 1; seed <= 6; seed++) {
+            const v = new Uint16Array(CHUNK_VOLUME);
+            let r = seed * 2654435761 >>> 0;
+            const rnd = () => ((r = (r * 1664525 + 1013904223) >>> 0) / 4294967296);
+            for (let x = 4; x < 11; x++) for (let y = 8; y < 15; y++) for (let z = 4; z < 11; z++) if (rnd() < 0.45) v[x + y * SY + z * SZ] = leafId;
+            blobs.push(v);
+        }
+        const results = [one, cube, lShape, ...blobs].map(open);
+        check('a round crown is one closed surface, turned outward (one block, a cube, an L, six blobs)',
+            results.every(r => r.tris > 0 && r.bad === 0 && r.nan === 0),
+            results.map(r => `${r.tris} tris${r.bad ? `, ${r.bad} open edges` : ''}`).join('; '));
+        // And it is round: one block alone is no longer a cube — the middle of each face stands out
+        // from its corners, and the middle of each edge from the line between them.
+        const geo = mesher.meshGroup(one, nb, [0, 1, 2, 3, 4, 5], { min: 0, max: 20 }, null, true);
+        const P = geo.positions, T = geo.tints, c = [8.5, 10.5, 8.5];
+        let near = Infinity, far = 0;
+        for (let i = 0; i < P.length / 3; i++) {
+            if (!leafLayers.has(Math.round(T[i * 4 + 3]))) continue;
+            const d = Math.hypot(P[i * 3] - c[0], P[i * 3 + 1] - c[1], P[i * 3 + 2] - c[2]);
+            near = Math.min(near, d); far = Math.max(far, d);
+        }
+        check('… and round: one block alone is drawn within a fifth of a sphere, not a cube (a cube is 0.5 to 0.87)',
+            far / near < 1.2 && far <= 0.6, `${near.toFixed(3)} … ${far.toFixed(3)}`);
+    }
+    // Round wood faces outward everywhere — the cylinders, the balls where a
+    // branch forks, and the half balls where it turns or ends, which face away
+    // from the branch they end — and stays inside its own blocks.
+    {
+        const woodIds = new Set(['OAK_BRANCH_1', 'OAK_BRANCH_2', 'OAK_BRANCH_3', 'OAK_BRANCH_5', 'OAK_BRANCH_6', 'WOOD'].map(n => def(n).id));
+        const woodLayers = new Set();
+        for (const id of woodIds) for (const k of ['top', 'side', 'bottom']) woodLayers.add(faceMap[id]?.[k]);
+        const v = new Uint16Array(CHUNK_VOLUME);
+        const put = (x, y, z, n) => { v[x + y * SY + z * SZ] = def(n).id; };
+        // Tips toward every direction, an elbow each way round, a fork, a cross, a thick bend.
+        put(8, 10, 8, 'OAK_BRANCH_3');
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) put(8 + dx, 10 + dy, 8 + dz, 'OAK_BRANCH_2');
+        put(3, 5, 3, 'OAK_BRANCH_5'); put(4, 5, 3, 'OAK_BRANCH_5'); put(4, 6, 3, 'OAK_BRANCH_5'); put(4, 7, 3, 'OAK_BRANCH_5'); put(5, 7, 3, 'OAK_BRANCH_1');
+        put(12, 4, 12, 'WOOD'); put(12, 5, 12, 'WOOD'); put(13, 5, 12, 'OAK_BRANCH_6'); put(12, 5, 13, 'OAK_BRANCH_6'); put(13, 5, 13, 'OAK_BRANCH_1');
+        put(3, 14, 12, 'OAK_BRANCH_1'); put(3, 15, 12, 'OAK_BRANCH_1'); put(3, 15, 11, 'OAK_BRANCH_1');
+        const geo = mesher.meshGroup(v, nb, [0, 1, 2, 3, 4, 5], { min: 0, max: 20 }, null, true);
+        const P = geo.positions, N = geo.normals, T = geo.tints, I = geo.indices;
+        let tris = 0, inward = 0, out = 0;
+        for (let t = 0; t < I.length; t += 3) {
+            const [a, b, c] = [I[t], I[t + 1], I[t + 2]];
+            if (!woodLayers.has(Math.round(T[a * 4 + 3]))) continue;
+            const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
+            const wx = P[c * 3] - P[a * 3], wy = P[c * 3 + 1] - P[a * 3 + 1], wz = P[c * 3 + 2] - P[a * 3 + 2];
+            const gx = uy * wz - uz * wy, gy = uz * wx - ux * wz, gz = ux * wy - uy * wx;
+            if (Math.hypot(gx, gy, gz) < 1e-9) continue;      // a pole's sliver
+            tris++;
+            const nx = N[a * 4] + N[b * 4] + N[c * 4], ny = N[a * 4 + 1] + N[b * 4 + 1] + N[c * 4 + 1], nz = N[a * 4 + 2] + N[b * 4 + 2] + N[c * 4 + 2];
+            if (gx * nx + gy * ny + gz * nz <= 0) inward++;
+            for (const i of [a, b, c]) {
+                const cell = [Math.floor(P[i * 3] - 1e-4), Math.floor(P[i * 3 + 1] - 1e-4), Math.floor(P[i * 3 + 2] - 1e-4)];
+                const cell2 = [Math.floor(P[i * 3] + 1e-4), Math.floor(P[i * 3 + 1] + 1e-4), Math.floor(P[i * 3 + 2] + 1e-4)];
+                const idAt = (q) => (q[0] < 0 || q[0] > 15 || q[2] < 0 || q[2] > 15 || q[1] < 0) ? 0 : v[q[0] + q[1] * SY + q[2] * SZ];
+                if (!woodIds.has(idAt(cell)) && !woodIds.has(idAt(cell2))) out++;
+            }
+        }
+        check('round wood faces outward — straight, bent, tapering, rounded off and cut — inside its blocks',
+            tris > 200 && inward === 0 && out === 0, `${tris} tris, ${inward} facing in, ${out} corners outside`);
+    }
+    // The pieces of a tree run on into each other (the user, 2026-12-04: "When
+    // logs are connected, their mesh should blend smoothly"): at every face
+    // between two pieces of wood, the corners of both lie on one outline —
+    // neither piece is thicker there, nor turned — and where they share a
+    // corner they share its normal, so the shading runs on across the face.
+    {
+        const woodLayers = new Set();
+        const isWood = (id) => reg.get(id)?.model === 'branch';
+        for (const b of blocks) if (b.model === 'branch') for (const k of ['top', 'side', 'bottom']) woodLayers.add(faceMap[b.id]?.[k]);
+        let faces = 0, off = 0, bent = 0, worst = 0, trees = 0;
+        for (const t of ['oak_tree', 'large_oak_tree', 'birch_tree', 'acacia_tree', 'swamp_tree', 'cherry_tree', 'dark_oak_tree']) for (const seed of [3, 11]) {
+            const v = new Uint16Array(CHUNK_VOLUME);
+            const list = treeBlocks(t, reg, seed * 7919);
+            for (let k = 0; k < list.length; k += 5) {
+                const x = 8 + list[k], y = 4 + list[k + 1], z = 8 + list[k + 2];
+                if (x < 0 || x > 15 || z < 0 || z > 15 || !isWood(list[k + 3])) continue;
+                v[x + y * SY + z * SZ] = list[k + 3];
+            }
+            trees++;
+            const geo = mesher.meshGroup(v, nb, [0, 1, 2, 3, 4, 5], { min: 0, max: 40 }, null, true);
+            const P = geo.positions, N = geo.normals, T = geo.tints;
+            // The wood's vertices on each face between two voxels of wood: by the face (its axis and middle).
+            const groups = new Map();
+            for (let i = 0; i < P.length / 3; i++) {
+                if (!woodLayers.has(Math.round(T[i * 4 + 3]))) continue;
+                const p = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]];
+                for (let ax = 0; ax < 3; ax++) {
+                    const w = Math.round(p[ax]);
+                    if (Math.abs(p[ax] - w) > 1e-4) continue;
+                    const o1 = (ax + 1) % 3, o2 = (ax + 2) % 3;
+                    const c1 = Math.floor(p[o1]) + 0.5, c2 = Math.floor(p[o2]) + 0.5;
+                    if (Math.abs(p[o1] - c1) >= 0.5 - 1e-4 || Math.abs(p[o2] - c2) >= 0.5 - 1e-4) continue;
+                    const cell = [0, 0, 0]; cell[o1] = c1 - 0.5; cell[o2] = c2 - 0.5;
+                    const lo = [...cell], hi = [...cell]; lo[ax] = w - 1; hi[ax] = w;
+                    const id = (q) => (q[1] < 0 || q[0] < 0 || q[0] > 15 || q[2] < 0 || q[2] > 15) ? 0 : v[q[0] + q[1] * SY + q[2] * SZ];
+                    if (!isWood(id(lo)) || !isWood(id(hi))) continue;
+                    // (A square of trunks is one big log, whose ends are flat: what stands on one meets that.)
+                    if (ax === 1 && [lo, hi].some(q => mesher._logSquare(q[0], q[1], q[2]) >= 0)) continue;
+                    const key = `${ax},${w},${c1},${c2}`;
+                    if (!groups.has(key)) groups.set(key, []);
+                    groups.get(key).push([p[o1] - c1, p[o2] - c2, i]);
+                }
+            }
+            for (const pts of groups.values()) {
+                faces++;
+                // Every corner on the outline round them all (none inside it).
+                const hull = convexHull(pts.map(q => [q[0], q[1]]));
+                for (const q of pts) {
+                    let d = Infinity;
+                    for (let h = 0; h < hull.length; h++) d = Math.min(d, segDist(q, hull[h], hull[(h + 1) % hull.length]));
+                    if (d > 1e-3) { off++; worst = Math.max(worst, d); }
+                }
+                // A corner both share: one normal (as bytes, within a few degrees).
+                for (let a = 0; a < pts.length; a++) for (let b = a + 1; b < pts.length; b++) {
+                    if (Math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]) > 1e-4) continue;
+                    const i = pts[a][2], j = pts[b][2];
+                    const na = [N[i * 4], N[i * 4 + 1], N[i * 4 + 2]], nbv = [N[j * 4], N[j * 4 + 1], N[j * 4 + 2]];
+                    const cos = (na[0] * nbv[0] + na[1] * nbv[1] + na[2] * nbv[2]) / (Math.hypot(...na) * Math.hypot(...nbv));
+                    if (cos < Math.cos(12 * Math.PI / 180)) bent++;
+                }
+            }
+        }
+        check('a tree\'s wood is one surface across every face where two pieces meet: on one outline, one normal at each shared corner',
+            trees >= 14 && faces > 200 && off === 0 && bent === 0, `${faces} faces, ${off} corners off the outline (worst ${worst.toFixed(4)}), ${bent} corners with two normals`);
+    }
+    const sprigs = blocks.filter(b => b.leaves).map(b => b.tuftTexture).filter(Boolean);
+    check('every kind of leaves has a sprig texture of its own', sprigs.length >= 8 && new Set(sprigs).size === sprigs.length &&
+        sprigs.every(f => fs.existsSync(path.join(ROOT, 'data', 'textures', 'blocks', f))), `${sprigs.length} sprigs`);
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASS');

@@ -360,5 +360,236 @@ run('torches and a lantern (as cubes, the rest must be unchanged)', torchWorld);
     console.log(`${ok ? 'PASS' : 'FAIL'}  a mesh too large for 16-bit indices keeps 32-bit ones  verts ${verts}`);
 }
 
+// ── Wood ─────────────────────────────────────────────────────────────────────
+// The user, 2026-12-06: "Logs need a new mesh system that is not the 'pipe system' we currently
+// have. It need to look natural and blend smoothly." Wood r 3 and up is one surface
+// (WoodMesher): closed, facing out, the same from both chunks where two meet; and (2026-12-05)
+// "When logs are in a 2x2 - 5x5, the logs should mesh together to make it look like a singular log".
+{
+    const r2 = new BlockRegistry();
+    r2.register({ id: 0, name: 'AIR', transparent: true, noCollision: true, color: [0, 0, 0] });
+    r2.register({ id: 3, name: 'STONE', color: [0.5, 0.5, 0.5] });
+    r2.register({ id: 6, name: 'WOOD', model: 'branch', shape: { r: 7 }, color: [0.45, 0.3, 0.15] });
+    r2.register({ id: 8, name: 'WOOD_6', model: 'branch', shape: { r: 6 }, color: [0.45, 0.3, 0.15] });
+    r2.register({ id: 10, name: 'WOOD_5', model: 'branch', shape: { r: 5 }, color: [0.45, 0.3, 0.15] });
+    r2.register({ id: 9, name: 'WOOD_4', model: 'branch', shape: { r: 4 }, color: [0.45, 0.3, 0.15] });
+    r2.register({ id: 11, name: 'WOOD_3', model: 'branch', shape: { r: 3 }, color: [0.45, 0.3, 0.15] });
+    r2.register({ id: 1190, name: 'OAK_WOOD', terrainType: 'solid', color: [0.45, 0.3, 0.15] });
+    r2.register({ id: 1191, name: 'SPRUCE_WOOD', terrainType: 'solid', color: [0.4, 0.3, 0.2] });
+    const BARK = 6, RINGS = 7;
+    const oak = { top: RINGS, side: BARK, bottom: RINGS };
+    const fm = { 3: { top: 3, side: 3, bottom: 3 }, 6: oak, 8: oak, 10: oak, 9: oak, 11: oak, 1190: oak, 1191: { top: 11, side: 10, bottom: 11 } };
+    const m2 = new GreedyMesher(r2, fm);
+    const ALL = [0, 1, 2, 3, 4, 5];
+    const FLOOR = 9;
+    const stone = makeWorld((x, y) => (y <= FLOOR ? 3 : 0));
+    // Chunk (cx, 0) meshed with its wood, its neighbours (default: the stone floor) round it.
+    const woodMesh = (v, cx = 0, nbr = {}) => {
+        const n = { '1,0': stone, '-1,0': stone, '0,1': stone, '0,-1': stone, ...nbr };
+        const dg = { '1,1': stone, '1,-1': stone, '-1,1': stone, '-1,-1': stone };
+        let lo = Infinity, hi = -1;
+        for (const w of [v, ...Object.values(n)]) { const r = filledRange(w); lo = Math.min(lo, r.min); hi = Math.max(hi, r.max); }
+        return m2.meshGroup(v, n, ALL, filledRange(v), null, true, { diagonals: dg, cx, cz: 0, wood: { lo, hi } });
+    };
+    const isWood = (layer) => layer === BARK || layer === RINGS;
+    // The wood's triangles (moved dx along x), with their stored normals and the geometric ones.
+    const woodTris = (geo, dx = 0) => {
+        const out = [];
+        const P = geo.positions, N = geo.normals, T = geo.tints, I = geo.indices;
+        for (let i = 0; i < I.length; i += 3) {
+            const [a, b, c] = [I[i], I[i + 1], I[i + 2]];
+            if (!isWood(T[a * 4 + 3])) continue;
+            const p = (k) => [P[k * 3] + dx, P[k * 3 + 1], P[k * 3 + 2]];
+            const A = p(a), B = p(b), C = p(c);
+            const u = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], v = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+            const g = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            const n = [0, 1, 2].map(j => (N[a * 4 + j] + N[b * 4 + j] + N[c * 4 + j]) / 3 / 127);
+            const vn = [a, b, c].map(k => [N[k * 4], N[k * 4 + 1], N[k * 4 + 2]]);
+            const area = Math.hypot(...g) / 2;
+            out.push({ A, B, C, g, n, vn, layer: T[a * 4 + 3], area, cy: (A[1] + B[1] + C[1]) / 3 });
+        }
+        return out;
+    };
+    // How many edges are not shared by exactly two triangles, one each way (0: closed).
+    // (Two chunks store their vertices as 32-bit numbers from their own corners: the same point may
+    // differ in its last bits, so points within 1e-5 are one.)
+    const openEdges = (tris) => {
+        const cells = new Map(), ids = [];
+        const key = (q) => {
+            const c = q.map(v => Math.round(v * 1000));
+            for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+                for (const id of cells.get(`${c[0] + dx},${c[1] + dy},${c[2] + dz}`) ?? []) {
+                    const p = ids[id];
+                    if (Math.abs(p[0] - q[0]) < 1e-5 && Math.abs(p[1] - q[1]) < 1e-5 && Math.abs(p[2] - q[2]) < 1e-5) return id;
+                }
+            }
+            const k = c.join(','), id = ids.length;
+            ids.push(q);
+            if (!cells.has(k)) cells.set(k, []);
+            cells.get(k).push(id);
+            return id;
+        };
+        const edges = new Map();
+        for (const t of tris) {
+            const k = [key(t.A), key(t.B), key(t.C)];
+            for (let e = 0; e < 3; e++) {
+                const a = k[e], b = k[(e + 1) % 3];
+                if (a !== b) edges.set(a + '|' + b, (edges.get(a + '|' + b) || 0) + 1);
+            }
+        }
+        let open = 0;
+        for (const [id, n] of edges) { const [a, b] = id.split('|'); if (n !== 1 || edges.get(b + '|' + a) !== 1) open++; }
+        return open;
+    };
+    // Triangles facing against the normals of all three of their corners: folded. (On the round tip of
+    // a thin branch a triangle may span a turn of more than 90°, its corners' normals fanned out
+    // round it: they can not all be against it.)
+    const facingIn = (tris) => tris.filter(t => t.area > 1e-6 && t.vn.every(v => t.g[0] * v[0] + t.g[1] * v[1] + t.g[2] * v[2] <= 0)).length;
+    // How far out the wood's vertices reach from (cx, cz) between heights y0 and y1, of its bark.
+    const reach = (tris, cx, cz, y0, y1, within = Infinity) => {
+        let lo = Infinity, hi = 0;
+        for (const t of tris) if (t.layer === BARK) for (const q of [t.A, t.B, t.C]) if (q[1] > y0 && q[1] < y1) {
+            const d = Math.hypot(q[0] - cx, q[2] - cz);
+            if (d < within) { lo = Math.min(lo, d); hi = Math.max(hi, d); }
+        }
+        return [lo, hi];
+    };
+    // The area of faces near level (|ny| over 0.7) with their middles between heights y0 and y1.
+    const level = (tris, y0, y1, up = 0) => tris.filter(t => Math.abs(t.n[1]) > 0.7 && (up === 0 || Math.sign(t.n[1]) === up) && t.cy > y0 && t.cy < y1).reduce((a, t) => a + t.area, 0);
+    const floorTop = (geo) => {
+        let s = 0;
+        const P = geo.positions, N = geo.normals, T = geo.tints, I = geo.indices;
+        for (let i = 0; i < I.length; i += 3) {
+            const a = I[i], b = I[i + 1], c = I[i + 2];
+            if (T[a * 4 + 3] !== 3 || N[a * 4 + 1] < 120 || P[a * 3 + 1] !== FLOOR + 1) continue;
+            const u = [P[b * 3] - P[a * 3], P[b * 3 + 2] - P[a * 3 + 2]], w = [P[c * 3] - P[a * 3], P[c * 3 + 2] - P[a * 3 + 2]];
+            s += Math.abs(u[0] * w[1] - u[1] * w[0]) / 2;
+        }
+        return s;
+    };
+    const check = (ok, line) => { if (!ok) failures++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${line}`); };
+    // A square n across at (x0, z0), levels FLOOR+1 … FLOOR+h, on a floor of stone; `at` picks each cell's block (0: none).
+    const world = (x0, z0, n, at, h = 4) => makeWorld((x, y, z) => y <= FLOOR ? 3
+        : y <= FLOOR + h && x >= x0 && x < x0 + n && z >= z0 && z < z0 + n ? at(x - x0, z - z0) : 0);
+
+    // Squares of trunk wood: one round log.
+    const roundCheck = (name, v, x0, z0, n, h = 4) => {
+        const geo = woodMesh(v), tris = woodTris(geo);
+        const R = n / 2 - 1 / 16, cx = x0 + n / 2, cz = z0 + n / 2, top = FLOOR + 1 + h;
+        const [lo, hi] = reach(tris, cx, cz, FLOOR + 1.3, top - 0.3);
+        let far = 0;
+        for (const t of tris) for (const q of [t.A, t.B, t.C]) if (q[1] > FLOOR + 1) far = Math.max(far, Math.hypot(q[0] - cx, q[2] - cz));
+        const disc = level(tris, top - 0.05, top + 0.05, 1), inner = level(tris, FLOOR + 1.2, top - 0.2);
+        const open = openEdges(tris), inward = facingIn(tris), ft = floorTop(geo);
+        check(tris.length > 0 && Math.abs(lo - R) < 0.01 && Math.abs(hi - R) < 0.01 && far <= R + 0.01 && disc > Math.PI * (R - 0.3) ** 2 && disc < Math.PI * R * R
+            && inner === 0 && open === 0 && inward === 0 && ft === 256,
+            `${name}  bark ${lo.toFixed(3)} … ${hi.toFixed(3)} of ${R.toFixed(3)}, reach ${far.toFixed(3)}, top ${disc.toFixed(2)} of ${(Math.PI * R * R).toFixed(2)} (its rim rounded off), ends inside ${inner.toFixed(2)}, ${open} open edges, ${inward} facing in, floor's top ${ft}`);
+    };
+    roundCheck('a 3 x 3 of blocks of wood is one round log: closed, facing out, its top a disc, no end between its levels, the floor under it shown', world(4, 4, 3, () => 1190), 4, 4, 3);
+    roundCheck('… and a 2 x 2 of trunk pieces', world(4, 4, 2, () => 6), 4, 4, 2);
+    roundCheck('… and a 5 x 5 of both, one wood', world(3, 6, 5, (x, z) => ((x + z) % 2 ? 6 : 1190)), 3, 6, 5);
+    roundCheck('a 2 x 2 two levels high is a log', world(4, 4, 2, () => 1190, 2), 4, 4, 2, 2);
+    // Not a square, too big, two woods, or a floor of logs (a square must go on up as many levels as it is wide, 3 at most): blocks.
+    const notRound = (name, v, cx, cz, R) => {
+        const tris = woodTris(woodMesh(v));
+        let far = 0;
+        for (const t of tris) for (const q of [t.A, t.B, t.C]) far = Math.max(far, Math.hypot(q[0] - cx, q[2] - cz));
+        check(tris.length > 0 && far > R + 0.2, `${name}  reach ${far.toFixed(3)}`);
+    };
+    notRound('a 3 x 3 with a corner gone is blocks', world(4, 4, 3, (x, z) => (x === 2 && z === 2 ? 0 : 1190)), 5.5, 5.5, 1.4375);
+    notRound('a 6 x 6 is blocks', world(4, 4, 6, () => 1190), 7, 7, 2.9375);
+    notRound('a 2 x 2 of two woods is blocks', world(4, 4, 2, (x) => (x ? 1191 : 1190)), 5, 5, 0.9375);
+    notRound('a 3 x 3 one level high (a floor of logs) is blocks', world(4, 4, 3, () => 1190, 1), 5.5, 5.5, 1.4375);
+    notRound('… and two high', world(4, 4, 3, () => 1190, 2), 5.5, 5.5, 1.4375);
+    notRound('a 2 x 2 one level high is blocks', world(4, 4, 2, () => 1190, 1), 5, 5, 0.9375);
+    // A trunk thinning from r 7 to r 6 as it rises: one log, narrowing, no end where it changes.
+    {
+        const v = makeWorld((x, y, z) => y <= FLOOR ? 3 : y <= FLOOR + 6 && x >= 4 && x < 6 && z >= 4 && z < 6 ? (y <= FLOOR + 3 ? 6 : 8) : 0);
+        const tris = woodTris(woodMesh(v)), R7 = 1 - 1 / 16, R6 = 1 - 2 / 16;
+        const [, h1] = reach(tris, 5, 5, FLOOR + 1.3, FLOOR + 2.7), [, h3] = reach(tris, 5, 5, FLOOR + 5.3, FLOOR + 6.7);
+        const inner = level(tris, FLOOR + 1.2, FLOOR + 6.8), open = openEdges(tris), inward = facingIn(tris);
+        check(Math.abs(h1 - R7) < 0.01 && Math.abs(h3 - R6) < 0.01 && inner === 0 && open === 0 && inward === 0,
+            `a 2 x 2 trunk that thins from r 7 to r 6 is one log, with no end where it changes  ${h1.toFixed(4)} → ${h3.toFixed(4)}, ends inside ${inner.toFixed(3)}, ${open} open, ${inward} facing in`);
+    }
+    // A 3 x 3 under a 2 x 2 at its corner: one log, the bigger going over into the smaller, no end between.
+    {
+        const v = makeWorld((x, y, z) => y <= FLOOR ? 3
+            : y <= FLOOR + 3 ? (x >= 4 && x < 7 && z >= 4 && z < 7 ? 1190 : 0)
+            : y <= FLOOR + 7 && x >= 4 && x < 6 && z >= 4 && z < 6 ? 1190 : 0);
+        const tris = woodTris(woodMesh(v)), R2 = 1 - 1 / 16, R3 = 1.5 - 1 / 16;
+        const [, hb] = reach(tris, 5.5, 5.5, FLOOR + 1.3, FLOOR + 2.5), [lt, ht] = reach(tris, 5, 5, FLOOR + 6, FLOOR + 7.7);
+        const inner = level(tris, FLOOR + 3.5, FLOOR + 4.5), open = openEdges(tris), inward = facingIn(tris);
+        check(Math.abs(hb - R3) < 0.01 && Math.abs(lt - R2) < 0.01 && Math.abs(ht - R2) < 0.01 && inner === 0 && open === 0 && inward === 0,
+            `a 3 x 3 under a 2 x 2 goes over into it, with no end between  ${hb.toFixed(3)} under, ${lt.toFixed(3)} … ${ht.toFixed(3)} over, ends at the join ${inner.toFixed(3)}, ${open} open, ${inward} facing in`);
+    }
+    // … and a 2 x 2 with one branch on top tapers into the branch: no top of its own.
+    {
+        const v = makeWorld((x, y, z) => y <= FLOOR ? 3 : y <= FLOOR + 4 && x >= 4 && x < 6 && z >= 4 && z < 6 ? 6
+            : y === FLOOR + 5 && x === 5 && z === 5 ? 9 : 0);
+        const tris = woodTris(woodMesh(v));
+        let far = 0;
+        for (const t of tris) for (const q of [t.A, t.B, t.C]) if (q[1] > FLOOR + 5.2) far = Math.max(far, Math.hypot(q[0] - 5.5, q[2] - 5.5));
+        const disc = level(tris, FLOOR + 4.8, FLOOR + 5.2, 1), open = openEdges(tris), inward = facingIn(tris);
+        check(far < 0.34 && disc < 0.3 && open === 0 && inward === 0,
+            `a 2 x 2 with a branch on it tapers into the branch  over the log ${far.toFixed(3)} out, flat top ${disc.toFixed(3)}, ${open} open, ${inward} facing in`);
+    }
+    // Across a chunk's edge: each chunk draws its part, and the two are one closed surface — a log, and a limb climbing over the edge.
+    {
+        const A = makeWorld((x, y, z) => y <= FLOOR ? 3
+            : y <= FLOOR + 4 && x === 15 && (z === 7 || z === 8) ? 1190
+            : x === 14 && z === 2 && y <= FLOOR + 3 ? 8 : x === 15 && z === 2 && y === FLOOR + 3 ? 10 : 0);
+        const B = makeWorld((x, y, z) => y <= FLOOR ? 3
+            : y <= FLOOR + 4 && x === 0 && (z === 7 || z === 8) ? 1190
+            : (x === 0 && z === 2 && y === FLOOR + 3) ? 10 : (x === 0 && z === 2 && y === FLOOR + 4) || (x === 1 && z === 2 && y === FLOOR + 4) ? 9
+            : (x === 1 && z === 3 && y === FLOOR + 4) || (x === 2 && z === 3 && y === FLOOR + 4) ? 11 : 0);
+        const ta = woodTris(woodMesh(A, 0, { '1,0': B }), 0), tb = woodTris(woodMesh(B, 1, { '-1,0': A }), 16);
+        const both = [...ta, ...tb], open = openEdges(both), inward = facingIn(both);
+        const [lo, hi] = reach(both, 16, 8, FLOOR + 1.3, FLOOR + 4.7, 2);
+        check(ta.length > 0 && tb.length > 0 && open === 0 && inward === 0 && Math.abs(lo - 0.9375) < 0.01 && Math.abs(hi - 0.9375) < 0.01,
+            `a 2 x 2 and a limb across a chunk's edge: each chunk draws its part, and they are one closed surface  ${open} open edges, ${inward} facing in, the log ${lo.toFixed(3)} … ${hi.toFixed(3)}`);
+    }
+    // A limb lying on the ground rests on it, evenly: no root under every block of it.
+    {
+        const v = makeWorld((x, y, z) => y <= FLOOR ? 3 : x === 4 && z === 8 && y <= FLOOR + 4 ? 8 : x > 4 && x <= 12 && z === 8 && y === FLOOR + 1 ? 9 : 0);
+        const tris = woodTris(woodMesh(v));
+        let low = Infinity;
+        const tops = new Map();
+        for (const t of tris) for (const q of [t.A, t.B, t.C]) if (q[0] > 7 && q[0] < 11) {
+            low = Math.min(low, q[1]);
+            const b = Math.floor(q[0] * 4);
+            tops.set(b, Math.max(tops.get(b) ?? -Infinity, q[1]));
+        }
+        const tv = [...tops.values()], bump = Math.max(...tv) - Math.min(...tv);
+        const open = openEdges(tris), inward = facingIn(tris);
+        check(low > FLOOR + 1 - 0.12 && low < FLOOR + 1 + 0.02 && bump < 0.06 && open === 0 && inward === 0,
+            `a limb lying on the ground rests on it, evenly  its underside ${(low - FLOOR - 1).toFixed(3)} from the ground, its top within ${bump.toFixed(3)}, ${open} open, ${inward} facing in`);
+    }
+    // A tree of branches — a trunk, a bend, a fork, a staircase limb up and across — is one closed surface, facing out.
+    {
+        const put = new Map();
+        const at = (x, y, z, id) => put.set(`${x},${FLOOR + y},${z}`, id);
+        for (let y = 1; y <= 4; y++) at(8, y, 8, y <= 2 ? 6 : 8);
+        at(8, 5, 8, 10); at(8, 6, 8, 9); at(8, 7, 8, 11);
+        at(9, 4, 8, 10); at(10, 4, 8, 9); at(10, 5, 8, 9); at(11, 5, 8, 11); at(11, 6, 8, 11);
+        at(8, 3, 7, 10); at(8, 3, 6, 9); at(7, 3, 6, 9); at(7, 4, 6, 11); at(7, 4, 5, 11);
+        const v = makeWorld((x, y, z) => y <= FLOOR ? 3 : put.get(`${x},${y},${z}`) ?? 0);
+        const geo = woodMesh(v), tris = woodTris(geo), open = openEdges(tris), inward = facingIn(tris);
+        check(tris.length > 500 && open === 0 && inward === 0, `a tree of branches is one closed surface, facing out  ${tris.length} triangles, ${open} open edges, ${inward} facing in`);
+        // Its vertices are on the wood's surface (the field there is 0): nearly all of them exactly,
+        // and the few held in their little cell where the surface turns sharply (a cut end's rim)
+        // within that cell's reach of it.
+        const P = geo.positions, T = geo.tints, wood = m2._wood;
+        let n = 0, near = 0, worst = 0;
+        for (let k = 0; k < P.length / 3; k++) {
+            if (!isWood(T[k * 4 + 3])) continue;
+            const x = P[3 * k], y = P[3 * k + 1], z = P[3 * k + 2];
+            const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z);
+            const d = Math.abs(wood._field(fx, fy, fz, x - fx, y - fy, z - fz));
+            n++; if (d < 0.01) near++; worst = Math.max(worst, d);
+        }
+        check(n > 0 && near >= 0.95 * n && worst < 0.22, `the tree's vertices are on its surface  ${near} of ${n} within 0.01, the furthest ${worst.toFixed(3)}`);
+    }
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

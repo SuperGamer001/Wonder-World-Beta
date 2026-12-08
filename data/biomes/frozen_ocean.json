@@ -1,5 +1,6 @@
 {
   "name": "FROZEN_OCEAN",
+  "slot": 8,
   "category": "ocean",
   "temperature": 0.05,
   "humidity": 1,

@@ -1,5 +1,6 @@
 {
   "name": "SAVANNA",
+  "slot": 16,
   "category": "land",
   "temperature": 0.76,
   "humidity": 0.32,

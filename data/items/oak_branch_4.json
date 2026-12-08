@@ -1,0 +1,9 @@
+{
+  "id": "oak_branch_4",
+  "name": "Oak Thick Branch",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

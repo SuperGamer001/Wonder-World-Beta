@@ -1,0 +1,25 @@
+{
+  "id": 1197,
+  "name": "CHERRY_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.38,
+    0.22,
+    0.2
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "cherry_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Cherry_Log_Top.png",
+    "side": "Cherry_Log.png",
+    "bottom": "Cherry_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

@@ -1,0 +1,80 @@
+{
+  "name": "KARST",
+  "slot": 46,
+  "since": 5,
+  "category": "land",
+  "priority": 2,
+  "temperature": 0.76,
+  "humidity": 0.62,
+  "mapColor": "#3f8a4e",
+  "select": {
+    "temperature": [
+      0.66,
+      0.86
+    ],
+    "humidity": [
+      0.5,
+      0.72
+    ],
+    "elevation": [
+      70,
+      150
+    ]
+  },
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "LIMESTONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "LIMESTONE",
+      "layers": [
+        {
+          "block": "LIMESTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "LIMESTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "MOSS",
+        "scale": 12,
+        "threshold": 0.45
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 9,
+        "threshold": 0.78
+      }
+    ]
+  },
+  "structures": {
+    "limestone_spire": {
+      "frequency": 0.004
+    },
+    "jungle_tree": {
+      "frequency": 0.0025
+    },
+    "cloud_tree": {
+      "frequency": 0.0015
+    }
+  },
+  "weather": {
+    "precipitation": 1.3,
+    "misty": 1
+  }
+}

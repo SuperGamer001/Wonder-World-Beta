@@ -103,7 +103,8 @@ stand(8.5, 1, 8.2); await frames(3); look(8.5, 1.85, 5.0); await frames(3); awai
 check('… and against the upper part of a wall, the upper half', at(8, 1, 5) === 'WOODEN_SLAB_TOP', at(8, 1, 5));
 hold('stone_brick_stairs'); stand(10.5, 1, 8.2); await frames(3); look(10.5, 1.0, 5.5); await frames(3); await use();
 check('stairs go up the way the player looks', at(10, 1, 5) === 'STONE_BRICK_STAIRS_NORTH', at(10, 1, 5));
-S(12, 1, 4, 'STONE'); await frames(4);
+// (Two high: in a smooth world one block of stone alone is only a low swell, not a wall.)
+S(12, 1, 4, 'STONE'); S(12, 2, 4, 'STONE'); await frames(4);
 hold('brick_wall_slab'); stand(12.5, 1, 8.2); await frames(3); look(12.5, 1.5, 5.0); await frames(3); await use();
 check('a wall slab stands against the wall it is put on', at(12, 1, 5) === 'BRICK_WALL_SLAB_NORTH', at(12, 1, 5));
 
@@ -166,8 +167,10 @@ const steps = cuts.slice(1).map((c, i) => c.t - cuts[i].t);
 const sizes = cuts.slice(0, -1).map(c => c.dh);   // the last one stops at sunrise
 check('a bed is slept in at night: within a couple of seconds the clock has cut forward', h0 > 19.9 && h0 < 20.2 && h1 > h0 + 0.7 && h1 < h0 + 3.6, `${h0.toFixed(2)} → ${h1.toFixed(2)}`);
 check('… each time once the eyes are shut: the screen dark', cuts.length > 4 && cuts.every(c => c.dark > 0.99), cuts.map(c => c.dark.toFixed(2)).join(' '));
+// (Each is a cut of 0.75 … 1.75 hours and the clock running between two cuts,
+// a couple of seconds: up to about 0.05 more.)
 check('… by different amounts, about an hour, every two seconds or less',
-      sizes.every(d => d >= 0.74 && d <= 1.76) && new Set(sizes.map(d => d.toFixed(2))).size > 2 && steps.every(s => s < 2600),
+      sizes.every(d => d >= 0.74 && d <= 1.81) && new Set(sizes.map(d => d.toFixed(2))).size > 2 && steps.every(s => s < 2600),
       `hours ${sizes.map(d => d.toFixed(2)).join(' ')}; seconds apart ${steps.map(s => (s / 1000).toFixed(1)).join(' ')}`);
 check('… until sunrise wakes the sleeper', woke && Math.abs(h2 - 6) < 0.05, `woke ${woke} at ${h2.toFixed(2)}`);
 check('… rested, healed, and a little hungrier', rest.energy > 95 && rest.health > 90 && rest.hunger < 70 && rest.hunger > 55, JSON.stringify(rest));
@@ -222,16 +225,30 @@ press(7, true); await until(() => at(9, 1, 10) === 'AIR', 6000); press(7, false)
 check('a spruce log mined is a spruce log', window.me.inventory.countItem('spruce_log') === logsBefore + 1, `${window.me.inventory.countItem('spruce_log') - logsBefore} spruce logs`);
 mode('CREATIVE');
 
-// ── Water: a bucket emptied, the water running, and taken up again ───────────
+// ── Water: a bucket is one block of water ────────────────────────────────────
+// (engine/WaterSimulator.js: loose water keeps its amount, runs out, levels.)
+const eighths = (cells) => { let n = 0; for (const [x, y, z] of cells) { const m = /^LOOSE_WATER_(\d)$/.exec(at(x, y, z)); if (m) n += +m[1]; } return n; };
+const floor = []; for (let x = 5; x < 15; x++) for (let z = 4; z < 15; z++) floor.push([x, 1, z]);
 hold('water_bucket'); stand(12.5, 1, 13.4); await frames(3); look(12.5, 1.0, 10.5); await frames(3); await use();
-const source = at(12, 1, 10);
-await until(() => at(13, 1, 10) === 'WATER_7' && at(12, 1, 8) === 'WATER_6', 4000);
-check('a bucket of water is a source, and it runs', source === 'WATER' && at(13, 1, 10) === 'WATER_7' && at(12, 1, 8) === 'WATER_6', `${source}, ${at(13, 1, 10)}, ${at(12, 1, 8)}`);
-await wait(1500);
-hold('bucket'); look(12.5, 1.6, 10.5); await frames(3); await use();
-const taken = at(12, 1, 10) !== 'WATER';
-const dry = await until(() => { for (let x = 0; x < 15; x++) for (let z = 0; z < 15; z++) if (/^WATER/.test(at(x, 1, z))) return false; return true; }, 9000);
-check('taken up with a bucket, the water it fed goes', taken && dry, `taken=${taken} dry=${dry}`);
+const poured = at(12, 1, 10);
+const spread = await until(() => at(12, 1, 10) !== 'LOOSE_WATER_8' && eighths(floor) === 8, 5000);
+const spring = floor.some(([x, y, z]) => /^WATER/.test(at(x, y, z)));
+check('a bucket of water is a bucketful: it runs out into a puddle, and there is no more of it', /^LOOSE_WATER_/.test(poured) && spread && !spring,
+    `${poured}, ${eighths(floor)}/8 eighths, ${spring ? 'a spring!' : 'no spring'}`);
+// Two buckets into a pocket two blocks big, two deep: it fills; scooped, it gives them back.
+for (let x = 1; x <= 4; x++) for (let z = 1; z <= 3; z++) for (let y = 1; y <= 2; y++) S(x, y, z, (x === 2 || x === 3) && z === 2 ? 'AIR' : 'STONE_BRICKS');
+await frames(6);
+const pocket = [[2, 1, 2], [3, 1, 2], [2, 2, 2], [3, 2, 2]];
+hold('water_bucket'); stand(2.5, 3.05, 2.5); await frames(3);
+look(2.5, 0.95, 2.5); await frames(3); await use(); await wait(800);
+stand(3.5, 3.05, 2.5); await frames(3); look(3.5, 0.95, 2.5); await frames(3); await use();
+const full = await until(() => at(2, 1, 2) === 'LOOSE_WATER_8' && at(3, 1, 2) === 'LOOSE_WATER_8' && eighths(pocket) === 16, 5000);
+check('two buckets poured into a pocket of two fill it', full, `${pocket.map(([x, y, z]) => at(x, y, z)).join(' ')}`);
+hold('bucket');
+stand(2.5, 3.05, 2.5); await frames(3); look(2.5, 1.5, 2.5); await frames(3); await use(); await wait(800);
+stand(3.5, 3.05, 2.5); await frames(3); look(3.5, 1.5, 2.5); await frames(3); await use();
+const empty = await until(() => eighths(pocket) === 0, 4000);
+check('… and two scoops take it up again', full && empty, `${eighths(pocket)} eighths left`);
 
 // ── Fire ─────────────────────────────────────────────────────────────────────
 for (let x = 9; x <= 11; x++) S(x, 1, 2, 'RED_WOOL');
@@ -256,7 +273,9 @@ const grew = window.__wwGrow(O.x + 13, O.y + 1, O.z + 12);
 await frames(6);
 let leaves = 0;
 for (let x = 10; x <= 16; x++) for (let y = 3; y <= 9; y++) for (let z = 9; z <= 15; z++) if (at(x, y, z) === 'LEAVES') leaves++;
-check('a sapling grows into a tree', grew && at(13, 1, 12) === 'WOOD' && at(13, 3, 12) === 'WOOD' && leaves > 10, `${at(13, 1, 12)}, ${leaves} leaves`);
+// (A trunk of branches: oak wood of some thickness — the log is WOOD, thinner ones OAK_BRANCH_r.)
+const oak = (n) => n === 'WOOD' || /^OAK_BRANCH_\d$/.test(n);
+check('a sapling grows into a tree', grew && oak(at(13, 1, 12)) && oak(at(13, 3, 12)) && leaves > 10, `${at(13, 1, 12)}, ${at(13, 3, 12)}, ${leaves} leaves`);
 
 // ── On foot: up a flight of stairs, up a ladder, and stopped by a fence ──────
 mode('SURVIVAL');

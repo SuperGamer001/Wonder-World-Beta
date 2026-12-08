@@ -26,6 +26,8 @@ function world() {
             { id: 14, type: 'pig', x: -50, y: 70, z: 0, health: null, tags: ['passive', 'land'] },   // another game's
         ],
         killed: [], elsewhere: [],
+        // The world's settings, as /settings sees them, and what it was asked to change.
+        settings: { name: 'Home', gameMode: 'SURVIVAL', difficulty: 'NORMAL', daylightCycle: true, weatherCycle: true, pvp: true },
     };
     // Who a player is does not change with their name: an operator is kept by that.
     for (const p of w.people) p.key = 'k' + p.id;
@@ -40,6 +42,9 @@ function world() {
         hours: () => w.hours, setHours: (h) => { w.hours = h; },
         weathers: () => ['dynamic', 'sunny', 'heavy_rain', 'thunderstorm'],
         setWeather: (id) => { w.weather = id; },
+        weatherCycle: () => w.settings.weatherCycle,
+        settings: () => ({ ...w.settings }),
+        setSetting: (k, v) => (Object.hasOwn(w.settings, k) ? (w.settings[k] = v, true) : false),
         mobs: () => ['cow', 'pig'],
         summon: (t, x, y, z) => { w.mobs.push([t, x, y, z]); return true; },
         entities: () => w.herd.filter(m => !w.killed.includes(m.id)),
@@ -247,6 +252,31 @@ function world() {
     const f = { types: ['pig'], notTypes: [], names: [], notNames: [], tags: [], notTags: ['fleeing'], ox: 0, oy: 70, oz: 0, dist: [0, 100], health: null, box: null };
     check('another game reads the filter the same way', entityMatches(JSON.parse(JSON.stringify(f)), { type: 'pig', name: 'pig', x: -50, y: 70, z: 0, tags: [] })
         && !entityMatches(f, { type: 'pig', name: 'pig', x: 0, y: 70, z: 6, tags: ['fleeing'] }) && !entityMatches(f, { type: 'cow', x: 0, y: 70, z: 0 }));
+}
+
+// ── /settings ────────────────────────────────────────────────────────────────
+{
+    const w = world();
+    w.as('Bo', '/settings pvp off');
+    check('/settings is for operators', w.settings.pvp === true && /operator/.test(w.told.at(-1)[1]));
+    w.as('Alex', '/settings');
+    check('/settings alone lists the world\'s settings', /name "Home" · gamemode survival · difficulty normal · daylightcycle on · weathercycle on · pvp on/.test(w.told.at(-2)[1]), w.told.at(-2)?.[1]);
+    w.as('Alex', '/settings difficulty');
+    check('… and with a setting, says what it is', /difficulty is normal/.test(w.told.at(-1)[1]));
+    w.as('Alex', '/settings difficulty hard');
+    check('the world\'s owner may change one', w.settings.difficulty === 'HARD' && /Alex set the world's difficulty to hard/.test(w.said.at(-1)));
+    w.as('Alex', '/settings gamemode c'); w.as('Alex', '/settings weather_cycle off'); w.as('Alex', '/settings daylight off');
+    check('… by its name or a short one', w.settings.gameMode === 'CREATIVE' && w.settings.weatherCycle === false && w.settings.daylightCycle === false);
+    w.as('Alex', '/settings name My Big World');
+    check('a name of several words is taken whole', w.settings.name === 'My Big World');
+    const before = w.said.length;
+    w.as('Alex', '/settings pvp maybe'); w.as('Alex', '/settings colour blue'); w.as('Alex', '/settings difficulty hard'); w.as('Alex', '/settings constructor x');
+    check('nonsense, a setting there is none of, and no change are refused, and nothing is announced',
+        w.said.length === before && /Usage/.test(w.told.at(-4)[1]) && /no setting/.test(w.told.at(-3)[1]) && /already/.test(w.told.at(-2)[1]) && /no setting/.test(w.told.at(-1)[1]));
+    w.as('Alex', '/op Big Al'); w.as('Big Al', '/settings pvp off');
+    check('an operator may change them too', w.settings.pvp === false);
+    w.as('Alex', '/weather sunny');
+    check('/weather says when it stays so (the Weather Cycle off)', /stays so/.test(w.said.at(-1)));
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);

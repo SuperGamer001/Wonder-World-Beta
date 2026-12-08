@@ -1,0 +1,60 @@
+{
+  "name": "SULFUR_FLATS",
+  "slot": 95,
+  "since": 5,
+  "variantOf": "GEYSER_BASIN",
+  "category": "land",
+  "temperature": 0.4,
+  "humidity": 0.6,
+  "mapColor": "#e0d060",
+  "surface": {
+    "top": "TRAVERTINE",
+    "layers": [
+      {
+        "block": "TRAVERTINE",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "TRAVERTINE",
+      "layers": [
+        {
+          "block": "TRAVERTINE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "TRAVERTINE",
+      "layers": [
+        {
+          "block": "TRAVERTINE",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SULFUR_CRUST",
+        "scale": 8,
+        "threshold": 0.2
+      },
+      {
+        "block": "GRAVEL",
+        "scale": 12,
+        "threshold": 0.6
+      }
+    ]
+  },
+  "structures": {
+    "sinter_cone": {
+      "frequency": 0.006
+    }
+  },
+  "weather": {
+    "precipitation": 1,
+    "misty": 2
+  }
+}

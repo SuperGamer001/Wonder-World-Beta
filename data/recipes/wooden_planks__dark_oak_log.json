@@ -1,0 +1,14 @@
+{
+  "id": "wooden_planks__dark_oak_log",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "wooden_planks",
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "itemId": "dark_oak_log",
+      "count": 1
+    }
+  ]
+}

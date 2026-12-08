@@ -1,5 +1,6 @@
 {
   "name": "BEACH",
+  "slot": 1,
   "category": "beach",
   "temperature": 0.6,
   "humidity": 0.5,

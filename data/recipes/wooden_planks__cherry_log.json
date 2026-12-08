@@ -1,0 +1,14 @@
+{
+  "id": "wooden_planks__cherry_log",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "wooden_planks",
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "itemId": "cherry_log",
+      "count": 1
+    }
+  ]
+}

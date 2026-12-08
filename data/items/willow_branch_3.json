@@ -1,0 +1,9 @@
+{
+  "id": "willow_branch_3",
+  "name": "Willow Branch",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

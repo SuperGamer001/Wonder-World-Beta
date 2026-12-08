@@ -1,0 +1,54 @@
+{
+  "name": "FIG_GROVES",
+  "slot": 63,
+  "since": 5,
+  "variantOf": "JUNGLE",
+  "category": "land",
+  "temperature": 0.88,
+  "humidity": 0.82,
+  "mapColor": "#3f6a1a",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "underwater": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "MOSS",
+        "scale": 10,
+        "threshold": 0.2
+      },
+      {
+        "block": "PODZOL",
+        "scale": 16,
+        "threshold": 0.55
+      }
+    ]
+  },
+  "structures": {
+    "cloud_tree": {
+      "frequency": 0.02
+    },
+    "jungle_tree": {
+      "frequency": 0.01
+    }
+  }
+}

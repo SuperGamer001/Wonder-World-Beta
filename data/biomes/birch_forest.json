@@ -1,5 +1,6 @@
 {
   "name": "BIRCH_FOREST",
+  "slot": 2,
   "category": "land",
   "temperature": 0.42,
   "humidity": 0.55,
@@ -60,6 +61,9 @@
     },
     "oak_tree": {
       "frequency": 0.002
+    },
+    "cherry_tree": {
+      "frequency": 0.0012
     }
   }
 }

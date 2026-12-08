@@ -1,5 +1,6 @@
 {
   "name": "SNOWY_PLAINS",
+  "slot": 19,
   "category": "land",
   "temperature": 0.06,
   "humidity": 0.25,

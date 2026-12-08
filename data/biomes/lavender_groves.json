@@ -1,0 +1,62 @@
+{
+  "name": "LAVENDER_GROVES",
+  "slot": 96,
+  "since": 5,
+  "variantOf": "LAVENDER_HILLS",
+  "category": "land",
+  "temperature": 0.66,
+  "humidity": 0.38,
+  "mapColor": "#8a7cb0",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "LIMESTONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "LIMESTONE",
+      "layers": [
+        {
+          "block": "LIMESTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "DRY_GRASS",
+        "scale": 16,
+        "threshold": 0.45
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 8,
+        "threshold": 0.8
+      }
+    ]
+  },
+  "structures": {
+    "olive_tree": {
+      "frequency": 0.005
+    },
+    "scrub_bush": {
+      "frequency": 0.002
+    }
+  },
+  "weather": {
+    "precipitation": 0.7
+  }
+}

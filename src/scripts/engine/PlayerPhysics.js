@@ -6,10 +6,20 @@
  */
 
 import { WORLD_MIN_Y, CHUNK_SHIFT } from './ChunkData.js';
+import { waterCurrent } from './WaterSimulator.js';
 
-const PLAYER_WIDTH  = 0.6;
-const PLAYER_HEIGHT = 1.8;
-const PLAYER_HALF_W = PLAYER_WIDTH / 2;
+// The body's box (the user, 2026-12-07: "Collision detection needs to be a bit
+// more generous and let the player squeeze through tight spaces"). It was 0.6
+// wide, and as tall crouching as standing: a gap one block wide between the
+// rounded walls of a smooth cave caught the shoulders, and a passage a little
+// under two blocks high could not be got through at all. Now it is 0.5 wide,
+// and LOW_HEIGHT tall crouching — or squeezed: walking into a gap too low to
+// stand in tucks the player through it (`_squeezeInto`), and they stand up
+// again as soon as there is room. world.js brings the eyes down with it.
+export const PLAYER_WIDTH  = 0.5;
+export const PLAYER_HEIGHT = 1.8;
+export const PLAYER_HALF_W = PLAYER_WIDTH / 2;
+export const LOW_HEIGHT    = 1.4;    // crouching or squeezed (the eyes are CROUCH_EYES lower: world.js)
 
 // ── Vertical motion ───────────────────────────────────────────────────────────
 // Jump velocity is derived from the target height so gravity can be retuned
@@ -26,10 +36,26 @@ const TERMINAL_VEL = -50;    // m/s (air)
 // `max(vel + g*dt, terminal)` snapped a -40 m/s fall to -3 in a single frame,
 // so entering water killed all momentum instantly. Now velocity relaxes toward
 // the sink speed exponentially, which reads as the water catching you.
-const WATER_SINK_SPEED = -3;    // m/s — terminal speed when not swimming
-const WATER_DRAG       =  4.5;  // 1/s — how fast vertical velocity relaxes
-const WATER_SWIM_SPEED =  5.0;  // m/s — max upward swim velocity
-const WATER_SWIM_ACCEL = 34;    // m/s² — upward pulse while holding jump
+export const WATER_SINK_SPEED = -3;    // m/s — terminal speed when not swimming
+export const WATER_DRAG       =  4.5;  // 1/s — how fast vertical velocity relaxes
+export const WATER_SWIM_SPEED =  5.0;  // m/s — max upward swim velocity
+export const WATER_SWIM_ACCEL = 34;    // m/s² — upward pulse while holding jump
+// At the surface (the user, 2026-12-02): holding jump keeps the head above
+// the water — the player floats with the eyes at the waterline, bobbing a
+// little — instead of bobbing out and splashing back over and over. The ways
+// out are onto ground at the water's level, swum into (WATER_CLIMB), and a
+// tap of jump while floating (WATER_LEAP). The mobs swim by the same rules
+// (MobAI._physics), floating at their own waterline (an entity's `swimLine`).
+const FLOAT_DEPTH  = 1.52;   // feet this far under the surface, floating: the eyes (1.6 up) at the waterline
+export const FLOAT_BOB    = 0.05;   // blocks the float rises and falls by …
+export const FLOAT_BOB_HZ = 0.35;   // … this many times a second
+export const FLOAT_SPRING = 7;      // 1/s — how firmly the water holds a floating player at that depth
+export const FLOAT_TAKE   = 1.2;    // blocks under the float depth from which, swimming up, the water holds them there
+export const FLOAT_REACH  = 0.45;   // within this of the float depth a player is floating: a tap of jump leaps out
+export const WATER_LEAP   = 1.85;   // blocks a leap out of the water carries the feet up
+export const WATER_CLIMB  = 1.85;   // the highest ground at the water's edge swum up onto (its top over the feet)
+export const LEAP_TIME    = 0.3;    // seconds a leap or a climb is spared the water's drag
+export const SURFACE_LOOK = 4;      // blocks of water over the player looked through for its surface; deeper, no float
 
 // ── Horizontal motion ─────────────────────────────────────────────────────────
 // Horizontal movement runs through velocity with exponential smoothing rather
@@ -64,6 +90,10 @@ const FLY_SPEED_SPECTATOR= 12;     // m/s (spectator)
 // short falls start hurting.
 const SAFE_FALL_BLOCKS      = 4;
 const FALL_DAMAGE_THRESHOLD = -Math.sqrt(2 * -GRAVITY * SAFE_FALL_BLOCKS);  // ≈-16.5 m/s
+/** The speed (m/s, coming down) from which a landing hurts: GameSounds crunches from it too. */
+export const FALL_HURTS_FROM = -FALL_DAMAGE_THRESHOLD;
+/** … and the speed a fall of `blocks` lands at. */
+export const fallSpeed = (blocks) => Math.sqrt(2 * -GRAVITY * blocks);
 // Tuned so damage per block of fall matches the original curve: the old build
 // used 0.2 at gravity 24, and excess velocity scales with sqrt(gravity).
 // … and then made 2.5 times as hard (FALL_DAMAGE_SCALE): a fall hardly hurt.
@@ -84,6 +114,13 @@ const DOUBLE_TAP_MS         = 300; // ms window for double-tap
 const STEP_HEIGHT = 0.6;
 const SNAP_DOWN   = 0.6;
 const STEP_ITERS  = 10;    // binary-search steps — resolves to ~0.0006 blocks
+// Steep ground (SmoothShape, "Steep ground") is a slope of two or three blocks
+// to one, which step after step would be walked up as fast as level ground.
+// A step up onto ground that goes on rising faster than STEEP_WALK a block
+// (about 58°) is not taken: a cliff, smooth or not, still wants a jump. A
+// stair or a slab is level beyond its step, and a hillside rises less.
+const STEEP_WALK  = 1.6;
+const STEEP_LOOK  = 0.3;   // how far past the step it looks
 
 // ── Slow frames ───────────────────────────────────────────────────────────────
 // Collision tests the box where a move ends, not the way there, and a move
@@ -110,6 +147,13 @@ const MAX_SUBSTEPS = 8;
 // (`_moveAxis`: the last clear place along it, found by halving), so the
 // player comes to rest touching what stopped them.
 const CONTACT_ITERS = 12;    // of at most MAX_MOVE: to within 0.0001 of a block
+// … and no closer than that: the halving stops once the gap it has left is
+// this small. A player standing on the ground is already that close, and is
+// found to be with one test rather than twelve (`_moveAxis`, `_snapDown`):
+// every frame spent on the ground used to halve its way through some thirty
+// collision tests, most of them against smooth ground's triangles, to find
+// the place the player already stood.
+const CONTACT_EPS = 0.0001;
 
 // ── Jumping ───────────────────────────────────────────────────────────────────
 // Two small allowances, each a tenth of a second, that every platform game
@@ -146,7 +190,9 @@ export class PlayerPhysics {
         this.onGround = false;
         this.inWater  = false;
         this.flying   = false;   // creative fly mode toggle
-        this.crouching = false;  // the sneak key is held with feet on the ground
+        this.crouching = false;  // the body is low: sneaking with feet on the ground, or squeezed under something
+        this.squeezed  = false;  // low because there is no room to stand
+        this.height    = PLAYER_HEIGHT;   // the box's height now (LOW_HEIGHT crouching or squeezed)
 
         this._prevFallVel  = 0;  // y-vel just before landing
         this._lastJumpTime = 0;  // ms — double-tap detection
@@ -180,6 +226,16 @@ export class PlayerPhysics {
         //              freezing rain); scales down grip, so the player slides
         this.external = { x: 0, y: 0, z: 0 };
         this.slip     = 0;
+
+        // Swimming: the surface of the water over the player (NaN: none in
+        // reach), whether they float at it, the current carrying them, a leap
+        // or a climb out under way, and whether jump was down last step.
+        this.surface  = NaN;
+        this.floating = false;
+        this.current  = { x: 0, y: 0, z: 0 };
+        this._leapT   = 0;
+        this._jumpHeld = false;
+        this._bobT    = 0;
     }
 
     /**
@@ -239,6 +295,8 @@ export class PlayerPhysics {
     _flyUpdate(pos, input, dt, speed, noClip) {
         const { fwd, rightDir: rd } = input;
         if (!noClip) this._shutOn(pos);
+        if (this.height < PLAYER_HEIGHT && (noClip || this._fitsAt(pos.x, pos.y, pos.z, PLAYER_HEIGHT))) this.height = PLAYER_HEIGHT;
+        this.squeezed = this.crouching = this.height < PLAYER_HEIGHT;
         let dx = 0, dy = 0, dz = 0;
 
         if (input.forward)  { dx += fwd.x; dz += fwd.z;   }
@@ -286,8 +344,12 @@ export class PlayerPhysics {
         const canSprint = input.sprint
             && (!isSurvival || ((stats.hunger ?? 100) > 15 && (stats.energy ?? 100) > 10));
         const crouch = !!input.sneak && this.onGround && !this.inWater;
-        this.crouching = crouch;
-        const speed = crouch ? CROUCH_SPEED : canSprint ? SPRINT_SPEED : WALK_SPEED;
+        // Low while crouching; up again once there is room to stand.
+        if (crouch) this.height = LOW_HEIGHT;
+        else if (this.height < PLAYER_HEIGHT && this._fitsAt(pos.x, pos.y, pos.z, PLAYER_HEIGHT)) this.height = PLAYER_HEIGHT;
+        this.squeezed = !crouch && this.height < PLAYER_HEIGHT;
+        this.crouching = crouch || this.squeezed;
+        const speed = this.crouching ? CROUCH_SPEED : canSprint ? SPRINT_SPEED : WALK_SPEED;
 
         let dx = 0, dz = 0;
         if (input.forward)  { dx += fwd.x; dz += fwd.z; }
@@ -307,6 +369,14 @@ export class PlayerPhysics {
 
         this.inWater = this._isLiquidAt(pos.x, pos.y + 0.5, pos.z);
         this.climbing = !this.inWater && this._climbAt(pos);
+        // A press of jump, not a hold (a leap out of the water wants a tap).
+        const tapped = !!input.jump && !this._jumpHeld;
+        this._jumpHeld = !!input.jump;
+        this._bobT += dt;
+        if (this._leapT > 0) this._leapT -= dt;
+        this.surface = this.inWater ? this._waterSurface(pos) : NaN;
+        if (this.inWater) waterCurrent(this.world, this.reg, pos.x, pos.y + 0.5, pos.z, this.current);
+        else { this.current.x = 0; this.current.y = 0; this.current.z = 0; }
 
         // ── Horizontal velocity ──────────────────────────────────────────────
         // Ease toward the target instead of snapping to it. Stopping uses its
@@ -320,25 +390,47 @@ export class PlayerPhysics {
         // Ice: much less grip, so starting, stopping and turning all slide.
         if (this.onGround && !this.inWater) rate *= 1 - 0.85 * Math.min(1, Math.max(0, this.slip));
         const kh = approach(rate, dt);
-        const ext = this.external;
-        this.vel.x += (dx * speed + ext.x - this.vel.x) * kh;
-        this.vel.z += (dz * speed + ext.z - this.vel.z) * kh;
+        const ext = this.external, cur = this.current;
+        // Running water carries the swimmer along with it (waterCurrent).
+        this.vel.x += (dx * speed + ext.x + cur.x - this.vel.x) * kh;
+        this.vel.z += (dz * speed + ext.z + cur.z - this.vel.z) * kh;
 
         // ── Vertical velocity ────────────────────────────────────────────────
         if (this.inWater) {
-            // Drag toward the passive sink speed. Applied every frame, including
-            // while swimming up, so it also bleeds off downward momentum from a
-            // fall gradually rather than cancelling it in one step.
-            this.vel.y += (WATER_SINK_SPEED - this.vel.y) * approach(WATER_DRAG, dt);
-            if (input.jump) {
-                this.vel.y = Math.min(this.vel.y + WATER_SWIM_ACCEL * dt, WATER_SWIM_SPEED);
+            const S = this.surface, near = S === S;
+            const floatY = S - FLOAT_DEPTH + FLOAT_BOB * Math.sin(this._bobT * Math.PI * 2 * FLOAT_BOB_HZ);
+            const atTop = near && pos.y > floatY - FLOAT_REACH;
+            // Standing on the bottom in water too shallow to float in: a jump is a jump.
+            const wading = this.onGround && (!near || S - pos.y < FLOAT_DEPTH + 0.05);
+            if (this._leapT > 0) {
+                // Leaping or climbing out: the water does not hold the player back for a moment.
+                this.vel.y = Math.max(this.vel.y + GRAVITY * dt, TERMINAL_VEL);
+            } else if (tapped && (atTop || wading)) {
+                // A tap of jump at the surface: up out of the water, high enough to land on the bank.
+                this.vel.y = wading ? JUMP_VEL : Math.sqrt(2 * -GRAVITY * WATER_LEAP);
+                this._leapT = LEAP_TIME;
+                this.floating = false;
+            } else if (input.jump && near && pos.y > floatY - FLOAT_TAKE && this.current.y >= 0) {
+                // Near the surface, holding jump: held there, the head just out of
+                // the water — no further. (The water's own drag is left out here:
+                // it would hold the float a little under where it should be.)
+                const want = Math.max(-2, Math.min(WATER_SWIM_SPEED, (floatY - pos.y) * FLOAT_SPRING));
+                this.vel.y += (want - this.vel.y) * approach(12, dt);
+            } else {
+                // Drag toward the passive sink speed. Applied every frame, including
+                // while swimming up, so it also bleeds off downward momentum from a
+                // fall gradually rather than cancelling it in one step. A fall pulls down.
+                this.vel.y += (WATER_SINK_SPEED + this.current.y - this.vel.y) * approach(WATER_DRAG, dt);
+                if (input.jump) this.vel.y = Math.min(this.vel.y + WATER_SWIM_ACCEL * dt, WATER_SWIM_SPEED);
             }
+            this.floating = !!input.jump && atTop && this._leapT <= 0;
         } else if (this.climbing) {
             const want = input.jump || (moving && this._blockedH) ? CLIMB_SPEED : input.sneak || this.onGround ? 0 : CLIMB_SLIDE;
             this.vel.y += (want - this.vel.y) * approach(CLIMB_RATE, dt);
             this._sinceGround = 0;
             this._jumpWant = 0;
         } else {
+            this.floating = false;
             this._sinceGround = this.onGround ? 0 : this._sinceGround + dt;
             this._jumpWant = input.jump ? JUMP_BUFFER : Math.max(0, this._jumpWant - dt);
             if (this._jumpWant > 0 && this.vel.y <= 0 && (this.onGround || this._sinceGround < COYOTE)) {
@@ -369,17 +461,23 @@ export class PlayerPhysics {
         // Crouching, a step that would leave the ground behind is not taken.
         const drop = crouch && prevOnGround && this.vel.y <= 0 ? (this.smooth !== null ? CROUCH_DROP_SMOOTH : CROUCH_DROP_BLOCKY) : 0;
 
+        // Swimming into the bank: up onto it, if its top is at the water's
+        // level and in reach (it used to need a jump the water would not give).
+        const climbOut = this.inWater && moving && this._leapT <= 0;
+
         // Move X
         const nx = pos.x + this.vel.x * dt;
         if (drop > 0 && this._canMoveTo(nx, pos.y, pos.z) && this._canMoveTo(nx, pos.y - drop, pos.z)) this.vel.x = 0;
         else if (this._canMoveTo(nx, pos.y, pos.z))         pos.x = nx;
-        else if (!(canStep && this._stepUp(pos, nx, pos.z))) { this._moveAxis(pos, 'x', nx); this.vel.x = 0; blockedH = true; }
+        else if (!(canStep && this._stepUp(pos, nx, pos.z)) && !(climbOut && dx * (nx - pos.x) > 0 && this._climbOut(pos, nx, pos.z))
+                 && !(dx * (nx - pos.x) > 0 && this._squeezeInto(pos, nx, pos.z, canStep))) { this._moveAxis(pos, 'x', nx); this.vel.x = 0; blockedH = true; }
 
         // Move Z
         const nz = pos.z + this.vel.z * dt;
         if (drop > 0 && this._canMoveTo(pos.x, pos.y, nz) && this._canMoveTo(pos.x, pos.y - drop, nz)) this.vel.z = 0;
         else if (this._canMoveTo(pos.x, pos.y, nz))         pos.z = nz;
-        else if (!(canStep && this._stepUp(pos, pos.x, nz))) { this._moveAxis(pos, 'z', nz); this.vel.z = 0; blockedH = true; }
+        else if (!(canStep && this._stepUp(pos, pos.x, nz)) && !(climbOut && dz * (nz - pos.z) > 0 && this._climbOut(pos, pos.x, nz))
+                 && !(dz * (nz - pos.z) > 0 && this._squeezeInto(pos, pos.x, nz, canStep))) { this._moveAxis(pos, 'z', nz); this.vel.z = 0; blockedH = true; }
         this._blockedH = blockedH;
 
         if (prevOnGround && !this.inWater && !this.climbing && this.vel.y <= 0) {
@@ -436,6 +534,32 @@ export class PlayerPhysics {
     /** Is there room for the player standing at (x, y, z)? */
     fits(x, y, z) { return !this._collidesAt(x, y, z); }
 
+    /** Is there room at (x, y, z) for the body `h` tall? */
+    _fitsAt(x, y, z, h) {
+        const was = this.height;
+        this.height = h;
+        const ok = !this._collidesAt(x, y, z);
+        this.height = was;
+        return ok;
+    }
+
+    /**
+     * A move that a standing body cannot make, made low: into a gap too low
+     * to stand in, the player tucks down (LOW_HEIGHT) and goes on — and up a
+     * step into one, with footing. They stand again once there is room
+     * (`_groundUpdate`). Returns whether it went.
+     */
+    _squeezeInto(pos, nx, nz, canStep) {
+        if (this.height <= LOW_HEIGHT) return false;          // low already: nothing more to give
+        const was = this.height;
+        this.height = LOW_HEIGHT;
+        if (this._canMoveTo(nx, pos.y, nz)) { pos.x = nx; pos.z = nz; }
+        else if (!(canStep && this._stepUp(pos, nx, nz))) { this.height = was; return false; }
+        this.squeezed = true;
+        this.crouching = true;
+        return true;
+    }
+
     /**
      * Which doors and gates (BlockShapes `closes`) the player is inside now: one
      * that shut on them as they stood in the doorway does not hold them there —
@@ -446,7 +570,7 @@ export class PlayerPhysics {
         const t = this._through, shapes = this.shapes;
         t.length = 0;
         if (!shapes) return;
-        const x0 = pos.x - PLAYER_HALF_W, x1 = pos.x + PLAYER_HALF_W - 0.001, y0 = pos.y, y1 = pos.y + PLAYER_HEIGHT - 0.001;
+        const x0 = pos.x - PLAYER_HALF_W, x1 = pos.x + PLAYER_HALF_W - 0.001, y0 = pos.y, y1 = pos.y + this.height - 0.001;
         const z0 = pos.z - PLAYER_HALF_W, z1 = pos.z + PLAYER_HALF_W - 0.001;
         for (let bx = Math.floor(x0); bx <= Math.floor(x1); bx++) {
             for (let bz = Math.floor(z0); bz <= Math.floor(z1); bz++) {
@@ -464,18 +588,25 @@ export class PlayerPhysics {
      */
     _moveAxis(pos, axis, to) {
         const from = pos[axis];
-        const clear = (v) => axis === 'x' ? this._canMoveTo(v, pos.y, pos.z)
-                           : axis === 'y' ? this._canMoveTo(pos.x, v, pos.z)
-                           : this._canMoveTo(pos.x, pos.y, v);
-        if (clear(to)) { pos[axis] = to; return true; }
-        if (to === from || !clear(from)) return false;      // already inside something: stay put
-        let lo = from, hi = to;                              // lo clear, hi blocked
-        for (let i = 0; i < CONTACT_ITERS; i++) {
+        if (this._clearAlong(pos, axis, to)) { pos[axis] = to; return true; }
+        if (to === from || !this._clearAlong(pos, axis, from)) return false;     // already inside something: stay put
+        // Already touching what is in the way — standing on the ground, leaning
+        // on a wall: there is no nearer place to find.
+        if (Math.abs(to - from) > CONTACT_EPS && !this._clearAlong(pos, axis, to > from ? from + CONTACT_EPS : from - CONTACT_EPS)) return false;
+        let lo = from, hi = to;                                                    // lo clear, hi blocked
+        for (let i = 0; i < CONTACT_ITERS && Math.abs(hi - lo) > CONTACT_EPS; i++) {
             const mid = (lo + hi) * 0.5;
-            if (clear(mid)) lo = mid; else hi = mid;
+            if (this._clearAlong(pos, axis, mid)) lo = mid; else hi = mid;
         }
         pos[axis] = lo;
         return false;
+    }
+
+    /** Is there room for the player at `pos` moved to `v` along `axis`? */
+    _clearAlong(pos, axis, v) {
+        return axis === 'x' ? !this._collidesAt(v, pos.y, pos.z)
+             : axis === 'y' ? !this._collidesAt(pos.x, v, pos.z)
+             : !this._collidesAt(pos.x, pos.y, v);
     }
 
     /**
@@ -491,9 +622,54 @@ export class PlayerPhysics {
             const mid = (lo + hi) * 0.5;
             if (this._canMoveTo(nx, mid, nz)) hi = mid; else lo = mid;
         }
+        // Not up steep ground: just past the step it rises faster than STEEP_WALK.
+        if (this.smooth !== null && !this.inWater) {
+            const dx = Math.sign(nx - pos.x) * STEEP_LOOK, dz = Math.sign(nz - pos.z) * STEEP_LOOK;
+            if (!this._canMoveTo(nx + dx, hi + STEEP_LOOK * STEEP_WALK, nz + dz)) return false;
+        }
         this.stepped += hi - pos.y;
         pos.x = nx; pos.y = hi; pos.z = nz;
         return true;
+    }
+
+    /**
+     * Swimming into the bank: if the ground in the way has its top within
+     * WATER_CLIMB of the feet, no lower than a little under the water's
+     * surface (a ledge under the water is stepped onto, not climbed out on),
+     * with room over it and over the player, they are thrown up onto it — the
+     * speed that carries the feet just over its top, spared the water's drag
+     * for a moment — and walk onto it as they come up. Returns whether.
+     */
+    _climbOut(pos, nx, nz) {
+        const S = this.surface;
+        const top = pos.y + WATER_CLIMB;
+        if (!this._canMoveTo(nx, top, nz) || !this._canMoveTo(pos.x, top, pos.z)) return false;
+        let lo = pos.y, hi = top;          // lo blocked, hi clear
+        for (let i = 0; i < STEP_ITERS; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (this._canMoveTo(nx, mid, nz)) hi = mid; else lo = mid;
+        }
+        if (S === S && hi < S - 0.6) return false;
+        const rise = hi - pos.y + 0.12;
+        this.vel.y = Math.max(this.vel.y, Math.sqrt(2 * -GRAVITY * rise));
+        this._leapT = LEAP_TIME;
+        return true;
+    }
+
+    /**
+     * The surface of the water the player is in: the top of the column of
+     * water over their middle, at its block's own water height; NaN when there
+     * is more than SURFACE_LOOK blocks of it over them (deep: no surface to float at).
+     */
+    _waterSurface(pos) {
+        const bx = Math.floor(pos.x), bz = Math.floor(pos.z), reg = this.reg;
+        let by = Math.floor(pos.y + 0.5);
+        if (!reg.isLiquid(this.world.getBlock(bx, by, bz))) return NaN;
+        for (let k = 0; k < SURFACE_LOOK; k++) {
+            if (!reg.isLiquid(this.world.getBlock(bx, by + 1, bz))) return by + (reg.fluidHeight?.(this.world.getBlock(bx, by, bz)) ?? 1);
+            by++;
+        }
+        return NaN;
     }
 
     /**
@@ -504,6 +680,8 @@ export class PlayerPhysics {
     _snapDown(pos) {
         const bottom = pos.y - SNAP_DOWN;
         if (this._canMoveTo(pos.x, bottom, pos.z)) return;   // real drop — fall normally
+        // Standing on it already (every frame on level ground): nothing to snap to.
+        if (!this._canMoveTo(pos.x, pos.y - CONTACT_EPS, pos.z)) return;
         let lo = bottom, hi = pos.y;       // lo blocked, hi clear
         if (!this._canMoveTo(pos.x, hi, pos.z)) return;
         for (let i = 0; i < STEP_ITERS; i++) {
@@ -516,7 +694,7 @@ export class PlayerPhysics {
 
     _collidesAt(x, y, z) {
         const x0 = x - PLAYER_HALF_W, x1 = x + PLAYER_HALF_W - 0.001;
-        const y0 = y,                 y1 = y + PLAYER_HEIGHT  - 0.001;
+        const y0 = y,                 y1 = y + this.height    - 0.001;
         const z0 = z - PLAYER_HALF_W, z1 = z + PLAYER_HALF_W - 0.001;
 
         const smooth = this.smooth, shapes = this.shapes, yLo = Math.floor(y0), yHi = Math.floor(y1);

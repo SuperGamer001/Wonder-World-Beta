@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { BlockRegistry } from '../src/scripts/engine/BlockRegistry.js';
 import { ChunkData, CHUNK_SIZE, WORLD_MIN_Y } from '../src/scripts/engine/ChunkData.js';
 import { WorldState }    from '../src/scripts/engine/WorldState.js';
-import { PlayerPhysics } from '../src/scripts/engine/PlayerPhysics.js';
+import { PlayerPhysics, PLAYER_HALF_W as HALF, PLAYER_HEIGHT, LOW_HEIGHT } from '../src/scripts/engine/PlayerPhysics.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let failures = 0;
@@ -105,7 +105,7 @@ for (const fps of [144, 60, 30]) {
         else if (touchedAt >= 0) crept = Math.max(crept, Math.abs(pos.x - before));
         if (i > 5 && !phys.onGround) flicker++;
     }
-    check(`${fps} frames a second: walks up to the wall and touches it`, Math.abs(pos.x - 19.7) < 0.002, `x ${pos.x.toFixed(4)} (touching is 19.7)`);
+    check(`${fps} frames a second: walks up to the wall and touches it`, Math.abs(pos.x - (20 - HALF)) < 0.002, `x ${pos.x.toFixed(4)} (touching is ${20 - HALF})`);
     check('… at once, with no creeping up on it after', crept < 0.001, `moved ${crept.toFixed(4)} after first contact`);
     check('… on the ground the whole way', flicker === 0, `${flicker} frames in the air`);
 }
@@ -184,7 +184,7 @@ console.log('--- crouching ---');
     };
     const a = walkOff(true), b = walkOff(false);
     check('crouching, the player does not walk off an edge', Math.abs(a.pos.y - (FLOOR + 4)) < 0.001 && a.phys.onGround, `x ${a.pos.x.toFixed(2)}, y ${a.pos.y.toFixed(2)}`);
-    check('… but goes out to it: the feet still on, the body over the drop', a.pos.x > 7 && a.pos.x < 7.31, `x ${a.pos.x.toFixed(3)} (the edge is at 7)`);
+    check('… but goes out to it: the feet still on, the body over the drop', a.pos.x > 7 && a.pos.x < 7 + HALF + 0.01, `x ${a.pos.x.toFixed(3)} (the edge is at 7)`);
     check('… and standing, does', b.pos.y < FLOOR + 2, `y ${b.pos.y.toFixed(2)}`);
     const speed = (sneak) => {
         const phys = new PlayerPhysics(world, reg), pos = { x: 2.5, y: FLOOR + 1, z: 4.5 };
@@ -212,8 +212,58 @@ console.log('--- a door shut on the player ---');
     for (let i = 0; i < 40; i++) phys.update(pos, west, 1 / 60, 'SURVIVAL', {});
     check('a door shut on the player is walked out of', pos.x < 9.5, `x ${pos.x.toFixed(2)}`);
     for (let i = 0; i < 60; i++) phys.update(pos, east, 1 / 60, 'SURVIVAL', {});
-    check('… and, once out of it, stops them like any door', pos.x > 9.6 && pos.x < 9.71, `x ${pos.x.toFixed(3)} (the leaf is at 10)`);
+    check('… and, once out of it, stops them like any door', pos.x > 9.9 - HALF && pos.x < 10.01 - HALF, `x ${pos.x.toFixed(3)} (the leaf is at 10)`);
     world.setBlock(10, FLOOR + 1, 4, 0); world.setBlock(10, FLOOR + 2, 4, 0);
+}
+
+// ── On the ground: no searching for the place the player already stands ─────
+console.log('--- a frame on the ground ---');
+{
+    const phys = new PlayerPhysics(world, reg);
+    let tests = 0;
+    const real = phys._collidesAt.bind(phys);
+    phys._collidesAt = (x, y, z) => { tests++; return real(x, y, z); };
+    const pos = { x: 4.5, y: FLOOR + 1.3, z: 4.5 };
+    for (let i = 0; i < 60; i++) phys.update(pos, still, 1 / 60, 'SURVIVAL', {});     // down onto the floor
+    let grounded = true;
+    tests = 0;
+    for (let i = 0; i < 60; i++) { phys.update(pos, still, 1 / 60, 'SURVIVAL', {}); grounded &&= phys.onGround; }
+    const standing = tests / 60;
+    tests = 0;
+    for (let i = 0; i < 60; i++) { phys.update(pos, { ...still, forward: true }, 1 / 60, 'SURVIVAL', {}); grounded &&= phys.onGround; }
+    const walking = tests / 60;
+    check('standing and walking on the floor: on the ground every frame, touching it, in a few tests a frame',
+        grounded && Math.abs(pos.y - (FLOOR + 1)) < 0.001 && standing <= 8 && walking <= 8,
+        `${standing.toFixed(1)} collision tests a frame standing, ${walking.toFixed(1)} walking; feet ${(pos.y - FLOOR - 1).toExponential(1)} above the floor`);
+}
+
+// ── Squeezing through ────────────────────────────────────────────────────────
+// A passage one block wide and a block and a half high (a ceiling of upper
+// slabs): the player tucks down to get through it, and stands up past it.
+// One a block high is still too low.
+console.log('--- squeezing through ---');
+{
+    const SLAB = reg.getByName('WOODEN_SLAB_TOP').id;
+    for (let x = -11; x <= -5; x++) {
+        for (const y of [FLOOR + 1, FLOOR + 2]) { world.setBlock(x, y, -11, STONE); world.setBlock(x, y, -9, STONE); }
+        world.setBlock(x, FLOOR + 2, -10, SLAB);
+    }
+    const west = { ...still, forward: true, fwd: { x: -1, z: 0 }, rightDir: { x: 0, z: 1 } };
+    const phys = new PlayerPhysics(world, reg), pos = { x: -2.5, y: FLOOR + 1, z: -9.5 };
+    let inside = false, low = false;
+    for (let i = 0; i < 400 && pos.x > -14; i++) {
+        phys.update(pos, west, 1 / 60, 'SURVIVAL', {});
+        if (pos.x < -7 && pos.x > -9) { inside = true; low ||= phys.squeezed && phys.crouching && phys.height === LOW_HEIGHT; }
+    }
+    check('a passage a block wide and a block and a half high is squeezed through', inside && low && pos.x <= -14, `x ${pos.x.toFixed(2)}, low inside: ${low}`);
+    for (let i = 0; i < 5; i++) phys.update(pos, still, 1 / 60, 'SURVIVAL', {});
+    check('… and the player stands up again past it', phys.height === PLAYER_HEIGHT && !phys.squeezed && !phys.crouching, `height ${phys.height}`);
+    check('the player is narrower than a block by half', HALF * 2 <= 0.5, `width ${HALF * 2}`);
+    for (let x = -11; x <= -5; x++) world.setBlock(x, FLOOR + 2, -10, STONE);     // one block high now
+    const p2 = new PlayerPhysics(world, reg), q = { x: -2.5, y: FLOOR + 1, z: -9.5 };
+    for (let i = 0; i < 200; i++) p2.update(q, west, 1 / 60, 'SURVIVAL', {});
+    check('… but one a block high is not', q.x > -4.8, `x ${q.x.toFixed(2)}`);
+    for (let x = -11; x <= -5; x++) for (const y of [FLOOR + 1, FLOOR + 2]) for (const z of [-11, -10, -9]) world.setBlock(x, y, z, 0);
 }
 
 // ── Ice ──────────────────────────────────────────────────────────────────────
@@ -230,6 +280,57 @@ console.log('--- ice ---');
     };
     const ground = slide(0), ice = slide(reg.getByName('ICE').slippery);
     check('letting go on ice, the player slides on', ice > 1.2 && ice > ground * 3, `${ice.toFixed(2)} blocks on ice, ${ground.toFixed(2)} on stone`);
+}
+
+// ── Swimming at the surface ──────────────────────────────────────────────────
+// A pool four deep on a stone floor, its water's surface at 64.875, and a bank
+// of stone from x = 12 whose top (65) is at the water's level. Holding jump
+// floats the player with the eyes at the waterline, in the water every frame
+// (not bobbing out and splashing back in); a tap of jump leaps out; swimming
+// into the bank climbs out onto it.
+console.log('--- swimming ---');
+{
+    const WATER = reg.getByName('WATER').id;
+    const pool = new WorldState();
+    for (let cz = -1; cz <= 1; cz++) for (let cx = -1; cx <= 1; cx++) {
+        const c = new ChunkData(cx, cz);
+        for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+            const x = cx * CHUNK_SIZE + lx;
+            c.setVoxel(lx, 60 - WORLD_MIN_Y, lz, STONE);
+            for (let y = 61; y <= 64; y++) c.setVoxel(lx, y - WORLD_MIN_Y, lz, x >= 12 ? STONE : WATER);
+        }
+        c.generated = true;
+        pool.setChunk(cx, cz, c);
+    }
+    const S = 64 + 0.875;
+    const swim = (pos, phys, input, frames) => {
+        const seen = [];
+        for (let i = 0; i < frames; i++) { const r = phys.update(pos, input, 1 / 60, 'SURVIVAL', {}); seen.push({ y: pos.y, wet: r.inWater }); }
+        return seen;
+    };
+
+    // Holding jump from the bottom: up, and held at the surface.
+    const phys = new PlayerPhysics(pool, reg), pos = { x: 4.5, y: 61, z: 4.5 };
+    swim(pos, phys, { ...still, jump: true }, 180);
+    const held = swim(pos, phys, { ...still, jump: true }, 300);
+    const ys = held.map(f => f.y), lo = Math.min(...ys), hi = Math.max(...ys);
+    check('holding jump, the player floats with the eyes at the waterline', Math.abs((lo + hi) / 2 + 1.6 - S) < 0.15 && hi - lo < 0.2,
+        `eyes ${(lo + 1.6 - S).toFixed(2)} … ${(hi + 1.6 - S).toFixed(2)} from the surface`);
+    check('… in the water every frame: no bobbing out and splashing back', held.every(f => f.wet), `${held.filter(f => !f.wet).length} frames out of it`);
+
+    // A tap of jump while floating: up out of the water.
+    swim(pos, phys, still, 2);
+    const leap = swim(pos, phys, { ...still, jump: true }, 1).concat(swim(pos, phys, still, 60));
+    const top = Math.max(...leap.map(f => f.y));
+    check('a tap of jump while floating leaps out of the water', top > S, `the feet reached ${(top - S).toFixed(2)} over the surface`);
+
+    // Swimming into the bank, floating: out onto it.
+    const p2 = new PlayerPhysics(pool, reg), q = { x: 8.5, y: 61, z: 4.5 };
+    swim(q, p2, { ...still, jump: true }, 180);
+    for (let i = 0; i < 240 && q.x < 12.4; i++) swim(q, p2, { ...still, jump: true, forward: true }, 1);
+    swim(q, p2, still, 60);
+    check("swimming into a bank at the water's level climbs out onto it", q.x > 12 && Math.abs(q.y - 65) < 0.05 && p2.onGround,
+        `x ${q.x.toFixed(2)}, feet at ${q.y.toFixed(2)} (the bank's top is 65)`);
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`);

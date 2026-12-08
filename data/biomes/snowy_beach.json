@@ -1,5 +1,6 @@
 {
   "name": "SNOWY_BEACH",
+  "slot": 17,
   "category": "beach",
   "temperature": 0.05,
   "humidity": 0.4,

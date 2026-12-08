@@ -175,7 +175,7 @@ function ablyShim(url) {
 function gameServer(port, dir) {
     return run(process.execPath, ['server/server.js'], {
         cwd: ROOT,
-        env: { ...process.env, PORT: String(port), WONDER_DATA_DIR: dir, WW_RELEASE_NOTES: 'none', WW_ABLY_KEY: KEY, WW_ABLY_REST: `http://127.0.0.1:${P}`, WW_LAN_PORT: '0', WW_BEACON_PORT: String(port + 200) },
+        env: { ...process.env, PORT: String(port), WONDER_DATA_DIR: dir, WW_RELEASE_NOTES: 'none', WW_SPLASH: '0', WW_ABLY_KEY: KEY, WW_ABLY_REST: `http://127.0.0.1:${P}`, WW_LAN_PORT: '0', WW_BEACON_PORT: String(port + 200) },
     });
 }
 const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-online-host-')), guestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-online-guest-'));

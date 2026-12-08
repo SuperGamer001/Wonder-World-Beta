@@ -30,6 +30,13 @@
  * whole would hold some seventy megabytes — so it has its own volume, worked
  * out from the same settings.
  *
+ * **The music makes way for other media.** The moment a video or a music app
+ * starts playing on this machine the music fades out (in a third of a second)
+ * and waits, and a second and a half after it stops it comes back where it
+ * left off (`_watchMedia`: the game's server tells it as it changes, on
+ * Windows — server/mediaWatch.js; elsewhere nothing changes). Only the music: every other sound plays as it
+ * would. Settings → Audio → Pause for Other Media turns it off.
+ *
  * A browser lets a page make sound only after the player has clicked or
  * pressed something. Until then nothing here plays; the music starts on that
  * first click (in the desktop app, which allows it, at once).
@@ -45,12 +52,20 @@ const TAKE = /_(\d+)$/;
 /** How long the music takes to come up and go down, seconds. */
 const MUSIC_FADE_IN = 2.5, MUSIC_FADE_OUT = 3.5;
 
+// Making way for other media (see `_watchMedia`).
+const MEDIA_QUIET_MS = 1500;      // other media has been quiet this long: the music comes back (not in the gap between two songs)
+const MEDIA_FADE     = 0.35;      // seconds the music takes to go when other media starts
+const MEDIA_FADE_IN  = 1.2;       // … and to come back
+const MEDIA_FIRST_MS = 3000;      // the longest the music waits, at first, to hear whether anything else is playing
+/** The artist the game's own music is given, so that it can be told from other media where the system lists it (a browser). */
+const MEDIA_ARTIST = 'Wonder World';
+
 class SoundEngine {
     constructor() {
         this.ctx = null;
         this.volumes = { master: 1, music: 0.6, sfx: 0.9, ambience: 0.7 };
         /** False in a split-screen pane other than the first: what everyone hears — music, ambience, weather — comes from the first. */
-        this.shared = true;
+        this.shared = !(Number(new URLSearchParams(location.search).get('pane')) > 0);
         this._takes = new Map();     // name → [url, …]
         this._buffers = new Map();   // url → AudioBuffer | Promise | null (failed)
         this._last = new Map();      // name → index of the take last played
@@ -59,6 +74,14 @@ class SoundEngine {
         this._muffled = false;
         this._music = null;          // { el, name, fade, target, timer }
         this._musicWant = null;
+        /** The music pauses while other media plays on this machine (Settings → Audio). */
+        this.giveWay = true;
+        this._held = false;          // it is paused for other media now
+        this._media = null;          // the line from the server about other media (an EventSource)
+        this._quietTimer = 0;        // nothing else has played since this was set: the music comes back when it goes off
+        this._mediaOff = false;      // this machine cannot tell: asking stopped for good
+        this._mediaFirst = null;     // resolves with the first word on other media (or when there will be none)
+        this._mediaFirstDone = null;
         /** True once the list of files is in: only then does "there is no such sound" mean it. */
         this.loaded = false;
         this._ready = this._loadManifest().then(() => { this.loaded = true; });
@@ -91,6 +114,35 @@ class SoundEngine {
         for (const list of this._takes.values()) list.sort();
     }
 
+    /**
+     * The sounds of the GamePacks in use: `[["data/sounds/blocks/grass_step_1.ogg", url], …]`
+     * (engine/Assets.js). A pack that has any take of a sound has all of them:
+     * the game's takes of that name are not played while it is in use. A name
+     * the game has no sound of is a new one. None: the game's own again.
+     */
+    setPackSounds(entries) {
+        this._packSounds = entries ?? [];
+        this._ready.then(() => {
+            if (this._packSounds !== entries && entries !== undefined) return;     // a newer list has come
+            this._baseTakes ??= new Map([...this._takes].map(([k, v]) => [k, [...v]]));
+            const takes = new Map([...this._baseTakes].map(([k, v]) => [k, [...v]]));
+            const packs = new Map();
+            for (const [p, url] of this._packSounds) {
+                if (!EXT.test(p)) continue;
+                const name = p.slice(p.lastIndexOf('/') + 1).replace(EXT, '').replace(TAKE, '');
+                const list = packs.get(name) ?? [];
+                list.push([p, url]);
+                packs.set(name, list);
+            }
+            for (const [name, list] of packs) takes.set(name, list.sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([, url]) => url));
+            this._takes = takes;
+            this._last.clear();
+            // The decoded sounds of files no longer in use (a pack's, let go of) are let go of too.
+            const live = new Set([...takes.values()].flat());
+            for (const url of [...this._buffers.keys()]) if (url.startsWith('blob:') && !live.has(url)) this._buffers.delete(url);
+        });
+    }
+
     has(name) { return this._takes.has(name); }
 
     /**
@@ -100,6 +152,26 @@ class SoundEngine {
     buffer(name) {
         const list = this._takes.get(name);
         return list && this._context() ? this._buffer(list[0]) : null;
+    }
+
+    /**
+     * Start decoding a sound's takes now, so it plays the moment it is first
+     * wanted (a loop starts only once it is decoded). Nothing until the mixer exists.
+     */
+    warm(name) {
+        const list = this._takes.get(name);
+        if (list && this._context()) for (const url of list) this._buffer(url);
+    }
+
+    /**
+     * Give back a sound's decoded takes (a loop of ambience is megabytes, and a
+     * player who has crossed every kind of country would hold them all). Not
+     * while it is looping; it is decoded again when next asked for.
+     */
+    forget(name) {
+        const list = this._takes.get(name);
+        if (!list || this._loops.get(name)?.src) return;
+        for (const url of list) if (!(this._buffers.get(url) instanceof Promise)) this._buffers.delete(url);
     }
 
     /** The decoded take, or null while it is on its way (it is asked for then). */
@@ -324,11 +396,13 @@ class SoundEngine {
     }
 
     /** Play a track from data/sounds/music/ by name, looping, fading in. */
-    async playMusic(name) {
+    async playMusic(name, fadeIn = MUSIC_FADE_IN) {
         this._musicWant = name;
         if (!this.shared) return;
         await this._ready;
-        if (this._musicWant !== name) return;
+        // Not over a video that is already playing: hear first whether one is (once; a moment at most).
+        if (this.giveWay) { this._watchMedia(); await this._mediaFirst; }
+        if (this._musicWant !== name || this._held) return;
         const list = this._takes.get(name);
         if (!list) return;
         let m = this._music;
@@ -339,11 +413,102 @@ class SoundEngine {
             el.preload = 'auto';
             m = this._music = { el, name, fade: 0, target: 1, timer: 0 };
         }
-        this._fadeMusic(1, MUSIC_FADE_IN);
+        this._nameMusic(name);
+        this._fadeMusic(1, fadeIn);
         if (m.el.paused) {
             try { await m.el.play(); }
             catch { /* not allowed yet: _wake() tries again on the first click */ }
         }
+    }
+
+    /**
+     * Name the track as the game's where the system lists media (a browser
+     * shows it in Windows' media controls), so the watch below can tell it
+     * from somebody else's. The desktop app keeps it out of them altogether.
+     */
+    _nameMusic(name) {
+        try {
+            if ('mediaSession' in navigator && typeof MediaMetadata === 'function') {
+                navigator.mediaSession.metadata = new MediaMetadata({ title: name, artist: MEDIA_ARTIST, album: MEDIA_ARTIST });
+            }
+        } catch { /* not offered here */ }
+    }
+
+    /** Whether the music pauses while other media plays on this machine (Settings → Audio). */
+    setGiveWay(on) {
+        this.giveWay = on !== false;
+        if (!this.giveWay) this._stopMedia(false);
+        else this._watchMedia();
+    }
+
+    /**
+     * Listen to the game's server about other media playing on this machine
+     * (GET /api/media-events: a line each time it changes, within a tenth of a
+     * second or so). While anything is, the music fades out quickly and waits
+     * (`_held`); once nothing has played for MEDIA_QUIET_MS it comes back where
+     * it left off. The line is kept open as long as the music makes way — in a
+     * world too, where there is no music, so the server's watch is warm when
+     * the menus come back — and closed for good where the server cannot tell
+     * (not Windows, a guest's page, no server). Only the first screen of a
+     * split screen listens: it plays the music.
+     */
+    _watchMedia() {
+        this._mediaFirst ??= new Promise((done) => {
+            this._mediaFirstDone = done;
+            setTimeout(done, MEDIA_FIRST_MS);
+        });
+        if (this._mediaOff) { this._mediaFirstDone?.(); return; }
+        if (this._media || !this.giveWay || !this.shared || typeof EventSource !== 'function') return;
+        let es;
+        try { es = new EventSource(`${location.origin}/api/media-events`); }
+        catch { this._stopMedia(true); return; }
+        this._media = es;
+        es.onmessage = (e) => { let st = null; try { st = JSON.parse(e.data); } catch { /* not ours */ } if (st) this._onMedia(st); };
+        // Refused (a guest's page) or no such thing here: for good. A line that only dropped is taken up again by itself.
+        es.onerror = () => { if (es.readyState === 2) this._stopMedia(true); else this._mediaFirstDone?.(); };
+    }
+
+    /** What the server says: { supported, ready, playing: [{ app, title, artist }] }. */
+    _onMedia(st) {
+        if (!st.supported) return this._stopMedia(true);
+        if (!st.ready || !Array.isArray(st.playing)) return;
+        this._mediaFirstDone?.();
+        // The game's own music, where the system lists it (a browser), is not somebody else's.
+        const others = st.playing.filter(s => s?.artist !== MEDIA_ARTIST);
+        if (others.length) {
+            clearTimeout(this._quietTimer);
+            this._quietTimer = 0;
+            this._hold();
+        } else if (this._held && !this._quietTimer) {
+            this._quietTimer = setTimeout(() => { this._quietTimer = 0; this._release(); }, MEDIA_QUIET_MS);
+        }
+        // Held, it stays quiet: an <audio> the system's controls set going again is stopped.
+        if (this._held && this._music && !this._music.el.paused && this._music.target === 0 && this._music.fade === 0) this._music.el.pause();
+    }
+
+    /** Stop listening (`off`: for good — this machine cannot tell); the music no longer waits. */
+    _stopMedia(off) {
+        this._media?.close();
+        this._media = null;
+        if (off) this._mediaOff = true;
+        clearTimeout(this._quietTimer);
+        this._quietTimer = 0;
+        this._mediaFirstDone?.();
+        this._release();
+    }
+
+    /** Other media is playing: the music fades out (quickly) and waits. */
+    _hold() {
+        if (this._held) return;
+        this._held = true;
+        if (this._music && !this._music.el.paused) this._fadeMusic(0, MEDIA_FADE);
+    }
+
+    /** Nothing else is playing (or the music no longer makes way): it comes back, if it is wanted. */
+    _release() {
+        if (!this._held) return;
+        this._held = false;
+        if (this._musicWant) this.playMusic(this._musicWant, MEDIA_FADE_IN);
     }
 
     /** Fade the music out and stop it (a world has started). */
@@ -352,21 +517,24 @@ class SoundEngine {
         if (this._music) this._fadeMusic(0, seconds);
     }
 
+    /** Fade to `target` over `seconds` (as much of them as the distance takes), by the clock: a busy page's late timers do not slow it. */
     _fadeMusic(target, seconds) {
         const m = this._music;
         if (!m) return;
         m.target = target;
         clearInterval(m.timer);
-        const step = 0.05 / Math.max(0.05, seconds);
-        m.timer = setInterval(() => {
-            m.fade += Math.sign(m.target - m.fade) * Math.min(step, Math.abs(m.target - m.fade));
+        const from = m.fade, t0 = performance.now(), dur = Math.max(0.05, seconds) * Math.abs(target - from) * 1000;
+        const step = () => {
+            const k = dur > 0 ? Math.min(1, (performance.now() - t0) / dur) : 1;
+            m.fade = from + (target - from) * k;
             this._musicVolume();
-            if (m.fade === m.target) {
+            if (k >= 1) {
                 clearInterval(m.timer);
                 if (m.target === 0) m.el.pause();
             }
-        }, 50);
-        this._musicVolume();
+        };
+        m.timer = setInterval(step, 30);
+        step();
     }
 
     /** What is going on, for tests. */
@@ -377,6 +545,7 @@ class SoundEngine {
             loops: [...this._loops].filter(([, l]) => l.src).map(([n, l]) => `${n}:${l.want.toFixed(2)}`),
             music: this._music ? { name: this._music.name, playing: !this._music.el.paused, volume: +this._music.el.volume.toFixed(3) } : null,
             wantMusic: this._musicWant,
+            media: { giveWay: this.giveWay, held: this._held, watching: !!this._media, off: this._mediaOff },
         };
     }
 }

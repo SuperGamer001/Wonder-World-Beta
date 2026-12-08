@@ -70,6 +70,8 @@ export class RemotePlayers {
         this.map = new Map();        // id → { id, name, model, tag, x, y, z, yaw, pitch, speed, flags, hurt, swings, at }
         /** A foot of theirs comes down: (player, run 0 … 1, landing). world.js makes the sound of it. */
         this.onStep = null;
+        /** (x, y, z, speed, entered) — another player in the water: rings on it as they swim, a splash going in (world.js). */
+        this.onSwim = null;
     }
 
     get size() { return this.map.size; }
@@ -154,6 +156,13 @@ export class RemotePlayers {
                 if (e.walked >= STRIDE_WALK + (STRIDE_RUN - STRIDE_WALK) * run) { e.walked = 0; this.onStep?.(e, run, false); }
             }
             e.wasGround = ground || !!(e.flags & (IN_WATER | DEAD | HIDDEN));
+            const wet = !!(e.flags & IN_WATER) && !hidden;
+            if (this.onSwim && (wet || e.wasWet)) {
+                const entered = wet && !e.wasWet;
+                e.wasWet = wet;
+                e.swimT = (e.swimT ?? 0) - dt;
+                if (entered || (wet && e.swimT <= 0)) { e.swimT = e.speed > 0.6 ? 0.28 : 1.2; this.onSwim(e.x, e.y, e.z, e.speed, entered); }
+            }
             e.model.show(!hidden, !hidden && shadows);
             e.tag.visible = !hidden;
             const lie = !!(e.flags & LIE);

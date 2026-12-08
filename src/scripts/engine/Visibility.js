@@ -36,7 +36,8 @@
  *     is drawn when it or the section beside it in any of the four chunks
  *     round it is reached;
  *   • one section more is drawn above the highest one reached (a margin: a
- *     smooth surface is inside its own voxel, and is drawn with its section);
+ *     smooth surface is drawn with its voxel's section, and reaches at most
+ *     SMOOTH_DEEP − 1 blocks under its voxel, on steep ground);
  *   • a chunk draws everything from the lowest section it needs to the
  *     highest, in one range;
  *   • chunks not there yet, and levels outside a chunk's ground, are open.

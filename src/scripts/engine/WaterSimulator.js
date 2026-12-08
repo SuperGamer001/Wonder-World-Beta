@@ -1,31 +1,72 @@
 /**
- * WaterSimulator — water that flows from where it stands, and goes when that
- * is taken away.
+ * WaterSimulator — water that is fed by the land's water, and water that is
+ * only itself.
  *
- * Water is one of three things (BlockRegistry `fluid`):
- *   a source   a block of standing water (WATER): the sea, a lake, what a
- *              bucket puts down. It stays until someone takes it.
- *   a flow     water on its way from a source, of a level from 7 (beside the
- *              source) down to 1 (the end of its reach): WATER_7 … WATER_1.
- *   a fall     water coming down from the block above it (WATER_FALL), a full
- *              block of it, however thin the flow it falls from.
+ * Three kinds of water (BlockRegistry `fluid`, `loose`):
  *
- * Every block that is not a source is only what its neighbours make it. A
- * block that is open to water takes, in this order:
- *   • water above it                → a fall
- *   • two sources beside it, on something that holds water → a source (so a
- *     hole dug in a lake fills, and a pool two blocks wide never runs dry)
- *   • the fullest water beside it that spreads, less one level. A source
- *     always spreads; a flow or a fall only where the block under it holds
- *     water up — water runs off an edge and down before it runs on.
- *   • nothing: it is, or becomes, air. That is how a stream goes when its
- *     source is taken: level by level, from the source outward.
+ *   body water   WATER: the sea, a lake, a river, as the world was made. It
+ *                is fed by the whole of its body and by the ground: it never
+ *                runs dry, and whatever runs into it joins it. Nothing makes
+ *                more of it — not a bucket, not two of it side by side.
+ *
+ *   fed water    WATER_1 … WATER_7, WATER_FALL: water running out of a body,
+ *                a level (eighths deep) or a fall. Every block of it is only
+ *                what its neighbours make it, so a stream stands still once it
+ *                has run its course and costs nothing:
+ *                  • water above it (body or fed)            → a fall
+ *                  • body water beside it                    → 7: level with it
+ *                  • a 7 beside it, in a space at that level that is closed
+ *                    (a pit, a channel: at most BASIN_MOST blocks of it, with
+ *                    at most BASIN_SPILLS edges it pours over) and opens
+ *                    onto the body (its mouth)                → 7: the space fills
+ *                    to the body's level, as water finds its own level — a
+ *                    channel dug from the sea is the sea's all along. Open
+ *                    land is no such space: there it runs as a stream
+ *                  • the foot of a fall beside it            → FOOT (6)
+ *                  • a stream beside it that runs this way   → its level − 2.
+ *                    A stream runs the way the ground falls: toward the
+ *                    nearest way down within SEEK blocks (all ways at once
+ *                    on level ground with none in sight), thinning by
+ *                    LEVEL_LOSS a block, so on the level it is a sheet three
+ *                    blocks wide and down a hillside a running stream
+ *                  • none of these: it has been cut off, and becomes loose
+ *                    water — as much as it was. The water in a stream does
+ *                    not vanish when its source is dammed: it runs on.
+ *                A fed block only runs sideways where it cannot go down.
+ *
+ *   loose water  LOOSE_WATER_1 … _8: water with nothing feeding it — a
+ *                bucketful (eight eighths), what a cut-off stream leaves.
+ *                There is as much of it as there is: it falls (several
+ *                blocks a step), runs over an edge before it spreads, evens
+ *                out with the water beside it a unit at a time (a puddle
+ *                spreads to a film an eighth deep, eight buckets fill a pit
+ *                of eight, a pond's surface is level), joins body or fed
+ *                water it runs into, and where it is a film THIN eighths
+ *                deep or less, it soaks into the ground (DRY_SOIL seconds an
+ *                eighth on soil) or dries (DRY_HARD on anything else) —
+ *                unless it is raining (`raining`).
+ *
+ * And what it does to what is in it and what falls on it (the user,
+ * 2026-12-02: "more advanced, realistic, and unique"):
+ *
+ *   currents     running water carries what is in it the way it runs
+ *                (`waterCurrent`): a swimmer, a mob, a dropped thing is
+ *                pushed downstream by how steeply the stream falls, and a
+ *                fall pulls whatever is in it down. Standing water — the sea,
+ *                a lake, a pool, a puddle — pushes nothing.
+ *   rain         rain collects (`rainOn`): a hollow open to the sky — a hole
+ *                dug, a footprint of a pit, a puddle already there — gathers
+ *                loose water an eighth at a time while it rains on it, so
+ *                after a storm the dips in the ground hold water, which then
+ *                soaks away or dries.
+ *   climate      films dry faster in hot, dry country and slower in cold, wet
+ *                country (`dryRate`, set from the climate at the player).
  *
  * It works by touch: when a block changes, it and the six round it are looked
  * at on the next step, and whatever changes then is touched in turn. So water
  * moves a block a step, nothing is looked at that nothing happened near, and
- * the sea as the world was made — all sources — costs nothing until someone
- * digs beside it.
+ * the sea as the world was made — all body water — costs nothing until
+ * someone digs beside it. Films drying are kept in a list of their own.
  *
  * Every game runs this for itself from the same rules, on the changes all of
  * them are told (a block dug, a bucket emptied); what the water then does is
@@ -35,13 +76,97 @@
 import { CHUNK_SHIFT, WORLD_MIN_Y, CHUNK_SIZE, CHUNK_SIZE_Y } from './ChunkData.js';
 import { FLUID_FALL, FLUID_SOURCE } from './BlockRegistry.js';
 
-export const WATER_STEP = 0.2;      // seconds between steps: a flow runs five blocks a second
+export const WATER_STEP = 0.2;      // seconds between steps: water moves five blocks a second
 const MAX_PER_STEP = 800;           // blocks looked at in one step; the rest wait for the next
+
+export const LEVEL_LOSS = 2;        // a stream on the level thins by this much a block: 7, 5, 3, 1
+export const FOOT = 6;              // the level the foot of a fall spreads with
+export const SEEK = 4;              // how far a stream looks along the level for the way down
+export const BASIN_MOST = 512;      // the most blocks a space at a body's level has and still fills to it
+export const BASIN_SPILLS = 4;      // … and the most edges it may pour over (a channel's end, a notch)
+const FALL_MOST = 4;                // how many blocks loose water falls in one step
+export const THIN = 2;              // loose water this many eighths deep or less dries
+export const DRY_SOIL = 20;         // seconds an eighth of a film takes to soak into soil
+export const DRY_HARD = 60;         // … to dry on stone, wood, anything else
+const DRY_TICK = 1;                 // seconds between looks at the films
+const FILMS_MOST = 40000;           // films kept track of; past that the oldest just dry
+
+// What a block is, to the water.
+export const W_NONE = 0, W_BODY = 1, W_FED = 2, W_LOOSE = 3;
+
+// Currents (waterCurrent): how hard running water pushes, m/s for every eighth
+// its level falls over a block, and the most it comes to; and how hard a fall
+// pulls down.
+export const CURRENT_PER_LEVEL = 0.42;
+export const CURRENT_MOST = 3.2;
+export const FALL_PULL = 4.5;
+// Rain (rainOn): the most eighths rain gathers in one hollow.
+export const RAIN_MOST = 8;
+
+// What a block is to the currents, for each registry (waterCurrent): the kind and level of water it is.
+const _currentTables = new WeakMap();
+function currentTables(reg) {
+    let t = _currentTables.get(reg);
+    if (t) return t;
+    t = { lv: new Int8Array(65536).fill(-1), fall: new Uint8Array(65536), fed: new Uint8Array(65536) };
+    for (const def of reg.serialize()) {
+        const f = def.fluid | 0, l = def.loose | 0;
+        if (!f) continue;
+        if (l >= 1 && l <= 8) t.lv[def.id] = l;                      // loose: still, but it has a level
+        else if (f === FLUID_SOURCE) t.lv[def.id] = 8;               // body water: full, and still
+        else if (f === FLUID_FALL) { t.lv[def.id] = 8; t.fall[def.id] = 1; t.fed[def.id] = 1; }
+        else { t.lv[def.id] = f; t.fed[def.id] = 1; }
+    }
+    _currentTables.set(reg, t);
+    return t;
+}
+
+/**
+ * The current of the water at world (x, y, z): which way and how fast it
+ * carries what is in it, m/s, written into `out` { x, y, z } (all 0 where the
+ * water stands still, or there is none). Only fed water runs: down the slope
+ * of its surface — from each side, the difference of levels — and a fall
+ * pulls down. Used for the player (PlayerPhysics), the mobs (MobAI) and
+ * things dropped (EntityManager).
+ */
+export function waterCurrent(world, reg, x, y, z, out) {
+    out.x = 0; out.y = 0; out.z = 0;
+    const t = currentTables(reg);
+    const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+    const id = world.getBlock(bx, by, bz);
+    if (!t.fed[id]) return out;
+    if (t.fall[id]) { out.y = -FALL_PULL; return out; }
+    const here = t.lv[id];
+    let gx = 0, gz = 0;
+    for (let d = 0; d < 4; d++) {
+        const n = world.getBlock(bx + DX[d], by, bz + DZ[d]);
+        let lv = t.lv[n];
+        // Over an edge (open beside it, nothing under that): the water runs that way, as into nothing.
+        if (lv < 0) {
+            // Not water: only open air with nothing under it to hold water is a way down.
+            if (n !== 0) continue;
+            const under = world.getBlock(bx + DX[d], by - 1, bz + DZ[d]);
+            if (under !== 0 && t.lv[under] < 0) continue;            // ground under it: the edge of the stream
+            lv = 0;
+        } else if (t.fall[n]) lv = 0;                                 // a fall beside it: the water goes down there
+        gx += DX[d] * (lv - here);
+        gz += DZ[d] * (lv - here);
+    }
+    let vx = -gx * CURRENT_PER_LEVEL, vz = -gz * CURRENT_PER_LEVEL;
+    const v = Math.hypot(vx, vz);
+    if (v > CURRENT_MOST) { vx *= CURRENT_MOST / v; vz *= CURRENT_MOST / v; }
+    out.x = vx; out.z = vz;
+    return out;
+}
 
 const OFF = 2097152;                // 2²¹: world x and z are within ±2,000,000
 const key = (x, y, z) => ((x + OFF) * 4194304 + (z + OFF)) * 512 + (y - WORLD_MIN_Y);
+const keyX = (k) => Math.floor(Math.floor(k / 512) / 4194304) - OFF;
+const keyZ = (k) => (Math.floor(k / 512) % 4194304) - OFF;
+const keyY = (k) => (k % 512) + WORLD_MIN_Y;
 
 const DX = [1, -1, 0, 0], DZ = [0, 0, 1, -1];
+const OPP = [1, 0, 3, 2];
 
 export class WaterSimulator {
     /**
@@ -50,36 +175,70 @@ export class WaterSimulator {
      */
     constructor(worldState, blockRegistry) {
         this.world = worldState;
-        // level[id]: 0 not water, 1 … 7 a flow, FLUID_FALL, FLUID_SOURCE.
+        // kind[id]: W_NONE, W_BODY, W_FED, W_LOOSE. amt[id]: a fed block's
+        // level (1 … 7, FLUID_FALL), a loose block's eighths (1 … 8).
         // open[id]: water may take its place (air, and what water washes away).
-        this.level = new Uint8Array(65536);
-        this.open  = new Uint8Array(65536);
+        // soil[id]: ground a film soaks into.
+        this.kind = new Uint8Array(65536);
+        this.amt  = new Uint8Array(65536);
+        this.open = new Uint8Array(65536);
+        this.soil = new Uint8Array(65536);
         this.open[0] = 1;
-        this.flowId = new Uint16Array(8);
+        this.flowId  = new Uint16Array(8);
+        this.looseId = new Uint16Array(9);
         this.fallId = 0;
         this.sourceId = 0;
         for (const def of blockRegistry.serialize()) {
-            const f = def.fluid | 0;
-            this.level[def.id] = f;
-            if (def.wash) this.open[def.id] = 1;
-            if (f >= 1 && f <= 7 && !this.flowId[f]) this.flowId[f] = def.id;
-            else if (f === FLUID_FALL && !this.fallId) this.fallId = def.id;
-            else if (f === FLUID_SOURCE && (!this.sourceId || def.name === 'WATER')) this.sourceId = def.id;
+            const id = def.id, f = def.fluid | 0, l = def.loose | 0;
+            if (def.wash) this.open[id] = 1;
+            if ((def.blend | 0) > 12) this.soil[id] = 1;
+            if (!f) continue;
+            if (l >= 1 && l <= 8) {
+                this.kind[id] = W_LOOSE; this.amt[id] = l;
+                if (!this.looseId[l]) this.looseId[l] = id;
+            } else if (f === FLUID_SOURCE) {
+                this.kind[id] = W_BODY;
+                if (!this.sourceId || def.name === 'WATER') this.sourceId = id;
+            } else {
+                this.kind[id] = W_FED; this.amt[id] = f;
+                if (f === FLUID_FALL) { if (!this.fallId) this.fallId = id; }
+                else if (!this.flowId[f]) this.flowId[f] = id;
+            }
         }
-        // A pack without the flowing blocks has water that stays where it is put.
+        // A pack without the flowing blocks has water that stays where it is
+        // put; one without loose water has water that goes when it is cut off.
         this.enabled = !!this.sourceId && !!this.fallId && this.flowId.subarray(1).every(Boolean);
+        this.looseOk = this.looseId.subarray(1).every(Boolean);
 
         this._pending = new Set();
         this._t = 0;
+        this._dryT = 0;
+        this._films = new Map();      // key → seconds a film has stood
+        this._got = new Map();        // key → eighths a block was given this step (it waits for the next)
+        this._seekMemo = new Map();   // key → the ways a stream there runs, this step
+        this._basinMemo = new Map();  // key → { closed, mouth } of the space at a body's level, this step
         /** Water took the place of something it washes away: (x, y, z, id). */
         this.onWash = null;
         /** A block of water changed at (x, y, z): its chunk has to be drawn again. */
         this.onChange = null;
+        /** It is raining here: films do not dry. Set by the game. */
+        this.raining = false;
+        /**
+         * How fast films dry here, a multiple of DRY_SOIL / DRY_HARD's pace:
+         * more in hot, dry country, less in cold, wet country (set by the game
+         * from the climate at the player; 1 by default).
+         */
+        this.dryRate = 1;
         this.steps = 0;         // steps taken (diagnostics)
     }
 
     /** How many blocks are waiting to be looked at. */
     get pending() { return this._pending.size; }
+    /** How many films are drying. */
+    get films() { return this._films.size; }
+
+    /** The block of loose water `n` eighths deep (0: air). */
+    looseOf(n) { return n <= 0 ? 0 : this.looseId[Math.min(8, n)]; }
 
     /** A block changed at (x, y, z): look at it and the six round it on the next step. */
     touch(x, y, z) {
@@ -96,20 +255,28 @@ export class WaterSimulator {
 
     /**
      * A chunk has come (generated, or read from the save): water in it that
-     * was on its way when it was last here goes on from where it was.
+     * was on its way when it was last here goes on from where it was, and its
+     * films dry on.
      */
     scanChunk(chunk, cx, cz) {
-        if (!this.enabled || !chunk?.paletteHas?.((id) => { const f = this.level[id]; return f >= 1 && f <= FLUID_FALL; })) return;
+        const kind = this.kind;
+        if (!this.enabled || !chunk?.paletteHas?.((id) => kind[id] === W_FED || kind[id] === W_LOOSE)) return;
         const lo = Math.max(0, chunk.minFilledY | 0), hi = Math.min(CHUNK_SIZE_Y - 1, chunk.maxFilledY | 0);
         for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let ly = lo; ly <= hi; ly++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-            const f = this.level[chunk.getVoxel(lx, ly, lz)];
-            if (f >= 1 && f <= FLUID_FALL) this._pending.add(key((cx << CHUNK_SHIFT) + lx, ly + WORLD_MIN_Y, (cz << CHUNK_SHIFT) + lz));
+            const id = chunk.getVoxel(lx, ly, lz), k = kind[id];
+            if (k !== W_FED && k !== W_LOOSE) continue;
+            const kk = key((cx << CHUNK_SHIFT) + lx, ly + WORLD_MIN_Y, (cz << CHUNK_SHIFT) + lz);
+            this._pending.add(kk);
+            if (k === W_LOOSE && this.amt[id] <= THIN && !this._films.has(kk) && this._films.size < FILMS_MOST) this._films.set(kk, 0);
         }
     }
 
     /** Call every frame. */
     tick(dt) {
-        if (!this.enabled || this._pending.size === 0) { this._t = 0; return; }
+        if (!this.enabled) return;
+        this._dryT += dt;
+        if (this._dryT >= DRY_TICK) { this._dry(this._dryT); this._dryT = 0; }
+        if (this._pending.size === 0) { this._t = 0; return; }
         this._t += dt;
         if (this._t < WATER_STEP) return;
         this._t = Math.min(this._t - WATER_STEP, WATER_STEP);
@@ -120,55 +287,431 @@ export class WaterSimulator {
     step() {
         const cur = this._pending;
         this._pending = new Set();
+        this._got.clear();
+        this._seekMemo.clear();
+        this._basinMemo.clear();
         this.steps++;
         let n = 0;
         for (const k of cur) {
             if (n++ >= MAX_PER_STEP) { this._pending.add(k); continue; }
-            const y = (k % 512) + WORLD_MIN_Y, xz = Math.floor(k / 512);
-            this._update(Math.floor(xz / 4194304) - OFF, y, (xz % 4194304) - OFF);
+            this._update(keyX(k), keyY(k), keyZ(k));
         }
     }
 
     _loaded(x, z) { return !!this.world.getChunk(x >> CHUNK_SHIFT, z >> CHUNK_SHIFT)?.generated; }
+    _get(x, y, z) { return this.world.getBlock(x, y, z); }
+    /** Water stays on it: not water, and nothing water takes the place of (ground, a wall, a fence). */
+    _holds(id) { return this.kind[id] === W_NONE && this.open[id] !== 1; }
 
     /** What the block at (x, y, z) should be, given the blocks round it; and make it so. */
     _update(x, y, z) {
-        const w = this.world, level = this.level, open = this.open;
         if (y < WORLD_MIN_Y || y >= WORLD_MIN_Y + CHUNK_SIZE_Y) return;
         // Not beside land that is not here yet: its water would be read as none.
         if (!this._loaded(x, z) || !this._loaded(x + 1, z) || !this._loaded(x - 1, z) || !this._loaded(x, z + 1) || !this._loaded(x, z - 1)) return;
 
-        const id = w.getBlock(x, y, z), lv = level[id];
-        if (lv === FLUID_SOURCE) return;                 // standing water stays
-        if (lv === 0 && open[id] !== 1) return;          // something water does not go into
+        const id = this._get(x, y, z), k = this.kind[id];
+        if (k === W_BODY) return;                                  // standing water stays
+        if (k === W_NONE && this.open[id] !== 1) return;           // something water does not go into
 
-        let want = 0;
-        if (level[w.getBlock(x, y + 1, z)] !== 0) want = FLUID_FALL;
-        else {
-            let sources = 0;
-            for (let d = 0; d < 4; d++) {
-                const nx = x + DX[d], nz = z + DZ[d];
-                const nl = level[w.getBlock(nx, y, nz)];
-                if (nl === 0) continue;
-                if (nl === FLUID_SOURCE) { sources++; want = 7; continue; }
-                // A flow or a fall runs on sideways only where it cannot go down.
-                const under = w.getBlock(nx, y - 1, nz);
-                if (level[under] !== 0 || open[under] === 1) continue;
-                const reach = nl === FLUID_FALL ? 7 : nl - 1;
-                if (reach > want) want = reach;
+        const f = this._fed(x, y, z);
+        if (k === W_LOOSE) {
+            const a = this.amt[id];
+            // Fed water reaching it takes it in, unless it stands higher than that water would.
+            if (f === FLUID_FALL || (f > 0 && f >= a)) { this._put(x, y, z, this._fedId(f), id); return; }
+            this._loose(x, y, z, a);
+            return;
+        }
+        if (k === W_FED) {
+            const lv = this.amt[id];
+            if (f === lv) return;
+            if (f > 0) { this._put(x, y, z, this._fedId(f), id); return; }
+            // Cut off: what was there runs on as loose water — a fall as much
+            // as a falling sheet holds, or a whole block where it fills a shaft.
+            const a = lv === FLUID_FALL ? (this._enclosed(x, y, z) ? 8 : 2) : lv;
+            this._put(x, y, z, this.looseOk ? this.looseOf(a) : 0, id);
+            return;
+        }
+        if (f > 0) this._put(x, y, z, this._fedId(f), id);
+    }
+
+    _fedId(f) { return f === FLUID_FALL ? this.fallId : this.flowId[f]; }
+
+    /** None of the four blocks beside it is open: it is in a shaft, a pit, a channel. */
+    _enclosed(x, y, z) {
+        for (let d = 0; d < 4; d++) {
+            const nid = this._get(x + DX[d], y, z + DZ[d]);
+            if (this.kind[nid] === W_NONE && this.open[nid] === 1) return false;
+        }
+        return true;
+    }
+
+    /**
+     * The fed water the block at (x, y, z) would hold, from its neighbours:
+     * 0 none, 1 … 7 a level, FLUID_FALL. (See the header.)
+     */
+    _fed(x, y, z) {
+        const kind = this.kind, amt = this.amt;
+        const ka = kind[this._get(x, y + 1, z)];
+        if (ka === W_BODY || ka === W_FED) return FLUID_FALL;
+        let best = 0, head = false;
+        for (let d = 0; d < 4; d++) {
+            const nx = x + DX[d], nz = z + DZ[d];
+            const nid = this._get(nx, y, nz), kn = kind[nid];
+            if (kn === W_BODY) return 7;
+            if (kn !== W_FED) continue;
+            // A fed block runs on sideways only where it cannot go down.
+            if (!this._holds(this._get(nx, y - 1, nz))) continue;
+            const nl = amt[nid];
+            if (nl === FLUID_FALL) { if (FOOT > best) best = FOOT; continue; }
+            // A 7 feeds only while it is fed itself: beside its body, or in a
+            // space that opens onto it (else a pond cut off would feed itself).
+            if (nl === 7 && !this._seven(nx, y, nz)) continue;
+            if (nl === 7) head = true;
+            if ((this._seek(nx, y, nz) & (1 << OPP[d])) === 0) continue;
+            const c = nl - LEVEL_LOSS;
+            if (c > best) best = c;
+        }
+        if (head && best < 7) {
+            const b = this._basin(x, y, z);
+            if (b.closed && b.mouth) return 7;
+        }
+        return best;
+    }
+
+    /** Is the 7 at (x, y, z) fed: body water beside it, or in a space at the body's level that opens onto it? */
+    _seven(x, y, z) {
+        for (let d = 0; d < 4; d++) if (this.kind[this._get(x + DX[d], y, z + DZ[d])] === W_BODY) return true;
+        const b = this._basin(x, y, z);
+        return b.closed && b.mouth;
+    }
+
+    /** A block water at this level can be in: open, or water that is not body water. */
+    _room(id) { const k = this.kind[id]; return k === W_FED || k === W_LOOSE || (k === W_NONE && this.open[id] === 1); }
+
+    /**
+     * The space on level y that (x, y, z) is in — the blocks water at that
+     * level could be in, joined side to side (an edge it would fall from is in
+     * it, but the space does not go on past one) — { closed: it has at most
+     * BASIN_MOST blocks and all the land round it is here, mouth: body water
+     * lies beside it }. Worked out once a step for every block of the space.
+     */
+    _basin(x, y, z) {
+        const k0 = key(x, y, z);
+        const memo = this._basinMemo.get(k0);
+        if (memo) return memo;
+        const res = { closed: true, mouth: false };
+        const queue = [x, z], spread = [];
+        const visited = new Set([k0]);
+        let spills = 0;
+        for (let qi = 0; qi < queue.length; qi += 2) {
+            const cx = queue[qi], cz = queue[qi + 1];
+            if (!this._loaded(cx, cz)) { res.closed = false; break; }
+            // An edge water falls from is in the space; it goes no further from
+            // there. A space with edges all round (a hilltop, open land on a
+            // ledge) is no basin: only one closed but for a few outlets is.
+            if (qi > 0 && !this._holds(this._get(cx, y - 1, cz))) {
+                if (++spills > BASIN_SPILLS) { res.closed = false; break; }
+                continue;
             }
-            if (sources >= 2) {
-                const below = w.getBlock(x, y - 1, z);
-                if (level[below] === FLUID_SOURCE || (level[below] === 0 && open[below] !== 1)) want = FLUID_SOURCE;
+            spread.push(key(cx, y, cz));
+            for (let d = 0; d < 4; d++) {
+                const nx = cx + DX[d], nz = cz + DZ[d];
+                const nid = this._get(nx, y, nz);
+                if (this.kind[nid] === W_BODY) { res.mouth = true; continue; }
+                if (!this._room(nid)) continue;
+                const nk = key(nx, y, nz);
+                if (visited.has(nk)) continue;
+                if (visited.size >= BASIN_MOST) { res.closed = false; break; }
+                visited.add(nk); queue.push(nx, nz);
+            }
+            if (!res.closed) break;
+        }
+        // Every block the space spread from would find the same space — unless
+        // the search began on an edge, which may join two spaces.
+        if (this._holds(this._get(x, y - 1, z))) for (const s of spread) this._basinMemo.set(s, res);
+        else this._basinMemo.set(k0, res);
+        return res;
+    }
+
+    /**
+     * The ways (a bit each, DX/DZ order) a stream at (x, y, z), on ground that
+     * holds it, runs: toward the nearest way down within SEEK blocks along the
+     * level — every first step of a shortest way there — or every way, with
+     * none in sight.
+     */
+    _seek(x, y, z) {
+        const k0 = key(x, y, z);
+        const memo = this._seekMemo.get(k0);
+        if (memo !== undefined) return memo;
+        let frontier = [], mask = 0;
+        const first = new Map();
+        first.set(k0, 0);
+        for (let d = 0; d < 4; d++) {
+            const nx = x + DX[d], nz = z + DZ[d];
+            if (!this._room(this._get(nx, y, nz))) continue;
+            const nk = key(nx, y, nz);
+            first.set(nk, 1 << d);
+            if (!this._holds(this._get(nx, y - 1, nz))) mask |= 1 << d;
+            else frontier.push(nx, nz, 1 << d);
+        }
+        for (let dist = 2; mask === 0 && dist <= SEEK && frontier.length; dist++) {
+            const next = [];
+            const at = new Map();     // key → index in next, so ways reaching a block together are merged
+            for (let i = 0; i < frontier.length; i += 3) {
+                const cx = frontier[i], cz = frontier[i + 1], ways = frontier[i + 2];
+                for (let d = 0; d < 4; d++) {
+                    const nx = cx + DX[d], nz = cz + DZ[d], nk = key(nx, y, nz);
+                    if (first.has(nk) && !at.has(nk)) continue;
+                    if (!this._room(this._get(nx, y, nz))) continue;
+                    if (!this._holds(this._get(nx, y - 1, nz))) { mask |= ways; continue; }
+                    if (at.has(nk)) { next[at.get(nk) + 2] |= ways; continue; }
+                    first.set(nk, ways);
+                    at.set(nk, next.length);
+                    next.push(nx, nz, ways);
+                }
+            }
+            frontier = next;
+        }
+        const res = mask === 0 ? 15 : mask;
+        this._seekMemo.set(k0, res);
+        return res;
+    }
+
+    /**
+     * How a neighbour looks to loose water beside it, as eighths of water
+     * standing there: what it holds; an open block it would fall on from (an
+     * edge) as a whole block lower — water runs over an edge, nearly all of
+     * it, before it spreads on the level; a fall and body water count as
+     * full. NaN: water does not go there.
+     */
+    _level(nid, below) {
+        const k = this.kind[nid];
+        if (k === W_LOOSE) return this.amt[nid];
+        if (k === W_FED) return this.amt[nid] === FLUID_FALL ? 8 : this.amt[nid];
+        if (k === W_BODY) return 8;
+        if (this.open[nid] !== 1) return NaN;
+        return this._takes(below) ? -8 : 0;
+    }
+
+    /** Can water come down into a block of this: open, loose or fed with room, or body water (it joins it)? */
+    _takes(id) {
+        const k = this.kind[id];
+        if (k === W_NONE) return this.open[id] === 1;
+        if (k === W_BODY) return true;
+        return (k === W_FED ? (this.amt[id] === FLUID_FALL ? 8 : this.amt[id]) : this.amt[id]) < 8;
+    }
+
+    /** Give `n` eighths to the block at (x, y, z), which holds `id` (open, loose, fed, body). */
+    _give(x, y, z, id, n) {
+        const k = this.kind[id];
+        if (k === W_BODY) return;                                  // it joins the body
+        const had = k === W_LOOSE ? this.amt[id] : k === W_FED ? (this.amt[id] === FLUID_FALL ? 8 : this.amt[id]) : 0;
+        this._put(x, y, z, this.looseOf(Math.min(8, had + n)), id);
+        const kk = key(x, y, z);
+        this._got.set(kk, (this._got.get(kk) ?? 0) + n);
+    }
+
+    /** Loose water at (x, y, z), `a` eighths of it: down if it can, then evened out with the blocks beside it. */
+    _loose(x, y, z, a) {
+        const kk = key(x, y, z);
+        let avail = a - (this._got.get(kk) ?? 0);       // what came this step waits for the next
+        if (avail <= 0) return;
+        let left = a;
+
+        // Down: as much as there is room for. Over open air it falls as a
+        // slug, several blocks a step, to just above what it lands on.
+        const bid = this._get(x, y - 1, z);
+        if (this._takes(bid)) {
+            if (this.kind[bid] === W_NONE) {
+                let ty = y - 1;
+                for (let i = 1; i < FALL_MOST; i++) {
+                    const id2 = this._get(x, ty - 1, z);
+                    if (this.kind[id2] !== W_NONE || this.open[id2] !== 1 || ty - 1 < WORLD_MIN_Y) break;
+                    ty--;
+                }
+                this._give(x, ty, z, this._get(x, ty, z), avail);
+                left -= avail; avail = 0;
+            } else if (this.kind[bid] === W_BODY) {
+                left -= avail; avail = 0;                    // into the lake: it is the lake's now
+            } else {
+                const room = 8 - this._level(bid, 0);
+                const m = Math.min(room, avail);
+                if (m > 0) { this._give(x, y - 1, z, bid, m); left -= m; avail -= m; }
             }
         }
-        if (want === lv) return;
 
-        if (lv === 0 && id !== 0) this.onWash?.(x, y, z, id);          // a torch, a flower: gone
-        const to = want === 0 ? 0 : want === FLUID_SOURCE ? this.sourceId : want === FLUID_FALL ? this.fallId : this.flowId[want];
-        w.setBlock(x, y, z, to);
+        // Sideways: a unit at a time to the lowest beside it while it stands
+        // two or more higher — an edge it would fall from counts as lowest.
+        if (avail > 0) {
+            const lv = [NaN, NaN, NaN, NaN], ids = [0, 0, 0, 0], gave = [0, 0, 0, 0];
+            for (let d = 0; d < 4; d++) {
+                const nx = x + DX[d], nz = z + DZ[d];
+                ids[d] = this._get(nx, y, nz);
+                lv[d] = this._level(ids[d], this._get(nx, y - 1, nz));
+            }
+            // Ties go round by place and step, so a puddle spreads evenly in time.
+            const start = (this.steps + x * 3 + z * 5) & 3;
+            while (avail > 0) {
+                let bd = -1;
+                for (let i = 0; i < 4; i++) {
+                    const d = (start + i) & 3;
+                    if (lv[d] !== lv[d]) continue;
+                    if (bd < 0 || lv[d] < lv[bd]) bd = d;
+                }
+                if (bd < 0 || left - lv[bd] < 2) break;
+                lv[bd]++; gave[bd]++; left--; avail--;
+            }
+            for (let d = 0; d < 4; d++) if (gave[d] > 0) this._give(x + DX[d], y, z + DZ[d], ids[d], gave[d]);
+        }
+
+        if (left !== a) this._put(x, y, z, this.looseOf(left), this.looseOf(a));
+    }
+
+    /** Make the block at (x, y, z) `to` (it was `from`). */
+    _put(x, y, z, to, from) {
+        if (to === from) return;
+        if (from !== 0 && this.kind[from] === W_NONE) this.onWash?.(x, y, z, from);   // a torch, a flower: gone
+        this.world.setBlock(x, y, z, to);
         // (A world with no onEdit of its own — a test's — is touched here.)
-        if (!w.onEdit) this.touch(x, y, z);
+        if (!this.world.onEdit) this.touch(x, y, z);
         this.onChange?.(x, y, z);
+        const kk = key(x, y, z);
+        if (this.kind[to] === W_LOOSE && this.amt[to] <= THIN) {
+            if (!this._films.has(kk) && this._films.size < FILMS_MOST) this._films.set(kk, 0);
+        } else if (this._films.size) this._films.delete(kk);
+    }
+
+    /** Films soak in or dry, an eighth at a time (not while it rains on them). */
+    _dry(dt) {
+        if (this._films.size === 0) return;
+        if (this.raining) return;
+        for (const [kk, t] of this._films) {
+            const x = keyX(kk), y = keyY(kk), z = keyZ(kk);
+            if (!this._loaded(x, z)) { this._films.delete(kk); continue; }
+            const id = this._get(x, y, z);
+            if (this.kind[id] !== W_LOOSE || this.amt[id] > THIN) { this._films.delete(kk); continue; }
+            const limit = (this.soil[this._get(x, y - 1, z)] ? DRY_SOIL : DRY_HARD) / Math.max(0.05, this.dryRate);
+            const nt = t + dt;
+            if (nt < limit) { this._films.set(kk, nt); continue; }
+            this._films.set(kk, 0);
+            this._put(x, y, z, this.looseOf(this.amt[id] - 1), id);
+        }
+    }
+
+    /**
+     * Time passed by (a night slept through): films dry as far as they would
+     * have, an eighth at a time, and what an eighth less leaves runs on.
+     */
+    dryFor(seconds) {
+        if (!this.enabled) return;
+        for (let t = 0; t < seconds && this._films.size; t += DRY_SOIL) {
+            this._dry(Math.min(DRY_SOIL, seconds - t));
+            for (let i = 0; i < 10 && this._pending.size; i++) this.step();
+        }
+    }
+
+    /**
+     * Rain on the column at (x, z), whose highest block open to the sky is at
+     * y: an eighth of loose water gathers on it if it is a hollow — the open
+     * block over it closed in on all four sides at its level (ground, a wall,
+     * water), so what falls there stays — or a puddle already. Returns the
+     * block it changes, [x, y, z, id], or null — made at once, or with
+     * `apply` false only worked out (world.js makes it as any change to a
+     * block, so the other games are told: rain is not the same in two of them).
+     * (world.js calls it for a few columns round the player now and then while
+     * it rains on them.)
+     */
+    rainOn(x, y, z, apply = true) {
+        if (!this.enabled || !this.looseOk) return null;
+        const below = this._get(x, y, z), kb = this.kind[below];
+        let ty, had;
+        if (kb === W_LOOSE) { ty = y; had = this.amt[below]; }          // a puddle: more of it
+        else if (kb === W_NONE && this._holds(below)) {
+            ty = y + 1; had = 0;
+            if (this._get(x, ty, z) !== 0) return null;
+        } else return null;                                             // body or running water: it joins that
+        if (had >= RAIN_MOST) return null;
+        if (!this._loaded(x + 1, z) || !this._loaded(x - 1, z) || !this._loaded(x, z + 1) || !this._loaded(x, z - 1)) return null;
+        for (let d = 0; d < 4; d++) {
+            const n = this._get(x + DX[d], ty, z + DZ[d]);
+            if (!this._holds(n) && this.kind[n] === W_NONE) return null;   // open beside it: it would run off
+        }
+        const id = this.looseOf(had + 1);
+        if (apply) this._put(x, ty, z, id, had ? below : 0);
+        return [x, ty, z, id];
+    }
+
+    /** Dry every film at once (tests): returns how many eighths went. */
+    dryAll() {
+        let n = 0;
+        for (const kk of [...this._films.keys()]) {
+            const x = keyX(kk), y = keyY(kk), z = keyZ(kk), id = this._get(x, y, z);
+            if (this.kind[id] !== W_LOOSE) { this._films.delete(kk); continue; }
+            n += this.amt[id];
+            this._put(x, y, z, 0, id);
+        }
+        return n;
+    }
+
+    // ── Buckets ──────────────────────────────────────────────────────────────
+
+    /**
+     * What a bucket dipped into the water at (x, y, z) takes: null if there is
+     * not a bucketful there; else the blocks that change, [x, y, z, id, …] —
+     * none for body water's streams, which are no less for it. Body water
+     * gives a block of itself (and fills in again from its body, as fed
+     * water). Loose water gives eight eighths, the deepest first, from the
+     * block and the loose water joined to it on its level within three blocks.
+     */
+    scoop(x, y, z) {
+        const id = this._get(x, y, z), k = this.kind[id];
+        if (k === W_BODY) return [x, y, z, 0];
+        if (k === W_FED) return this.amt[id] >= 3 ? [] : null;
+        if (k !== W_LOOSE || this.amt[id] < 3) return null;
+        // The loose water joined to it, within three blocks.
+        const cells = [[x, z, this.amt[id], 0]];
+        const seen = new Set([key(x, y, z)]);
+        for (let i = 0; i < cells.length && cells.length < 32; i++) {
+            const [cx, cz, , dist] = cells[i];
+            if (dist >= 3) continue;
+            for (let d = 0; d < 4; d++) {
+                const nx = cx + DX[d], nz = cz + DZ[d], nk = key(nx, y, nz);
+                if (seen.has(nk)) continue;
+                seen.add(nk);
+                const nid = this._get(nx, y, nz);
+                if (this.kind[nid] === W_LOOSE) cells.push([nx, nz, this.amt[nid], dist + 1]);
+            }
+        }
+        let total = 0;
+        for (const c of cells) total += c[2];
+        if (total < 8) return null;
+        cells.sort((a, b) => b[2] - a[2] || a[3] - b[3]);
+        const out = [];
+        let need = 8;
+        for (const [cx, cz, a] of cells) {
+            if (need <= 0) break;
+            const take = Math.min(a, need);
+            need -= take;
+            out.push(cx, y, cz, this.looseOf(a - take));
+        }
+        return out;
+    }
+
+    /**
+     * Where a bucket's water goes, poured into (x, y, z): the blocks that
+     * change, [x, y, z, id, …] — none if it joins water fed from a body
+     * there — or null if it cannot go there. A bucket is a block of loose
+     * water: what does not fit in a block that already has some goes on top.
+     */
+    pour(x, y, z) {
+        const id = this._get(x, y, z), k = this.kind[id];
+        if (k === W_BODY || k === W_FED) return [];
+        if (k === W_NONE) return this.open[id] === 1 ? [x, y, z, this.looseOf(8)] : null;
+        const over = this.amt[id];                 // loose: it is full now, and what it had goes on top
+        const out = [x, y, z, this.looseOf(8)];
+        const up = this._get(x, y + 1, z);
+        if (this.kind[up] === W_NONE && this.open[up] === 1) out.push(x, y + 1, z, this.looseOf(over));
+        else if (this.kind[up] === W_LOOSE) out.push(x, y + 1, z, this.looseOf(Math.min(8, this.amt[up] + over)));
+        return out;
     }
 }

@@ -34,6 +34,7 @@
 
 import { Simplex, hashSeed } from './noise.js';
 import { FLAT_TOP } from '../engine/FlatWorld.js';
+import { Hydrology, HYDRO_STEP, Q0 } from './Hydrology.js';
 
 export const SEA_LEVEL = 64;
 const SEA = SEA_LEVEL;
@@ -45,8 +46,52 @@ const SEA = SEA_LEVEL;
 export const LAPSE_START = 96;
 export const LAPSE_RATE  = 0.0038;
 
-const MAX_HEIGHT = 292;   // leaves room for trees under the 319 world top
+const MAX_HEIGHT = 292;   // leaves room for trees under the 319 world top (as it was until worldGen 5)
 const PEAK_SOFT  = 240;   // above this, heights are eased toward MAX_HEIGHT
+// Worlds of worldGen 5 on (the user, 2026-12-05: "Up the height limit so we
+// can have even bigger mountains"): the world is 640 tall (−128 … 511), and
+// the mountains reach toward 470 — taller, and broader, so their slopes stay
+// ones the terrain can draw.
+const MAX_HEIGHT_TALL = 470;
+const PEAK_SOFT_TALL  = 380;
+// … their ranges: the belt's half width in range noise, the ridges' wavelength, the massif and the ridges' heights.
+const TALL = { belt: 0.092, beltEdge: 0.014, ridge: 1 / 1000, base: 70, ridges: 265, massif: 80 };
+const LOW  = { belt: 0.075, beltEdge: 0.012, ridge: 1 / 640, base: 40, ridges: 118, massif: 40 };
+// Lone massifs rise where their noise passes this.
+const ISO_EDGE = 0.28;
+// Worlds of worldGen 7 on (the user, 2026-12-07: "The mountains are more like
+// walls instead of giant hills. There are also way too many of them. They
+// should be common, but not by an absurd amount"). Ranges further apart
+// (range noise at 1/rangeF, belts a narrower band of it, only where the land
+// is rugged), fewer lone massifs (isoEdge), and each a giant hill: more of its
+// height a broad dome (massif) and less of it ridges, which are longer
+// (ridge), fewer octaves of them (oct) and softer (gain, and their crests
+// raised to ridgePow, not 1.5), rising from its foot at no more than slopeCap
+// a block (MTN_SLOPE was 2.5: the distance in is over-estimated as a field
+// domes, by up to half again). And where the land is too worn or too near the
+// sea for a range, it is narrower, down to nothing: a range tapers out (its
+// belt's width, `bw`, and a massif's threshold, `ie`, go with the land),
+// where before its height was multiplied down — over the eighty blocks or so
+// in which the erosion changes, which made a wall of the end of every range.
+const WIDE = { belt: 0.06, beltEdge: 0.15, ridge: 1 / 1900, base: 55, ridges: 150, massif: 125,
+               rangeF: 1 / 5600, eroLo: 0.62, eroHi: 0.12, inlandTop: 0.4, isoEdge: 0.42, isoTop: 0.9, isoF: 1 / 3200,
+               oct: 3, gain: 0.38, ridgePow: 1.15, mtnPow: 1.7, slopeCap: 0.8 };
+// … and its biomes are bigger (the user, the same day: "Biomes need to be much
+// bigger than how the game currently generates it"): the climate's fields, the
+// weirdness rare biomes need, the patches of variants and the wander of every
+// border are BIOME_SCALE times as wide, and a biome is chosen by the broad lie
+// of the land (`el`), not by every hill and its slope — on hilly ground the
+// plains became meadow on every hilltop over y 112. On three seeds a straight
+// walk crossed a biome's edge every 56–72 blocks in worldGen 6.
+const BIOME_SCALE = 3.2;
+// A tall mountain (worldGen 5) is no higher than this many blocks for each
+// block it stands in from the edge of its range (_shape). Now and then the
+// range noise runs steeply and a belt is a few dozen blocks across rather than
+// hundreds: at full height its ridges were a wall 270 blocks high, 25 to the
+// block, which smooth terrain draws as vertical streaks. Ranges of the usual
+// width are hundreds of blocks in from their edge at their crest, so their
+// peaks are not touched.
+const MTN_SLOPE = 2.5;
 const MIN_HEIGHT = -110;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -108,17 +153,75 @@ const LAKE_BANK = 3;        // blocks of shore held at the water level around a 
 const LAKE_SLOPE = 24;      // … and how far beyond that the ground slopes back to the land
 const LAKE_RISE = 0.8;      // … at this rise per block, so a lake sits in a basin, not a pit
 const LAKE_WOBBLE = 1.32;   // largest shoreline radius, as a multiple of r
+const LAKE_FLOOR_BYTES = 24 << 20;  // the lake floors kept worked out (worldGen 5: _lakeFloorGrid), at most
 const lakeReach = (r) => r * LAKE_WOBBLE + LAKE_BANK + LAKE_SLOPE + 1;
 const LAKE_CACHE_MAX = 20000;
 for (const k of LAKE_KINDS) k.reach = lakeReach(k.r[1]);
 
+// ── Rivers ─────────────────────────────────────────────────────────────────
+// A river's water stands at a level of its own, which follows the lie of the
+// land — the land's broad shape (_raw `rs`: continents, the high ground, hills
+// and the foot of the mountains, without the finer relief), RIVER_MARGIN
+// under it — so rivers come down from the hills to the sea. The level is
+// taken in steps of RIVER_STEP blocks (riverLevel), and where it steps down
+// the water falls: the column below a step holds a fall up to the level above,
+// with a flow on top (TerrainGenerator), which is how the water simulator
+// itself would leave it — and with steps of two or more, nothing it could do
+// to it spreads (a flow over a fall, unlike one over standing water, cannot
+// turn into standing water: WaterSimulator rule 2). Where the land stands
+// much higher than the water (TUNNEL_DEPTH: a mountain, a mesa, a sea cliff)
+// the river goes through it in a cave. And only where its requirements are
+// met — a rare gorge country (`gorge`) away from the mountains, or dry plateau
+// country — does a river still run at sea level and cut its valley down to it,
+// as every river did before worldGen 3.
+const RIVER_MARGIN = 4;       // a river's water level, under the broad lie of the land
+const RIVER_STEP = 2;         // its level goes down in steps of this, from the sea's up
+const RIVER_TO_SEA = 0.055;   // … and comes down to the sea's this far from the coast, a block per this many
+const BANK_BAND = 2.5;        // blocks beyond the water whose ground is held up to keep it in
+// A river that runs into standing water at the sea's level — a swamp's pools,
+// the sea at its mouth — is part of it where the ground it cut was under that
+// water anyway, and where it was less than this over it, by a noise: so its bed
+// gives way to the pool's or the sea's a little ahead of it, raggedly, instead
+// of running on across it as a stripe of a river's bed (worldGen 4 on).
+const STILL_EDGE = 2.0;
+const TUNNEL_DEPTH = 14;      // land this far over the water (± noise) and the river goes through it in a cave
+const TUNNEL_SIDE = 2;        // a cave river's hollow is this much wider than its water, each side
+const GORGE_LO = 0.5, GORGE_HI = 0.62;   // the rare gorge country, on its own noise
+/** The level of water whose surface would be at `w` (≥ the sea's): SEA_LEVEL + 2k. */
+export function riverLevel(w) {
+    return w <= SEA ? SEA : SEA + RIVER_STEP * Math.floor((w - SEA) / RIVER_STEP);
+}
+// Worlds of worldGen 6 on: the rivers and lakes of the drainage network
+// (Hydrology.js), drawn along its stretches from node to node with the
+// column's place moved about by a noise (HYDRO_WARP blocks), so a river
+// meanders and a lake's shore winds, and the lattice does not show.
+const HYDRO_WARP = 26;
+const HYDRO_REACH = 120;      // the furthest a river shapes the land from its middle (its valley), with room
+const HYDRO_SEGS_STEP = 32;   // far terrain coarser than this has no rivers …
+const HYDRO_LAKES_STEP = 128; // … nor, coarser than this, lakes
+/** How wide a river carrying q is (before the column's own rw). */
+const hydroWidth = (q) => Math.min(8.5, 1 + 1.5 * Math.log2(q / Q0));
+
 // Pass A output, one slot per grid point.
-const A_KEYS = ['h', 'C', 'R', 'R2', 'F', 'T', 'H', 'e', 'K', 'ch', 'FL', 'rw', 'sw', 'pl', 'dry', 'isl', 'wd', 'mic'];
-// Pass B/C output over the chunk plus its ring.
-const B_KEYS = ['h', 'dC', 'rT', 'rs', 'fj'];
+const A_KEYS = ['h', 'C', 'R', 'R2', 'F', 'T', 'H', 'e', 'K', 'ch', 'FL', 'rw', 'sw', 'pl', 'dry', 'isl', 'wd', 'mic', 'rs', 'gz', 'mt', 'tn',
+                'hm', 'rn', 'bt', 'iz', 'el', 'bw', 'ie'];
+// Pass B/C output over the chunk plus its ring: the height, coast distance,
+// nearest river (in widths) and its strength, fjord; the river level of a
+// channel column (L, or NO_WATER); the least the ground beside a river must
+// stand (bk); a cave river's hollow — its ceiling (tTop, or NO_WATER), the top
+// of the ground under it (tLo), its water (tL) — how high caves may come (cc);
+// and the ground as it was before any river cut it (lr).
+// (hx, hz: the column's place in the drainage network, moved by HYDRO_WARP.)
+const B_KEYS = ['h', 'dC', 'rT', 'rs', 'fj', 'L', 'bk', 'tTop', 'tLo', 'tL', 'cc', 'lr', 'hx', 'hz'];
 
 /** Does ring point j of region R hold water? */
 const wet = (R, j) => R.wl[j] !== NO_WATER && Math.floor(R.B.h[j]) < R.wl[j];
+/** The level of the water at ring point j — standing over it, or in a cave river through it — or NO_WATER. */
+function waterLevelAt(R, j) {
+    if (wet(R, j)) return R.wl[j];
+    const B = R.B;
+    return B.tTop[j] !== NO_WATER && B.tL[j] !== NO_WATER ? B.tL[j] : NO_WATER;
+}
 /** The top block of ring point j if it holds water, else DRY. */
 const DRY = 32767;
 const wetTop = (R, j) => wet(R, j) ? Math.floor(R.B.h[j]) : DRY;
@@ -131,7 +234,7 @@ function makeGrid(keys, n) {
 
 /** Scratch for one region() size. */
 class RegionBuffers {
-    constructor(w) {
+    constructor(w, corners = false) {
         this.w = w;
         const nA = (w + 4) * (w + 4), nB = (w + 2) * (w + 2), n = w * w;
         this.A = makeGrid(A_KEYS, nA);
@@ -139,13 +242,14 @@ class RegionBuffers {
         // Which ring points anything reads. Pass B is only read at the columns
         // and their side neighbours (slopes, wet neighbours), never at the
         // ring's corners, and pass A only where some needed B point takes a
-        // gradient. For one column that is 13 raw points instead of 25.
+        // gradient. For one column that is 13 raw points instead of 25. (From
+        // worldGen 7 a river's banks look at the corners too, for 21.)
         const wa = w + 4, wb = w + 2;
         this.needB = new Uint8Array(nB);
         this.needA = new Uint8Array(nA);
         for (let ix = 0; ix < wb; ix++) for (let iz = 0; iz < wb; iz++) {
             const inX = ix >= 1 && ix <= w, inZ = iz >= 1 && iz <= w;
-            if (!(inX || inZ)) continue;
+            if (!(inX || inZ || corners)) continue;
             this.needB[ix * wb + iz] = 1;
             const a = (ix + 1) * wa + (iz + 1);
             this.needA[a] = this.needA[a + 1] = this.needA[a - 1] = this.needA[a + wa] = this.needA[a - wa] = 1;
@@ -165,6 +269,16 @@ class RegionBuffers {
             humid:  new Float32Array(n),
             flags:  new Uint8Array(n),        // COL_* bits
             river:  new Float32Array(n),      // distance from a river's centre, in widths
+            // Water standing beside this column higher than its own: it holds a
+            // fall up to that level, with a flow on top (NO_WATER: none).
+            fall:   new Int16Array(n),
+            calm:   new Uint8Array(n),        // 1: no water beside it stands at another level (it may freeze)
+            // A cave river through the column: the hollow's ceiling (NO_WATER: none),
+            // the top of the ground under it, its water level (NO_WATER: dry).
+            tunTop: new Int16Array(n),
+            tunLo:  new Int16Array(n),
+            tunWater: new Int16Array(n),
+            caveCap: new Int16Array(n),       // caves stay below this (32767: no limit of the rivers')
             dry:    new Float32Array(n),
             plateau: new Float32Array(n),
         };
@@ -179,13 +293,14 @@ export const COL_NEAR_WET = 4;    // a side neighbour holds water
 export const COL_ISLAND   = 8;
 export const COL_COAST    = 16;   // within reach of the sea shore
 export const COL_SHORE    = 32;   // the flat shore ring right around a lake
+export const COL_TUNNEL   = 64;   // a cave river runs under it
 
 // Field seeds: one independent noise per field.
 const FIELDS = [
     'warpX', 'warpZ', 'cont', 'inland', 'ero', 'range', 'peak', 'iso', 'hill', 'local',
     'micro', 'high', 'plat', 'mesa', 'dune', 'arch', 'isl', 'temp', 'humi', 'cwarpX',
     'cwarpZ', 'river', 'rwarpX', 'rwarpZ', 'rwidth', 'fjord', 'cliff', 'cliffH', 'weird',
-    'jitter', 'lake', 'coastUp', 'creek',
+    'jitter', 'lake', 'coastUp', 'creek', 'gorge', 'tunnel', 'hwarpX', 'hwarpZ',
 ];
 
 export class Geography {
@@ -198,6 +313,20 @@ export class Geography {
     constructor(seed, biomes, flat = null) {
         this.seed = seed | 0;
         this.biomes = biomes;
+        // A river through standing water is that water (see _finish) — in worlds
+        // of worldGen 4 on (the BiomeSet says which; without, the newest).
+        this.stillRivers = !(biomes?.worldGen < 4);
+        // A lake's floor is its bowl, only ever deeper toward the middle
+        // (_lakeFloor) — in worlds of worldGen 5 on. Before, it followed the
+        // land wherever that was lower than the bowl, rising and falling.
+        this.lakeBowls = !(biomes?.worldGen < 5);
+        // … and its mountains are the tall ones (TALL), the world being taller.
+        this.tall = !(biomes?.worldGen < 5);
+        // … and in worlds of worldGen 7 on, fewer and gentler (WIDE), and the biomes bigger (BIOME_SCALE).
+        this.wide = !(biomes?.worldGen < 7);
+        this._mtn = this.wide ? WIDE : this.tall ? TALL : LOW;
+        this._maxH = this.tall ? MAX_HEIGHT_TALL : MAX_HEIGHT;
+        this._soft = this.tall ? PEAK_SOFT_TALL : PEAK_SOFT;
         // Flat worlds: the one height, and the one biome if the world has one
         // (-1: biomes by climate, as in a normal world).
         this.flat = null;
@@ -213,10 +342,46 @@ export class Geography {
         FIELDS.forEach((name, i) => { this.n[name] = new Simplex(hashSeed(this.seed, 0x5eed, i + 1)); });
         this._bufs = new Map();
         this._lakeCache = new Map();
+        this._lakeFloors = new Map();       // lake → its floor worked out (_lakeFloorGrid), least recently used first
+        this._lakeFloorBytes = 0;
         this._pt = makeGrid(A_KEYS, 5);        // _preLake scratch: a point and its 4 neighbours
         this._ptB = makeGrid(B_KEYS, 1);
         this._lakesNear = [];
-        this._sel = { temperature: 0, humidity: 0, elevation: 0, slope: 0, plateau: 0, weirdness: 0, island: 0 };
+        this._sel = { temperature: 0, humidity: 0, elevation: 0, slope: 0, plateau: 0, weirdness: 0, island: 0, variant: 0 };
+        // Rivers and lakes from the drainage network (Hydrology.js), in worlds
+        // of worldGen 6 on — the water only ever runs down (the user,
+        // 2026-12-06). Before, rivers ran along the zero lines of two noises
+        // at the land's lie wherever they went, up and down, and lakes were
+        // scattered by cell.
+        this._hy = null;
+        if (!flat && !(biomes?.worldGen < 6)) {
+            const P = makeGrid(A_KEYS, 1);
+            this._hy = new Hydrology((x, z, o) => {
+                this._raw(x, z, P, 0);
+                // The land's lie, as a river's level follows it, with half of
+                // the mountains' ridges: rivers keep to the valleys between them.
+                const rs = P.rs[0] + 0.5 * P.hm[0];
+                o.sea = P.h[0] < SEA - 1 || rs < SEA - 1;
+                o.H = o.sea ? Math.min(rs, SEA - 2) : rs;
+                o.p = 0.15 + 1.6 * smooth(0.15, 0.7, P.H[0]);
+                // Gorge country and dry plateaus: there a river cuts its valley
+                // down toward the sea's level (see GORGE_LO).
+                const gorge = smooth(GORGE_LO, GORGE_HI, P.gz[0]) * smooth(0.35, 0.1, P.mt[0]);
+                const canyon = P.pl[0] * P.dry[0];
+                o.cut = gorge > canyon ? gorge : canyon;
+            }, { sea: SEA, margin: RIVER_MARGIN, riverLevel });
+            this._segs = [];
+        }
+        // Where a biome's variant takes its place (worldGen 5 on: the sets
+        // that have variants). Worked out only then, so older worlds are as they were.
+        this._vary = biomes?.hasVariants ? new Simplex(hashSeed(this.seed, 0x5eed, 0x7a71)) : null;
+    }
+
+    /** The variant noise at (x, z): about −1 … 1, in patches a few hundred blocks across. */
+    _variantAt(x, z) {
+        const v = this._vary;
+        if (this.wide) return 0.92 * v.noise2(x / 1900, z / 1900) * 1.6 + 0.08 * v.noise2(x / 520 + 13.1, z / 520 - 7.7) * 1.6;
+        return 0.74 * v.noise2(x / 360, z / 360) * 1.6 + 0.26 * v.noise2(x / 90 + 13.1, z / 90 - 7.7) * 1.6;
     }
 
     // ── Pass A: raw fields ───────────────────────────────────────────────────
@@ -230,6 +395,15 @@ export class Geography {
      */
     _climate(x, z) {
         const n = this.n;
+        if (this.wide) {
+            const S = BIOME_SCALE;
+            const cx = x + 380 * S * n.cwarpX.fbm2(x, z, 2, 1 / (1600 * S));
+            const cz = z + 380 * S * n.cwarpZ.fbm2(x, z, 2, 1 / (1600 * S));
+            const T = clamp01(0.5 + 0.8 * n.temp.fbm2(cx, cz, 3, 1 / (5200 * S)));
+            this._T = T;
+            this._H = clamp01(0.5 + 0.8 * n.humi.fbm2(cx, cz, 3, 1 / (4400 * S)) - 0.3 * (T - 0.5));
+            return;
+        }
         const cx = x + 380 * n.cwarpX.fbm2(x, z, 2, 1 / 1600);
         const cz = z + 380 * n.cwarpZ.fbm2(x, z, 2, 1 / 1600);
         const T = clamp01(0.5 + 0.8 * n.temp.fbm2(cx, cz, 3, 1 / 5200));
@@ -261,21 +435,46 @@ export class Geography {
 
         // Mountain belts: long ranges along the zero lines of a warped noise,
         // only where erosion is low and well inland.
-        const rn = n.range.fbm2(wx, wz, 3, 1 / 3200);
-        const belt = smooth(0.075, 0.012, Math.abs(rn));
-        const inland = smooth(0.03, 0.2, C);
-        const mBelt = belt * smooth(0.56, 0.2, e) * inland;
-        // Lone mountains and massifs away from the belts.
-        const iso = smooth(0.28, 0.52, n.iso.fbm2(x, z, 2, 1 / 1100)) * smooth(0.75, 0.35, e) * inland * (1 - belt);
-        const mtn = mBelt > iso ? mBelt : iso;
-        let hm = 0;
+        const M = this._mtn;
+        const wide = this.wide;
+        let rn, belt, isoN, mtn, bw = 0, ie = 0;
+        if (wide) {
+            // (See WIDE: the land narrows a range, rather than lowering it.)
+            rn = n.range.fbm2(wx, wz, 3, M.rangeF);
+            const room = smooth(M.eroLo, M.eroHi, e) * smooth(0.03, M.inlandTop, C);
+            bw = M.belt * room;
+            belt = bw > 1e-4 ? smooth(bw, bw * M.beltEdge, Math.abs(rn)) : 0;
+            isoN = n.iso.fbm2(x, z, 2, M.isoF);
+            const isoRoom = smooth(0.8, 0.3, e) * smooth(0.03, M.inlandTop, C);
+            ie = M.isoEdge + (1 - isoRoom) * 0.5;
+            const iso = smooth(ie, ie + M.isoTop - M.isoEdge, isoN) * (1 - belt);
+            mtn = belt > iso ? belt : iso;
+        } else {
+            rn = n.range.fbm2(wx, wz, 3, 1 / 3200);
+            belt = smooth(M.belt, M.beltEdge, Math.abs(rn));
+            const inland = smooth(0.03, 0.2, C);
+            const mBelt = belt * smooth(0.56, 0.2, e) * inland;
+            // Lone mountains and massifs away from the belts.
+            isoN = n.iso.fbm2(x, z, 2, 1 / 1100);
+            const iso = smooth(ISO_EDGE, 0.52, isoN) * smooth(0.75, 0.35, e) * inland * (1 - belt);
+            mtn = mBelt > iso ? mBelt : iso;
+        }
+        let hm = 0, massif = 0;
         if (mtn > 0.001) {
             // A broad massif carrying ridges and the valleys between them. The
             // ridges are kept to slopes the terrain can draw: past a rise of
             // about 1.5 per block, smooth terrain breaks up into spikes, so
             // cliffs are left to the places meant to have them.
-            const pk = n.peak.ridged2(x, z, 4, 1 / 640, 0.45, 2.1);
-            hm = Math.pow(mtn, 1.3) * (40 + 118 * Math.pow(pk, 1.5) * (0.55 + 0.45 * mtn));
+            if (wide) {
+                const m = Math.pow(mtn, M.mtnPow);
+                massif = m * M.massif;
+                const pk = n.peak.ridged2(x, z, M.oct, M.ridge, M.gain, 2.1);
+                hm = m * (M.base + M.massif + M.ridges * Math.pow(pk, M.ridgePow) * (0.55 + 0.45 * mtn));
+            } else {
+                massif = Math.pow(mtn, 1.3) * M.massif;
+                const pk = n.peak.ridged2(x, z, 4, M.ridge, 0.45, 2.1);
+                hm = Math.pow(mtn, 1.3) * (M.base + M.ridges * Math.pow(pk, 1.5) * (0.55 + 0.45 * mtn));
+            }
         }
 
         // Hills and smaller detail. Each octave adds its own slope, and the
@@ -334,12 +533,30 @@ export class Geography {
         A.H[i]   = H;
         A.e[i]   = e;
         A.FL[i]  = FL;
+        // The broad lie of the land a river's water follows (see RIVER_MARGIN):
+        // without the local relief, the mesas and the mountains' ridges.
+        A.rs[i]  = CONTINENT.at(C) + land * (high + hills + 0.6 * massif) + coastUp;
+        A.mt[i]  = mtn;
+        // What a tall mountain's height is capped by (_shape): its share of h,
+        // and the range and massif fields it rises from.
+        A.hm[i]  = land * hm;
+        A.rn[i]  = rn;
+        A.bt[i]  = belt;
+        A.iz[i]  = isoN;
+        A.bw[i]  = bw;
+        A.ie[i]  = ie;
+        A.gz[i]  = n.gorge.fbm2(x, z, 2, 1 / 3000);
+        A.tn[i]  = n.tunnel.noise2(x / 90, z / 90);
         A.sw[i]  = smooth(0.62, 0.74, H) * smooth(0.46, 0.58, T);
         A.pl[i]  = pl;
         A.dry[i] = dry;
         A.isl[i] = isl;
         A.mic[i] = 0.65 * localN + 0.35 * micro;    // swamp hummocks
-        A.wd[i]  = n.weird.fbm2(x, z, 2, 1 / 1900) * 2.5;
+        A.wd[i]  = n.weird.fbm2(x, z, 2, wide ? 1 / (1900 * BIOME_SCALE) : 1 / 1900) * 2.5;
+        // The broad lie of the land a biome is chosen by (worldGen 7 on): the
+        // continent, the high ground, the mountains, and only half the hills —
+        // not the local relief, the mesas or the dunes.
+        A.el[i]  = CONTINENT.at(C) + land * (high + 0.5 * hills + hm) + coastUp;
         // Cliffs: some coasts rise sheer from the water; fjord coasts always.
         const K = smooth(0.12, 0.34, n.cliff.fbm2(x, z, 2, 1 / 1500)) * (0.45 + 0.55 * (1 - e));
         A.K[i]   = K > FL ? K : FL;
@@ -365,9 +582,43 @@ export class Geography {
      * difference across the neighbours into a gradient per block: 0.5 when they
      * are one block away, 0.5 / step on a coarse lattice (region's step).
      */
-    _shape(A, c, xp, xm, zp, zm, B, j, g = 0.5) {
+    _shape(A, c, xp, xm, zp, zm, B, j, g = 0.5, x = 0, z = 0) {
         let h = A.h[c];
         const C = A.C[c];
+
+        // A tall mountain (worldGen 5) no higher than MTN_SLOPE a block of the
+        // distance it stands in from the edge of what it rises from: a belt of
+        // the range noise (|rn| under the belt's half width), or a lone massif
+        // (its noise over ISO_EDGE, as far as no belt has taken its place).
+        // Each distance is the field's margin over its gradient. That is close
+        // only near the edge — deep inside, where the noise flattens toward its
+        // middle, it swings with the gradient — so it caps rather than shapes:
+        // a narrow range, which is all edge, is a ridge as tall as it has room
+        // for, and a range of the usual width is untouched.
+        const hm = A.hm[c];
+        if (this.tall && hm > 0) {
+            const rx = (A.rn[xp] - A.rn[xm]) * g, rz = (A.rn[zp] - A.rn[zm]) * g;
+            const ix = (A.iz[xp] - A.iz[xm]) * g, iz = (A.iz[zp] - A.iz[zm]) * g;
+            let inBelt, inIso;
+            if (this.wide) {
+                // (worldGen 7: the edge moves with the land too — the belt's
+                // width bw, a massif's threshold ie — so the distance is taken
+                // across the margin itself, not the noise alone.)
+                // (|rn| has a kink on a range's middle line: its slope is the
+                // sign there times rn's, or a central difference reads none
+                // and the cap is lifted along a line one block wide.)
+                const fi = (k) => A.iz[k] - A.ie[k], sg = A.rn[c] < 0 ? -1 : 1;
+                const bx = (A.bw[xp] - A.bw[xm]) * g - sg * rx, bz = (A.bw[zp] - A.bw[zm]) * g - sg * rz;
+                const jx = (fi(xp) - fi(xm)) * g, jz = (fi(zp) - fi(zm)) * g;
+                inBelt = Math.max(A.bw[c] - Math.abs(A.rn[c]), 0) / (Math.sqrt(bx * bx + bz * bz) + 1e-9);
+                inIso = Math.max(fi(c), 0) / (Math.sqrt(jx * jx + jz * jz) + 1e-9) * (1 - A.bt[c]);
+            } else {
+                inBelt = Math.max(this._mtn.belt - Math.abs(A.rn[c]), 0) / (Math.sqrt(rx * rx + rz * rz) + 1e-9);
+                inIso = Math.max(A.iz[c] - ISO_EDGE, 0) / (Math.sqrt(ix * ix + iz * iz) + 1e-9) * (1 - A.bt[c]);
+            }
+            const cap = (this.wide ? this._mtn.slopeCap : MTN_SLOPE) * Math.max(inBelt, inIso);
+            if (hm > cap) h -= hm - cap;
+        }
 
         // Distance to the coastline in blocks (positive inland): the
         // continentalness over its gradient.
@@ -421,42 +672,173 @@ export class Geography {
             }
         }
 
-        // Rivers: a channel below the sea level with banks and a valley whose
-        // width follows the land (broad in worn lowland, a gorge in rugged
-        // ground, a canyon in dry plateau country). All rivers run at sea
-        // level, so they meet the sea and each other; on high ground the
-        // valley stays but runs dry, which is where a river rises.
+        // Rivers (see RIVER_MARGIN). Two networks, along the zero lines of two
+        // noises: rivers, and a finer one of creeks in wetter country. Both
+        // have the one water level at any place (its lie of the land, or the
+        // sea's in gorge country), so where they cross they join.
         //
-        // Two networks: rivers, and a finer one of creeks that only runs in
-        // lower, wetter country. Both sit at sea level, so where they cross
-        // they join.
+        // A channel is carved down under that level and its banks are held up
+        // to it (BANK_BAND), so the water is always enclosed; a valley opens
+        // over it as far as the land beside stands higher — or, where the land
+        // stands TUNNEL_DEPTH over it, the river goes through in a cave (the
+        // hollow: tTop, tLo, tL) and the ground above is left as it was.
+        // Where a river is weak (dry country, high ground) the channel is not
+        // carved as deep and runs dry: that is where a river rises.
+        const lr = h;
         let rT = 99, rs = 0;
-        {
+        let L = NO_WATER, bk = -1e9, tTop = NO_WATER, tLo = 0, tL = NO_WATER, cc = 32767;
+        if (this._hy) {
+            // Rivers of the drainage network (worldGen 6 on; Hydrology.js). Each
+            // stretch runs from one node to the next, its water at the levels of
+            // its two ends — the upper end never the lower — in steps between,
+            // so along a river the water only ever goes down. Carved, banked, and
+            // through high ground in a cave, as below, a stretch at a time.
+            const e = A.e[c];
+            const canyon = A.pl[c] * A.dry[c];
+            const hx = x + HYDRO_WARP * this.n.hwarpX.fbm2(x, z, 2, 1 / 300);
+            const hz = z + HYDRO_WARP * this.n.hwarpZ.fbm2(x, z, 2, 1 / 300);
+            B.hx[j] = hx; B.hz[j] = hz;
+            const segs = this._segs, land = h, rwk = 0.75 + 0.5 * A.rw[c];
+            let open = h, chT = 99, tunT = 99, Lch = NO_WATER, bkv = -1e9;
+            for (let k = 0; k < segs.length; k++) {
+                const s = segs[k];
+                if (hx < s.x0 || hx > s.x1 || hz < s.z0 || hz > s.z1) continue;
+                const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz;
+                let t = l2 > 0 ? ((hx - s.ax) * dx + (hz - s.az) * dz) / l2 : 0;
+                if (t < 0) t = 0; else if (t > 1) t = 1;
+                const ex = s.ax + dx * t - hx, ez = s.az + dz * t - hz;
+                const dR = Math.sqrt(ex * ex + ez * ez);
+                const W = s.W * rwk;
+                // Its level here, and the highest the water beside it can stand:
+                // its level a bank's width upstream.
+                let Lv = riverLevel(s.la + (s.lb - s.la) * t);
+                const tb = l2 > 0 ? t - (W + BANK_BAND) / Math.sqrt(l2) : 0;
+                let Lb = riverLevel(s.la + (s.lb - s.la) * (tb > 0 ? tb : 0));
+                // Over ground under the sea's level the river is the sea's, and at
+                // its mouth over low ground by it (only there: anywhere else it
+                // would be a dip in the river, which climbs out of it again).
+                if (land < SEA + 0.5 || (s.lb === SEA && land < Math.min(Lv + 0.5, SEA + 6))) Lv = Lb = SEA;
+                let Vc = W * (2.2 + 8 * e) + 5;
+                Vc += (W * 1.2 + 3 - Vc) * canyon;
+                const Vd = W * (1.6 + 3 * e) + 4;
+                const V = Vd + (Vc - Vd) * s.cut;
+                const tunnel = s.cut < 0.5 && land - Lv > TUNNEL_DEPTH + 2.5 * A.tn[c];
+                const airW = W + TUNNEL_SIDE;
+                if (dR >= (tunnel ? airW + 3 : Math.max(V, W + BANK_BAND))) continue;
+                const t1 = dR / W;
+                if (t1 < rT) { rT = t1; rs = 1; }
+                const bed = Lv - 1.6 - 0.42 * W;
+                if (tunnel) {
+                    if (dR < airW + 3 && bed - 3 < cc) cc = Math.floor(bed - 3);
+                    if (dR >= airW || t1 >= tunT) continue;
+                    const lo = t1 < 1 ? bed + (Lv + 0.4 - bed) * t1 * t1 : Lb + 0.4;
+                    const top = Lb + 1 + (3 + 1.6 * (A.tn[c] + 1)) * Math.sqrt(Math.max(0, 1 - (dR / airW) ** 2));
+                    if (Math.floor(top) <= Math.floor(lo)) continue;
+                    tunT = t1;
+                    tTop = Math.floor(top); tLo = Math.floor(lo);
+                    tL = tLo < Lv ? Lv : NO_WATER;
+                    continue;
+                }
+                const hr = t1 < 1
+                    ? bed + (Lv + 0.4 - bed) * t1 * t1
+                    : Lv + 0.4 + (land - Lv - 0.4) * smooth(W, V, dR);
+                if (hr < open) open = hr;
+                if (t1 < 1 && Math.floor(hr) < Lv) { if (t1 < chT) { chT = t1; Lch = Lv; } }
+                else if (dR < W + BANK_BAND && Lb + 0.4 > bkv) bkv = Lb + 0.4;
+            }
+            // A channel in the open wins over a cave beside it (where a river
+            // comes out of one).
+            if (chT < 99) { tTop = NO_WATER; tL = NO_WATER; }
+            if (tTop === NO_WATER) {
+                if (open < h) h = open;
+                if (chT < 99) L = Lch;
+                else if (bkv > -1e9 && land >= SEA) { bk = bkv; if (h < bk) h = bk; }
+            }
+        } else {
             const e = A.e[c];
             const canyon = A.pl[c] * A.dry[c];
             const humid = smooth(0.12, 0.38, A.H[c]);
-            let high = smooth(158, 108, h);
-            if (canyon > high) high = canyon;
+            // The water's level here: the lie of the land, down to the sea's near
+            // the coast and in swamps; the sea's outright in gorge country.
+            let W0 = A.rs[c] - RIVER_MARGIN;
+            const toSea = SEA - 0.5 + RIVER_TO_SEA * (dC > 0 ? dC : 0);
+            if (W0 > toSea) W0 = toSea;
+            if (sw > 0.001) W0 += (SEA - W0) * sw * smooth(0, 0.05, C);
+            if (W0 < SEA) W0 = SEA;
+            const gorge = smooth(GORGE_LO, GORGE_HI, A.gz[c]) * smooth(0.35, 0.1, A.mt[c]);
+            const cut = gorge > canyon ? gorge : canyon;
+            let Weff = W0 + (SEA - W0) * cut;
+            // Over ground under the sea (a fjord cut deep inland, a bay), or low
+            // ground near it that is under the river's level, the river is at
+            // the sea's level: it falls into the inlet where the land drops,
+            // rather than crossing it on its own level as a ridge of water.
+            if (h < Math.min(Weff + 0.5, SEA + 6)) Weff = SEA;
+            const Lv = riverLevel(Weff);
+            const Lb = riverLevel(Weff + 0.6);       // as high as the water beside can stand
+            // Through the land in a cave where it stands high over the water;
+            // never where the river cuts its own valley.
+            const tunnel = cut < 0.5 && h - Weff > TUNNEL_DEPTH + 2.5 * A.tn[c];
+            const land = h;
+            let open = h, chT = 99, inBand = false, tunT = 99;
             for (let net = 0; net < 2; net++) {
                 const F = net === 0 ? A.R : A.R2;
                 const gx = (F[xp] - F[xm]) * g, gz = (F[zp] - F[zm]) * g;
                 const dR = Math.abs(F[c]) / (Math.sqrt(gx * gx + gz * gz) + 1e-9);
                 const W = net === 0 ? 2.2 + 6.5 * A.rw[c] * (0.55 + 0.6 * e) : 1.1 + 1.6 * A.rw[c];
-                let V = net === 0 ? W * (2.2 + 8 * e) + 5 : W * (2 + 5 * e) + 3;
-                V += (W * 1.2 + 3 - V) * canyon;
-                if (dR >= V) continue;
-                const s = net === 0
-                    ? high * (0.45 + 0.55 * humid)
-                    : high * smooth(118, 90, h) * smooth(0.3, 0.55, A.H[c]);
+                // A valley as wide as the old sea-level rivers' where the river
+                // cuts its own (a canyon in dry plateau country), narrower where
+                // it only follows the land down.
+                let Vc = net === 0 ? W * (2.2 + 8 * e) + 5 : W * (2 + 5 * e) + 3;
+                Vc += (W * 1.2 + 3 - Vc) * canyon;
+                const Vd = net === 0 ? W * (1.6 + 3 * e) + 4 : W * (1.5 + 2.5 * e) + 3;
+                const V = Vd + (Vc - Vd) * cut;
+                const airW = W + TUNNEL_SIDE;
+                const reach = tunnel ? airW + 3 : Math.max(V, W + BANK_BAND);
+                if (dR >= reach) continue;
+                // How strong it is here: rivers fade out on high ground and in dry
+                // country, creeks keep to lower, wetter land.
+                const high = net === 0
+                    ? smooth(150, 115, Weff) + (Math.max(smooth(158, 108, h), canyon) - smooth(150, 115, Weff)) * cut
+                    : smooth(135, 100, Weff) * smooth(0.3, 0.55, A.H[c]);
+                const s = net === 0 ? high * (0.45 + 0.55 * humid) : high;
                 if (s <= 0) continue;
-                const bed = net === 0 ? SEA - 1.6 - 0.42 * W : SEA - 1.1 - 0.4 * W;
                 const t = dR / W;
-                const hr = t < 1
-                    ? bed + (SEA + 0.4 - bed) * t * t
-                    : SEA + 0.4 + (h - SEA - 0.4) * smooth(W, V, dR);
-                const carved = h + (hr - h) * s;
-                if (carved < h) h = carved;
                 if (t < rT) { rT = t; rs = s; }
+                const bed = net === 0 ? Lv - 1.6 - 0.42 * W : Lv - 1.1 - 0.4 * W;
+                if (tunnel) {
+                    if (dR < airW + 3 && bed - 3 < cc) cc = Math.floor(bed - 3);
+                    if (dR >= airW || t >= tunT) continue;
+                    // The floor of the hollow (the river's bed, then its banks), up
+                    // toward the water as the river weakens; its ceiling an arch over it.
+                    let lo = t < 1 ? bed + (Lv + 0.4 - bed) * t * t : Lb + 0.4;
+                    lo += (Lb + 1.5 - lo) * (1 - s);
+                    const head = (3 + 1.6 * (A.tn[c] + 1)) * s;
+                    const top = Lb + 1 + head * Math.sqrt(Math.max(0, 1 - (dR / airW) ** 2));
+                    if (Math.floor(top) <= Math.floor(lo)) continue;
+                    tunT = t;
+                    tTop = Math.floor(top); tLo = Math.floor(lo);
+                    tL = tLo < Lv ? Lv : NO_WATER;
+                    continue;
+                }
+                const hr = t < 1
+                    ? bed + (Lv + 0.4 - bed) * t * t
+                    : Lv + 0.4 + (land - Lv - 0.4) * smooth(W, V, dR);
+                const carved = land + (hr - land) * s;
+                if (carved < open) open = carved;
+                if (t < 1 && Math.floor(carved) < Lv) { if (t < chT) chT = t; }
+                // (Only beside a river with water in it: its middle carved under the level.)
+                else if (dR < W + BANK_BAND && Math.floor(land + (bed - land) * s) < Lv) inBand = true;
+            }
+            if (!tunnel) {
+                if (open < h) h = open;
+                if (chT < 99) L = Lv;
+                // Ground beside the water, or by it where the river runs dry,
+                // stands at least as high as any water beside can — on land.
+                // Not under the sea, where a river's line runs on out from the
+                // coast: there the water beside it is the sea's, and where the
+                // river stands higher it falls into it (_finish). (Raised, the
+                // sea floor stood up out of the water in two lines of land.)
+                else if (inBand && land >= SEA) { bk = Lb + 0.4; if (h < bk) h = bk; }
             }
         }
 
@@ -465,9 +847,105 @@ export class Geography {
         B.rT[j] = rT;
         B.rs[j] = rs;
         B.fj[j] = fj;
+        B.L[j] = L;
+        B.bk[j] = bk;
+        B.tTop[j] = tTop;
+        B.tLo[j] = tLo;
+        B.tL[j] = tL;
+        B.cc[j] = cc;
+        B.lr[j] = lr;
     }
 
     // ── Pass C: lakes ─────────────────────────────────────────────────────
+
+    // ── The drainage network (worldGen 6 on) ──────────────────────────────
+
+    /**
+     * The network's rivers that can reach the w×w columns at (ox, oz), into
+     * this._segs, each with its width and the box it can shape (its reach
+     * round it) — none on far terrain coarser than HYDRO_SEGS_STEP.
+     */
+    _hydroRivers(ox, oz, w, step) {
+        const hy = this._hy, out = this._segs;
+        hy.begin();
+        out.length = 0;
+        if (step > HYDRO_SEGS_STEP) return;
+        const m = HYDRO_WARP + HYDRO_REACH + 1.5 * HYDRO_STEP;
+        const raw = hy.rivers(ox - step - m, oz - step - m, ox + w * step + m, oz + w * step + m, this._rawSegs ??= []);
+        for (let k = 0; k < raw.length; k++) {
+            const r = raw[k];
+            // A spring is a pool a little wider than the river it starts.
+            const W = r.spring ? 1.8 + 0.8 * hydroWidth(r.q) : hydroWidth(r.q);
+            const reach = W * 1.25 * 10.2 + 6;
+            out.push({
+                ax: r.ax, az: r.az, bx: r.bx, bz: r.bz, la: r.la, lb: r.lb, cut: r.cut, W,
+                x0: Math.min(r.ax, r.bx) - reach, x1: Math.max(r.ax, r.bx) + reach,
+                z0: Math.min(r.az, r.bz) - reach, z1: Math.max(r.az, r.bz) + reach,
+            });
+        }
+    }
+
+    /**
+     * The network's lake at ring point j (its place moved: B.hx, B.hz), if one
+     * is: of the four nodes round it, the lake any is in — there is never more
+     * than one (two lakes' nodes are never neighbours: they would be one lake).
+     * Its basin is the land's lie across the four, smoothed — no smaller relief
+     * on a lake's floor — and at least a block and a half deep at its nodes, so
+     * every lake of the network holds water (a shallow one, by the lattice,
+     * would be dry). Under its water the ground is the basin, but for land that
+     * stands well out of it (an island); round it, the shore is held at the
+     * water's level, but for a river's channel running out of it or in.
+     * Returns the height; sets this._lakeLevel and this._lakeState as
+     * _applyLakes does.
+     */
+    _hydroLake(B, j, h) {
+        this._lakeLevel = NO_WATER;
+        this._lakeState = 0;
+        const hy = this._hy, S = HYDRO_STEP;
+        const u = B.hx[j] / S, v = B.hz[j] / S;
+        const i0 = Math.floor(u), j0 = Math.floor(v), fu = u - i0, fv = v - j0;
+        const n00 = hy.node(i0, j0), n10 = hy.node(i0 + 1, j0), n01 = hy.node(i0, j0 + 1), n11 = hy.node(i0 + 1, j0 + 1);
+        const l00 = hy.lakeOf(n00), l10 = hy.lakeOf(n10), l01 = hy.lakeOf(n01), l11 = hy.lakeOf(n11);
+        const L = l00 ?? l10 ?? l01 ?? l11;
+        if (L === null) return h;
+        const w00 = (1 - fu) * (1 - fv), w10 = fu * (1 - fv), w01 = (1 - fu) * fv, w11 = fu * fv;
+        const Hb = n00.H * w00 + n10.H * w10 + n01.H * w01 + n11.H * w11;
+        const i00 = l00 === L ? 1 : 0, i10 = l10 === L ? 1 : 0, i01 = l01 === L ? 1 : 0, i11 = l11 === L ? 1 : 0;
+        const fw = i00 * w00 + i10 * w10 + i01 * w01 + i11 * w11;
+        const lv = L.level;
+        const T = lv + 1 - 3 * fw;
+        const basin = Math.min(Hb, T);
+        if (basin < lv) {
+            h = basin + (h - basin) * smooth(lv, lv + 3, h);
+            this._lakeLevel = lv;
+            this._lakeState = h < lv ? 1 : h < lv + 2 ? 3 : 2;
+            return h;
+        }
+        // Out of the water: how far from its edge, by the basin's slope here
+        // (of whichever of its two parts it is). Within LAKE_BANK blocks the
+        // ground is held at the water's level, and beyond, as round the lakes
+        // of older worlds, it is kept between a floor that falls away and a
+        // ceiling that rises at LAKE_RISE, so the lake lies in a basin.
+        let ax, az;
+        if (T < Hb) {
+            ax = -3 * ((i10 - i00) * (1 - fv) + (i11 - i01) * fv);
+            az = -3 * ((i01 - i00) * (1 - fu) + (i11 - i10) * fu);
+        } else {
+            ax = (n10.H - n00.H) * (1 - fv) + (n11.H - n01.H) * fv;
+            az = (n01.H - n00.H) * (1 - fu) + (n11.H - n10.H) * fu;
+        }
+        const gr = Math.sqrt(ax * ax + az * az) / S;
+        const s = (basin - lv) / (gr > 0.02 ? gr : 0.02);
+        if (s < LAKE_BANK + LAKE_SLOPE) {
+            const t = s > LAKE_BANK ? s - LAKE_BANK : 0;
+            const ceil = lv + 0.6 + t * LAKE_RISE, floor = lv + 0.6 - t * 0.6;
+            if (h > ceil) h = ceil;
+            // (Not across a river's channel, which runs out of the lake or in.)
+            if (h < floor && B.L[j] === NO_WATER) h = floor;
+            this._lakeState = s < LAKE_BANK ? 3 : 2;
+        }
+        return h;
+    }
 
     /** Height after passes A and B at one point (lake placement only). */
     _preLake(x, z) {
@@ -520,20 +998,22 @@ export class Geography {
         // flat enough across, not in the sea or on a river, and the level just
         // under the lowest point of its rim so the rim holds it.
         const c = this._preLake(Math.round(x), Math.round(z));
-        if (c.rT[0] < 3 || c.dC[0] < 40 || c.h[0] < SEA + 3) return null;
+        if (c.rT[0] < 4 || c.dC[0] < 40 || c.h[0] < SEA + 3) return null;
         const hc = c.h[0];
         let lo = Infinity, hi = -Infinity;
         const rr = r * 1.15;
         for (let a = 0; a < 8; a++) {
             const ang = a * Math.PI / 4 + (h1 & 7) * 0.1;
             const p = this._preLake(Math.round(x + Math.cos(ang) * rr), Math.round(z + Math.sin(ang) * rr));
-            if (p.rT[0] < 1.5) return null;
+            if (p.rT[0] < 3) return null;
             const v = p.h[0];
             if (v < lo) lo = v;
             if (v > hi) hi = v;
         }
         if (hi - lo > 0.5 * r + 6) return null;
-        const level = Math.floor(lo) - 1;
+        // On a river's step (riverLevel), so where one meets a river the two
+        // stand level or a whole step apart, and the water falls between.
+        const level = riverLevel(Math.floor(lo) - 1);
         if (level < SEA + 2) return null;
         // A centre far above the water would make the lake a pit in a hill.
         if (hc > level + 6 + 0.1 * r) return null;
@@ -584,15 +1064,16 @@ export class Geography {
             const dx = x - L.x, dz = z - L.z;
             const d2 = dx * dx + dz * dz;
             if (d2 > L.reach * L.reach) continue;
-            const s = 0.7 * L.r;
-            const wob = 1 + 0.24 * this.n.lake.noise2(x / s + L.ox, z / s + L.oz) +
-                            0.08 * this.n.lake.noise2(x / (0.3 * L.r) - L.oz, z / (0.3 * L.r) + L.ox);
-            const re = L.r * wob;
+            const re = L.r * this._lakeWob(L, x, z);
             const d = Math.sqrt(d2);
             if (d < re) {
-                const q = d / re;
-                const bowl = L.level - 0.7 - L.depth * Math.pow(1 - q * q, 0.8);
-                if (bowl < h) h = bowl;
+                if (this.lakeBowls) {
+                    h = this._lakeFloor(L, x, z, d / re);
+                } else {
+                    const q = d / re;
+                    const bowl = L.level - 0.7 - L.depth * Math.pow(1 - q * q, 0.8);
+                    if (bowl < h) h = bowl;
+                }
                 this._lakeLevel = L.level;
                 this._lakeState = 1;
                 return h;
@@ -613,11 +1094,85 @@ export class Geography {
         return h;
     }
 
+    /** How far out a lake's shore is at (x, z), as a multiple of its r. */
+    _lakeWob(L, x, z) {
+        const s = 0.7 * L.r;
+        return 1 + 0.24 * this.n.lake.noise2(x / s + L.ox, z / s + L.oz) +
+                   0.08 * this.n.lake.noise2(x / (0.3 * L.r) - L.oz, z / (0.3 * L.r) + L.ox);
+    }
+
+    /**
+     * The floor of a lake (worldGen 5 on) at (x, z): the bowl alone, whatever
+     * the land under it was, and only ever deeper on the way in to the middle
+     * (the user, 2026-12-05: lakes "go up and down … They should only go
+     * straight or down. Never up in any way").
+     *
+     * The bowl goes by q, how far out a column is toward the shore (0 the
+     * middle, 1 the shore). The shore wobbles, so going in along a straight
+     * line q can grow for a while, and a bay behind a narrow neck has a middle
+     * of its own: both were the floor rising toward the middle. So each lake
+     * works out once, over a grid of its columns (_lakeFloorGrid), the way in
+     * through its water — a breadth-first walk out from the middle — and a
+     * column's q is the larger of its own and that of the shallowest of its
+     * neighbours one step further in. From any column of a lake there is then
+     * a way in to its middle, through the water, on which the floor never
+     * rises.
+     */
+    _lakeFloor(L, x, z, q) {
+        const G = this._lakeFloorGrid(L);
+        const i = (Math.round(x) - G.x0) + (Math.round(z) - G.z0) * G.w;
+        const qe = Math.round(x) >= G.x0 && Math.round(x) < G.x0 + G.w && Math.round(z) >= G.z0 && Math.round(z) < G.z0 + G.w ? G.qe[i] : 1;
+        if (qe > q) q = qe;
+        if (q > 1) q = 1;
+        return L.level - 0.7 - L.depth * Math.pow(1 - q * q, 0.8);
+    }
+
+    /** A lake's floor, worked out once: each column's q on the way in (see _lakeFloor). Kept while there is room (LAKE_FLOOR_BYTES). */
+    _lakeFloorGrid(L) {
+        let G = this._lakeFloors.get(L);
+        if (G) { this._lakeFloors.delete(L); this._lakeFloors.set(L, G); return G; }
+        const R = L.r * LAKE_WOBBLE + 1;
+        const x0 = Math.floor(L.x - R) - 1, z0 = Math.floor(L.z - R) - 1, w = Math.ceil(2 * R) + 3, n = w * w;
+        const q = new Float32Array(n).fill(2);          // 2: not the lake's
+        for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) {
+            const x = x0 + i, z = z0 + j, dx = x - L.x, dz = z - L.z, d2 = dx * dx + dz * dz;
+            if (d2 >= R * R) continue;
+            const re = L.r * this._lakeWob(L, x, z), d = Math.sqrt(d2);
+            if (d < re) q[i + j * w] = d / re;
+        }
+        // Out from the middle, a step at a time through the lake's columns.
+        const qe = new Float32Array(n).fill(1), g = new Int32Array(n).fill(-1), order = new Int32Array(n);
+        const c = (Math.round(L.x) - x0) + (Math.round(L.z) - z0) * w;
+        let head = 0, tail = 0;
+        if (q[c] < 2) { g[c] = 0; order[tail++] = c; }
+        while (head < tail) {
+            const k = order[head++], i = k % w;
+            let inner = -1;
+            for (let s = 0; s < 4; s++) {
+                const m = s === 0 ? (i > 0 ? k - 1 : -1) : s === 1 ? (i < w - 1 ? k + 1 : -1) : s === 2 ? k - w : k + w;
+                if (m < 0 || m >= n || q[m] >= 2) continue;
+                if (g[m] < 0) { g[m] = g[k] + 1; order[tail++] = m; }
+                else if (g[m] === g[k] - 1 && qe[m] > inner) inner = qe[m];
+            }
+            qe[k] = Math.min(1, Math.max(q[k], inner));
+        }
+        G = { x0, z0, w, qe };
+        this._lakeFloors.set(L, G);
+        this._lakeFloorBytes += qe.byteLength;
+        for (const [k, v] of this._lakeFloors) {
+            if (this._lakeFloorBytes <= LAKE_FLOOR_BYTES || k === L) break;
+            this._lakeFloors.delete(k);
+            this._lakeFloorBytes -= v.qe.byteLength;
+        }
+        return G;
+    }
+
     // ── Regions and columns ────────────────────────────────────────────────
 
     _buffers(w) {
         let b = this._bufs.get(w);
-        if (!b) { b = new RegionBuffers(w); this._bufs.set(w, b); }
+        if (!b) { b = new RegionBuffers(w, this.wide); this._bufs.set(w, b); }
+        this._lv9 ??= new Int32Array(9);
         return b;
     }
 
@@ -652,32 +1207,45 @@ export class Geography {
         }
 
         // Pass B over the columns plus a ring of one.
+        if (this._hy) this._hydroRivers(ox, oz, w, step);
         for (let ix = 0; ix < wb; ix++) {
             for (let iz = 0; iz < wb; iz++) {
                 const j = ix * wb + iz;
                 if (!needB[j]) continue;
                 const c = (ix + 1) * wa + (iz + 1);
-                this._shape(A, c, c + wa, c - wa, c + 1, c - 1, B, j, g);
+                this._shape(A, c, c + wa, c - wa, c + 1, c - 1, B, j, g, ox + (ix - 1) * step, oz + (iz - 1) * step);
             }
         }
 
         // Pass C: lakes, and where water stands.
-        const lakes = this._collectLakes(ox - step, oz - step, ox + w * step, oz + w * step);
+        const hyLakes = this._hy !== null && step <= HYDRO_LAKES_STEP;
+        const lakes = this._hy ? this._lakesNear : this._collectLakes(ox - step, oz - step, ox + w * step, oz + w * step);
+        if (this._hy) lakes.length = 0;
         for (let ix = 0; ix < wb; ix++) {
             for (let iz = 0; iz < wb; iz++) {
                 const j = ix * wb + iz;
                 if (!needB[j]) continue;
                 let h = B.h[j];
                 let wl = NO_WATER, state = 0;
-                if (lakes.length) {
+                if (hyLakes) {
+                    h = this._hydroLake(B, j, h);
+                    wl = this._lakeLevel;
+                    state = this._lakeState;
+                } else if (lakes.length) {
                     h = this._applyLakes(ox + (ix - 1) * step, oz + (iz - 1) * step, h, lakes);
                     wl = this._lakeLevel;
                     state = this._lakeState;
                 }
                 // The very highest peaks are squashed toward MAX_HEIGHT rather
                 // than cut flat.
-                if (h > PEAK_SOFT) h = PEAK_SOFT + (MAX_HEIGHT - PEAK_SOFT) * Math.tanh((h - PEAK_SOFT) / (MAX_HEIGHT - PEAK_SOFT));
+                const soft = this._soft, top = this._maxH;
+                if (h > soft) h = soft + (top - soft) * Math.tanh((h - soft) / (top - soft));
                 if (h < MIN_HEIGHT) h = MIN_HEIGHT;
+                // A lake's slope never takes the ground beside a river below its
+                // water — but inside the lake it is the lake's (its water and the
+                // river's meet level, or a step apart with a fall: _finish).
+                if (state !== 1 && h < B.bk[j]) h = B.bk[j];
+                if (wl === NO_WATER && B.L[j] !== NO_WATER && Math.floor(h) < B.L[j]) wl = B.L[j];
                 if (wl === NO_WATER && h < SEA) wl = SEA;
                 B.h[j] = h;
                 R.wl[j] = wl;
@@ -717,6 +1285,7 @@ export class Geography {
                     sel.plateau     = 0.1 * jit.noise2(x / 46 - 9.9, z / 46 + 3.3);
                     sel.weirdness   = 0;
                     sel.island      = 0;
+                    if (this._vary) sel.variant = this._variantAt(bx, bz);
                     biome = this.biomes.select('land', sel);
                 }
                 O.top[o]      = F.top;
@@ -730,6 +1299,12 @@ export class Geography {
                 O.river[o]    = 99;
                 O.dry[o]      = 0;
                 O.plateau[o]  = 0;
+                O.fall[o]     = NO_WATER;
+                O.calm[o]     = 1;
+                O.tunTop[o]   = NO_WATER;
+                O.tunLo[o]    = 0;
+                O.tunWater[o] = NO_WATER;
+                O.caveCap[o]  = 32767;
             }
         }
         return O;
@@ -747,9 +1322,63 @@ export class Geography {
                 const a = (lx + 2) * wa + (lz + 2);
                 const o = lx * w + lz;
                 const h = B.h[j];
-                const top = Math.floor(h);
+                let top = Math.floor(h);
                 const wl = R.wl[j];
                 const water = wl !== NO_WATER && top < wl ? wl : NO_WATER;
+
+                // The water beside: the highest it stands (any), and whether any
+                // stands at another level than this column's own (`calm` not).
+                const own = waterLevelAt(R, j);
+                let besideTop = NO_WATER, calm = 1;
+                for (const k of [j + wb, j - wb, j + 1, j - 1]) {
+                    const lv = waterLevelAt(R, k);
+                    if (lv === NO_WATER) continue;
+                    if (own !== NO_WATER && lv !== own) calm = 0;
+                    if (lv > besideTop) besideTop = lv;
+                }
+                // Dry ground beside water stands at least as high as it — a
+                // river's step down a slope can be steeper than its banks were
+                // made for — and so does the floor of a dry cave beside it.
+                let tTop = B.tTop[j], tLo = B.tLo[j];
+                const tWater = tTop !== NO_WATER && B.tL[j] !== NO_WATER && tLo < B.tL[j] ? B.tL[j] : NO_WATER;
+                if (besideTop !== NO_WATER) {
+                    if (water === NO_WATER && tTop === NO_WATER && top < besideTop) top = besideTop;
+                    if (tTop !== NO_WATER && tWater === NO_WATER && tLo < besideTop) {
+                        tLo = besideTop;
+                        if (tLo >= tTop) tTop = NO_WATER;
+                    }
+                }
+
+                // (worldGen 7) A bank that holds water up: a block higher than it.
+                // Held only level with it, a smooth bank comes down to the water's
+                // edge on one side and to the lower ground on the other, a low
+                // crest under the water's surface, and the surface hung over it in
+                // the air (the user, 2026-12-07: "Water needs to adapt to mesh to
+                // avoid making water surface appear floating over a slope"). So a
+                // bank between water and land lower than it, or beside a river's
+                // step (water at two levels a step apart round it), stands a block
+                // over the higher water: a fall is in a little gorge, and a pool on
+                // a hillside has a rim. (Water and dry ground are each column of
+                // the 3 × 3 round it; a dry one beside water within it will itself
+                // be held up to that water.)
+                if (this.wide && water === NO_WATER && tTop === NO_WATER) {
+                    const lv = this._lv9;
+                    for (let q = 0; q < 9; q++) lv[q] = waterLevelAt(R, j + ((q / 3) | 0) * wb - wb + (q % 3) - 1);
+                    let hi = -1e9, lo = 1e9, low = 1e9;
+                    for (let q = 0; q < 9; q++) {
+                        if (q === 4) continue;
+                        if (lv[q] !== NO_WATER) { if (lv[q] > hi) hi = lv[q]; if (lv[q] < lo) lo = lv[q]; continue; }
+                        const qx = (q / 3) | 0, qz = q % 3;
+                        let t = Math.floor(B.h[j + (qx - 1) * wb + (qz - 1)]);
+                        for (const [ax, az] of [[qx - 1, qz], [qx + 1, qz], [qx, qz - 1], [qx, qz + 1]]) {
+                            if (ax < 0 || ax > 2 || az < 0 || az > 2) continue;
+                            const w2 = lv[ax * 3 + az];
+                            if (w2 !== NO_WATER && w2 > t) t = w2;
+                        }
+                        if (t < low) low = t;
+                    }
+                    if (hi > -1e9 && (hi - lo >= 2 || low < hi) && top < hi + 1) top = hi + 1;
+                }
 
                 const gx = (B.h[j + wb] - B.h[j - wb]) * g, gz = (B.h[j + 1] - B.h[j - 1]) * g;
                 const slope = Math.sqrt(gx * gx + gz * gz);
@@ -767,15 +1396,26 @@ export class Geography {
                 if (wf !== DRY) flags |= COL_NEAR_WET;
                 O.wetFloor[o] = wf;
 
+                // Where water beside stands higher than this column's, this
+                // column holds a fall up to it with a flow on top (RIVER_STEP).
+                O.fall[o] = own !== NO_WATER && besideTop >= own + 2 ? besideTop : NO_WATER;
+                O.calm[o] = calm;
+                O.tunTop[o] = tTop;
+                O.tunLo[o] = tLo;
+                O.tunWater[o] = tTop !== NO_WATER ? tWater : NO_WATER;
+                O.caveCap[o] = B.cc[j];
+                if (tTop !== NO_WATER) flags |= COL_TUNNEL;
+
                 const T = A.T[a];
                 const tEff = T - (top > LAPSE_START ? (top - LAPSE_START) * LAPSE_RATE : 0);
                 const jit = this.n.jitter;
 
                 // Category from the geography; the biome within it from climate.
                 let cat;
+                // (A river through standing water is that water: see STILL_EDGE.)
                 if (R.lake[j] === 1) cat = 'land';
                 else if (water !== NO_WATER) {
-                    if (flags & COL_RIVER) cat = 'river';
+                    if ((flags & COL_RIVER) && !(this.stillRivers && water <= SEA && B.lr[j] < SEA + STILL_EDGE * (0.5 + 0.5 * jit.noise2(x / 9 + 41.3, z / 9 - 17.7)))) cat = 'river';
                     else if (C < 0.03 || A.isl[a] > 0.05) cat = 'ocean';
                     else cat = 'land';
                 } else if ((flags & COL_RIVER) && top <= SEA + 1) cat = 'river';
@@ -787,16 +1427,35 @@ export class Geography {
                 // than b" came out as a polygon with straight sides. Reading
                 // it a little way off — a warp at two scales — winds every
                 // border. The terrain itself keeps the unwarped values.
-                const bx = x + 34 * jit.noise2(x / 120, z / 120) + 10 * jit.noise2(x / 37 + 31.7, z / 37 - 12.2);
-                const bz = z + 34 * jit.noise2(x / 120 + 77.1, z / 120 - 4.4) + 10 * jit.noise2(x / 37 - 50.3, z / 37 + 8.8);
+                let bx, bz;
+                if (this.wide) {
+                    // (Bigger biomes, wider wanderings of their borders; BIOME_SCALE.)
+                    bx = x + 88 * jit.noise2(x / 310, z / 310) + 16 * jit.noise2(x / 64 + 31.7, z / 64 - 12.2);
+                    bz = z + 88 * jit.noise2(x / 310 + 77.1, z / 310 - 4.4) + 16 * jit.noise2(x / 64 - 50.3, z / 64 + 8.8);
+                } else {
+                    bx = x + 34 * jit.noise2(x / 120, z / 120) + 10 * jit.noise2(x / 37 + 31.7, z / 37 - 12.2);
+                    bz = z + 34 * jit.noise2(x / 120 + 77.1, z / 120 - 4.4) + 10 * jit.noise2(x / 37 - 50.3, z / 37 + 8.8);
+                }
                 this._climate(bx, bz);
                 sel.temperature = this._T - (tEff < T ? T - tEff : 0);
                 sel.humidity    = this._H;
-                sel.elevation   = top;
-                sel.slope       = slope;
+                if (this.wide) {
+                    // By the broad lie of the land, and its slope (A.el), not
+                    // every hill's: a biome is not cut into a patch a hilltop.
+                    // Its cooling with height goes by the same lie.
+                    const el = A.el[a];
+                    const ex = (A.el[a + wa] - A.el[a - wa]) * g, ez = (A.el[a + 1] - A.el[a - 1]) * g;
+                    sel.temperature = this._T - (el > LAPSE_START ? (el - LAPSE_START) * LAPSE_RATE : 0);
+                    sel.elevation = el < top ? el + 0.25 * (top - el) : el;
+                    sel.slope = Math.sqrt(ex * ex + ez * ez);
+                } else {
+                    sel.elevation = top;
+                    sel.slope     = slope;
+                }
                 sel.plateau     = A.pl[a] + 0.1 * jit.noise2(x / 46 - 9.9, z / 46 + 3.3);
                 sel.weirdness   = A.wd[a];
                 sel.island      = A.isl[a];
+                if (this._vary) sel.variant = this._variantAt(bx, bz);
 
                 O.top[o]   = top;
                 O.water[o] = water;

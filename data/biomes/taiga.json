@@ -1,5 +1,6 @@
 {
   "name": "TAIGA",
+  "slot": 24,
   "category": "land",
   "temperature": 0.25,
   "humidity": 0.55,

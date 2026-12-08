@@ -1,0 +1,9 @@
+{
+  "id": "cherry_branch_4",
+  "name": "Cherry Thick Branch",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

@@ -1,0 +1,8 @@
+{
+  "id": "travertine",
+  "name": "Travertine",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "icon": "data/textures/blocks/Travertine.png"
+}

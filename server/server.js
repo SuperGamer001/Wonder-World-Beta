@@ -17,6 +17,12 @@
  *   GET  /api/settings            get global player settings
  *   PUT  /api/settings            update global player settings
  *   GET  /api/data/manifest       list all data JSON files by category
+ *   GET  /api/gamepacks           the GamePacks this machine has (see server/gamepacks.js)
+ *   GET  /api/gamepacks/:id       one, whole: what it says of itself, its definitions, its files
+ *   GET  /api/gamepacks/:id/file/<path>   one of its files
+ *   GET  /api/gamepacks/:id/blob/:hash    … by its fingerprint, as it goes to an online guest (gzipped if smaller)
+ *   POST /api/gamepacks/import    take in a pack (.zip); DEL /api/gamepacks/:id  delete one the player added
+ *   POST /api/gamepacks/open      open the folder the player's packs are in (desktop app)
  *   POST /api/lan/open | close    let players on the network into a world (see *On the network*)
  *   GET  /api/lan/status | games | info
  *   GET  /api/worlds/:id/pending-edits   blocks changed in chunks this game never had loaded
@@ -61,10 +67,13 @@ import crypto         from 'crypto';
 import os             from 'os';
 import dgram          from 'dgram';
 import { MultiplayerHub } from './multiplayer.js';
+import { createPackStore } from './gamepacks.js';
+import { mediaStatus, watchMedia } from './mediaWatch.js';
+import { cleanPackList, mimeOf } from '../src/scripts/engine/GamePackData.js';
 // Single source of truth for chunk dimensions — keeps the binary save/load
 // format byte-for-byte identical to the client. If CHUNK_SIZE_Y changes on the
 // client, the server picks it up automatically (no stale hardcoded volume).
-import { CHUNK_VOLUME, CHUNK_SIZE_Y, WORLD_MIN_Y, WORLD_FORMAT } from '../src/scripts/engine/ChunkData.js';
+import { CHUNK_VOLUME, CHUNK_SIZE_Y, WORLD_MIN_Y, WORLD_FORMAT, OLD_HEIGHT } from '../src/scripts/engine/ChunkData.js';
 
 const __dirname    = path.dirname(fileURLToPath(import.meta.url));
 const ROOT         = path.join(__dirname, '..');
@@ -121,13 +130,34 @@ const GENTLE_RADIUS_MAX = 10;
 // unexplored land still matches explored land: worlds without the field
 // predate the current generator and use workers/legacy/. Bump this — and keep
 // the previous generator as legacy — when a change would alter the terrain of
-// existing worlds.
-const WORLD_GEN = 2;
+// existing worlds. 3: rivers that come down from the hills and through
+// mountains, and trees of branches (worldGen 2 is frozen in legacy/v2/).
+// 4: ten more biomes, which worlds of 3 go on without (Biomes.js biomesOf).
+// 5: lake floors that only go down toward the middle (Geography lakeBowls).
+// 6: rivers and lakes of a drainage network: the water only runs down (Hydrology.js).
+// 7: bigger biomes and fewer, gentler mountains (Geography BIOME_SCALE, WIDE).
+const WORLD_GEN = 7;
 
 const gzip   = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
+// How hard a region file is compressed. The default (6) took 126 ms for a
+// region of 640-high chunks, and a region is written whole every second or so
+// while new land comes in (ChunkManager.saveSome); 4 takes 46 ms, for a file
+// about a tenth bigger.
+const REGION_GZIP = { level: 4 };
 
 fs.mkdirSync(WORLDS_DIR, { recursive: true });
+
+// The GamePacks: the game's own (gamepacks/, shipped with it) and the player's
+// (user/gamepacks/, where Import GamePack puts them). A world names the ones it
+// uses ("packs" in its world.json); see server/gamepacks.js.
+const packs = createPackStore({
+    builtinDir: path.join(ROOT, 'gamepacks'),
+    userDir: path.join(DATA_ROOT, 'user', 'gamepacks'),
+    baseDataDir: path.join(ROOT, 'data'),
+});
+/** A world's list of packs as it is kept: ids of packs this machine has, in order. */
+const worldPacks = (raw) => cleanPackList(raw).filter(id => packs.has(id));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -255,18 +285,45 @@ function _cacheDropWorld(id) {
 }
 
 // ── Region file format ────────────────────────────────────────────────────────
-// v2 is a flat binary blob, gzipped:
-//   "WWR2" | count:u16 | per chunk: lx:u8 lz:u8 palLen:u16 palette:u16* indices:u8*CHUNK_VOLUME
-//
-// The original format was JSON with base64-encoded indices, which inflated the
-// payload by a third and made every read a multi-megabyte string parse. Old
-// files are still read transparently and are rewritten as v2 on the next save.
-const REGION_MAGIC = 'WWR2';
+// v3 is a flat binary blob, gzipped, that says how tall its chunks are:
+//   "WWR3" | height:u16 | count:u16 | per chunk: lx:u8 lz:u8 palLen:u16 palette:u16* indices:u8*(16·height·16)
+// v2 ("WWR2", no height) was the same at the height the world had then,
+// OLD_HEIGHT (448); the original format was JSON with base64-encoded indices.
+// Both are still read, a chunk of another height laid out again at this
+// build's (relayoutChunk: the world got taller on 2026-12-05, its bottom where
+// it was), and the file is rewritten as v3 on the next save.
+const REGION_MAGIC = 'WWR3', REGION_MAGIC_V2 = 'WWR2';
+
+/**
+ * A chunk's palette slots laid out `height` levels tall, as this build lays
+ * them out (CHUNK_SIZE_Y): each z slice copied, and the levels above (or a
+ * taller chunk's top cut off) air — AIR's own slot, which is put in the
+ * palette if it is not there. Returns { palette, indices }, or null when it
+ * cannot be (no room in the palette for air).
+ */
+function relayoutChunk(palette, indices, height) {
+    if (height === CHUNK_SIZE_Y && indices.length === CHUNK_VOLUME) return { palette, indices };
+    if (indices.length !== 16 * height * 16) return null;
+    let air = palette.indexOf(0);
+    const pal = palette.slice();
+    if (air < 0) { if (pal.length >= 256) return null; air = pal.length; pal.push(0); }
+    const out = Buffer.alloc(CHUNK_VOLUME, air);
+    const keep = Math.min(height, CHUNK_SIZE_Y) * 16;
+    for (let z = 0; z < 16; z++) {
+        const from = z * height * 16, to = z * CHUNK_SIZE_Y * 16;
+        indices.copy ? indices.copy(out, to, from, from + keep) : out.set(indices.subarray(from, from + keep), to);
+    }
+    return { palette: pal, indices: out };
+}
 
 function _decodeRegion(raw) {
-    if (raw.length >= 4 && raw.toString('latin1', 0, 4) === REGION_MAGIC) {
+    const magic = raw.length >= 4 ? raw.toString('latin1', 0, 4) : '';
+    if (magic === REGION_MAGIC || magic === REGION_MAGIC_V2) {
         const entries = {};
         let o = 4;
+        let height = OLD_HEIGHT;
+        if (magic === REGION_MAGIC) { height = raw.readUInt16LE(o); o += 2; }
+        const volume = 16 * height * 16;
         const count = raw.readUInt16LE(o); o += 2;
         for (let i = 0; i < count; i++) {
             const lx = raw.readUInt8(o); o += 1;
@@ -274,32 +331,33 @@ function _decodeRegion(raw) {
             const palLen = raw.readUInt16LE(o); o += 2;
             const palette = new Array(palLen);
             for (let p = 0; p < palLen; p++) { palette[p] = raw.readUInt16LE(o); o += 2; }
-            const indices = raw.subarray(o, o + CHUNK_VOLUME); o += CHUNK_VOLUME;
-            entries[`${lx},${lz}`] = { palette, indices };
+            const indices = raw.subarray(o, o + volume); o += volume;
+            const chunk = relayoutChunk(palette, indices, height);
+            if (chunk) entries[`${lx},${lz}`] = chunk;
         }
         return entries;
     }
 
-    // Legacy JSON form: { "lx,lz": { palette: [...], indices: "<base64>" } }
+    // Legacy JSON form: { "lx,lz": { palette: [...], indices: "<base64>" } }, at the old height.
     const obj = JSON.parse(raw.toString('utf8'));
     const entries = {};
     for (const [k, v] of Object.entries(obj)) {
-        entries[k] = {
-            palette: Array.isArray(v.palette) ? v.palette : Array.from(v.palette ?? []),
-            indices: Buffer.from(v.indices, 'base64'),
-        };
+        const palette = Array.isArray(v.palette) ? v.palette : Array.from(v.palette ?? []);
+        const indices = Buffer.from(v.indices, 'base64');
+        entries[k] = relayoutChunk(palette, indices, indices.length === CHUNK_VOLUME ? CHUNK_SIZE_Y : OLD_HEIGHT) ?? { palette, indices };
     }
     return entries;
 }
 
 function _encodeRegion(entries) {
     const keys = Object.keys(entries);
-    let size = 4 + 2;
+    let size = 4 + 2 + 2;
     for (const k of keys) size += 1 + 1 + 2 + entries[k].palette.length * 2 + CHUNK_VOLUME;
 
     const buf = Buffer.allocUnsafe(size);
     buf.write(REGION_MAGIC, 0, 'latin1');
     let o = 4;
+    buf.writeUInt16LE(CHUNK_SIZE_Y, o); o += 2;
     buf.writeUInt16LE(keys.length, o); o += 2;
     for (const k of keys) {
         const [lx, lz] = k.split(',').map(Number);
@@ -324,7 +382,9 @@ async function readRegion(id, rx, rz) {
     const p = regionPath(id, rx, rz);
     if (!fs.existsSync(p)) return {};
     try {
-        const raw = await gunzip(fs.readFileSync(p));
+        // Read and written without holding up the server (in the desktop app
+        // its loop is the window's too): a region file is a megabyte or two.
+        const raw = await gunzip(await fs.promises.readFile(p));
         const entries = _decodeRegion(raw);
         _cachePut(id, rx, rz, entries);
         return entries;
@@ -337,13 +397,13 @@ async function readRegion(id, rx, rz) {
 async function writeRegion(id, rx, rz, data) {
     fs.mkdirSync(regionsDir(id), { recursive: true });
     _cachePut(id, rx, rz, data);
-    const compressed = await gzip(_encodeRegion(data));
+    const compressed = await gzip(_encodeRegion(data), REGION_GZIP);
     // Write to a temp file then rename so a concurrent read never sees a partial
     // (and therefore corrupt / "empty") region file.
     const dst = regionPath(id, rx, rz);
     const tmp = `${dst}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, compressed);
-    fs.renameSync(tmp, dst);
+    await fs.promises.writeFile(tmp, compressed);
+    await fs.promises.rename(tmp, dst);
 }
 
 async function getChunkFromRegion(id, cx, cz) {
@@ -415,7 +475,10 @@ app.use((req, res, next) => {
     try { p = decodeURIComponent(req.path); } catch { return res.status(400).end(); }
     if (!lan.worldId || p.includes('..') || p.includes('\\') || p.includes('\0')) return res.status(403).json({ error: 'Not open' });
     const world = `/api/worlds/${lan.worldId}`, get = req.method === 'GET', put = req.method === 'PUT';
+    // The GamePacks the open world uses, and their files: a guest downloads them to play in it (and nothing of any other pack).
+    const pack = get && /^\/api\/gamepacks\/([^/]+)(?:\/file\/.+)?$/.exec(p);
     const ok =
+        (pack && (readMeta(lan.worldId)?.packs ?? []).includes(pack[1])) ||
         (get && (p === '/' || GUEST_FILES.test(p) || GUEST_DIRS.test(p))) ||
         (get && ['/api/data/manifest', '/api/data/bundle', '/api/lan/info', '/api/settings', '/api/update-status', '/api/online/config', world, `${world}/far-edits`].includes(p)) ||
         ((get || put) && p === `${world}/player-state` && typeof req.query.player === 'string' && req.query.player.length > 0) ||
@@ -467,7 +530,7 @@ function cleanFlat(raw) {
 
 // Create world
 app.post('/api/worlds', (req, res) => {
-    const { name = 'New World', seed, gameMode = 'SURVIVAL', difficulty = 'NORMAL', worldType, flat } = req.body ?? {};
+    const { name = 'New World', seed, gameMode = 'SURVIVAL', difficulty = 'NORMAL', worldType, flat, packs: withPacks } = req.body ?? {};
     const id  = crypto.randomUUID();
     const now = Date.now();
     const meta = {
@@ -490,6 +553,9 @@ app.post('/api/worlds', (req, res) => {
     // when the world is made, like its seed — the land already generated
     // would not match anything else.
     if (worldType === 'flat') { meta.worldType = 'flat'; meta.flat = cleanFlat(flat); }
+    // The GamePacks it is played with, the first with the last word.
+    const usePacks = worldPacks(withPacks);
+    if (usePacks.length) meta.packs = usePacks;
     fs.mkdirSync(worldDir(id), { recursive: true });
     writeMeta(id, meta);
     res.status(201).json(meta);
@@ -623,7 +689,10 @@ async function scanWorldFile(buf) {
     let world;
     try { world = JSON.parse(metaFile.data.toString('utf8')); } catch { return bad('The world\'s description (world.json) cannot be read.'); }
     if (!world || typeof world !== 'object' || !Number.isFinite(Number(world.seed))) return bad('The world\'s description (world.json) is not a world\'s.');
-    if ((world.format ?? WORLD_FORMAT) !== WORLD_FORMAT || (world.worldHeight ?? CHUNK_SIZE_Y) !== CHUNK_SIZE_Y || (world.worldMinY ?? WORLD_MIN_Y) !== WORLD_MIN_Y) {
+    const current = (world.format ?? WORLD_FORMAT) === WORLD_FORMAT && (world.worldHeight ?? CHUNK_SIZE_Y) === CHUNK_SIZE_Y;
+    // (A world from before the world got taller, format 2 at OLD_HEIGHT: its land is laid out again as it is read.)
+    const older = world.format === 2 && (world.worldHeight ?? OLD_HEIGHT) === OLD_HEIGHT;
+    if (!(current || older) || (world.worldMinY ?? WORLD_MIN_Y) !== WORLD_MIN_Y) {
         return bad('This world was made by a version of the game whose worlds are a different height, and cannot be opened by this one.');
     }
     for (const e of entries) {
@@ -746,13 +815,30 @@ app.get('/api/worlds/:id/player-state', (req, res) => {
 app.put('/api/worlds/:id/settings', (req, res) => {
     const meta = readMeta(req.params.id);
     if (!meta) return res.status(404).json({ error: 'Not found' });
-    const { gameMode, difficulty, terrainStyle, gentleRadius, daylightCycle, weather, ops, pvp } = req.body ?? {};
+    const { name, gameMode, difficulty, terrainStyle, gentleRadius, daylightCycle, weatherCycle, weather, jump, ops, pvp, packs: withPacks } = req.body ?? {};
+    // Its name (World Settings): as a new world's is, up to 40 characters, never empty.
+    if (typeof name === 'string') {
+        const clean = name.replace(/[ -]/g, '').trim().slice(0, 40);
+        if (clean) meta.name = clean;
+    }
     if (gameMode && ['SURVIVAL','CREATIVE','SPECTATOR'].includes(gameMode)) meta.gameMode = gameMode;
     if (difficulty && ['PEACEFUL','EASY','NORMAL','HARD'].includes(difficulty)) meta.difficulty = difficulty;
     // Time and weather. `weather` is 'dynamic' or a weather type id held fixed;
     // the client ignores ids it does not know, so only the shape is checked here.
     if (typeof daylightCycle === 'boolean') meta.daylightCycle = daylightCycle;
     if (typeof weather === 'string' && /^[a-z_]{2,32}$/.test(weather)) meta.weather = weather;
+    // Weather Cycle (on: the weather changes by itself). Once it is said, a
+    // weather held from before it is no longer held.
+    if (typeof weatherCycle === 'boolean') { meta.weatherCycle = weatherCycle; meta.weather = 'dynamic'; }
+    // A time and a weather to jump to the next time the world is played (World
+    // Settings in the list of worlds); null when that has been done.
+    if (jump === null) delete meta.jump;
+    else if (jump && typeof jump === 'object') {
+        const j = {};
+        if (Number.isFinite(jump.hours) && jump.hours >= 0 && jump.hours <= 24) j.hours = jump.hours;
+        if (typeof jump.weather === 'string' && /^[a-z_]{2,32}$/.test(jump.weather)) j.weather = jump.weather;
+        if (Object.keys(j).length) meta.jump = j; else delete meta.jump;
+    }
     // Who has operator status besides the owner: each by the key of who they
     // are (world.js: *Who a player is*), with the name they had when it was given.
     if (Array.isArray(ops)) {
@@ -762,6 +848,11 @@ app.put('/api/worlds/:id/settings', (req, res) => {
     }
     // Whether players can hurt each other.
     if (typeof pvp === 'boolean') meta.pvp = pvp;
+    // The GamePacks it is played with (taken in the next time it loads). A pack this machine no longer has stays on the list.
+    if (Array.isArray(withPacks)) {
+        const next = cleanPackList(withPacks).filter(id => packs.has(id) || (meta.packs ?? []).includes(id));
+        if (next.length) meta.packs = next; else delete meta.packs;
+    }
     // Hidden — no UI sends this. Takes effect the next time the world loads.
     if (TERRAIN_STYLES.includes(terrainStyle)) meta.terrainStyle = terrainStyle;
     if (Number.isInteger(gentleRadius) && gentleRadius >= 0 && gentleRadius <= GENTLE_RADIUS_MAX) meta.gentleRadius = gentleRadius;
@@ -807,8 +898,20 @@ function pendingEditsPath(id) { return path.join(worldDir(id), 'pending-edits.js
 
 app.get('/api/worlds/:id/pending-edits', (req, res) => {
     if (!readMeta(req.params.id)) return res.status(404).json({ error: 'Not found' });
-    try { res.json(JSON.parse(fs.readFileSync(pendingEditsPath(req.params.id), 'utf8'))); }
-    catch { res.json({}); }
+    let kept;
+    try { kept = JSON.parse(fs.readFileSync(pendingEditsPath(req.params.id), 'utf8')); }
+    catch { return res.json({}); }
+    // A file written before the world got taller has no height: its indices are at OLD_HEIGHT.
+    const height = Number.isInteger(kept?.height) ? kept.height : OLD_HEIGHT;
+    delete kept.height;
+    if (height !== CHUNK_SIZE_Y) {
+        for (const [key, list] of Object.entries(kept)) {
+            if (!Array.isArray(list)) { delete kept[key]; continue; }
+            kept[key] = list.filter(e => Array.isArray(e) && Number.isInteger(e[0]) && e[0] >= 0 && Math.floor(e[0] / (16 * height)) < 16)
+                .map(([i, id]) => [(i & 15) + ((i >> 4) % height) * 16 + Math.floor(i / (16 * height)) * 16 * CHUNK_SIZE_Y, id]);
+        }
+    }
+    res.json(kept);
 });
 
 app.put('/api/worlds/:id/pending-edits', (req, res) => {
@@ -827,7 +930,7 @@ app.put('/api/worlds/:id/pending-edits', (req, res) => {
     }
     const file = pendingEditsPath(req.params.id);
     if (chunks === 0) { try { fs.rmSync(file, { force: true }); } catch { /* nothing kept */ } }
-    else fs.writeFileSync(file, JSON.stringify(out));
+    else fs.writeFileSync(file, JSON.stringify({ height: CHUNK_SIZE_Y, ...out }));
     res.json({ ok: true });
 });
 
@@ -982,16 +1085,44 @@ function writeProfiles(change) {
     fs.writeFileSync(SETTINGS_PATH, JSON.stringify(cur, null, 2));
     return cur.profiles;
 }
+// A player's looks (the Character screen's slots): a look is a plain object of
+// choices — each a number, a short string or true/false, at most 96 of them —
+// and its picture a small image, as a data URL.
+const SKIN_SLOTS = 10;
+const cleanLook = (v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    const out = {};
+    for (const [k, x] of Object.entries(v).slice(0, 96)) {
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(k)) continue;
+        if (typeof x === 'number' && Number.isFinite(x)) out[k] = x;
+        else if (typeof x === 'string' && x.length <= 40) out[k] = x;
+        else if (typeof x === 'boolean') out[k] = x;
+    }
+    return Object.keys(out).length ? out : null;
+};
+const cleanPic = (v) => typeof v === 'string' && v.length <= 90000 && /^data:image\/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : null;
+
 app.post('/api/profiles', (req, res) => {
     const name = String(req.body?.name ?? '').replace(/[^A-Za-z0-9 ._'-]/g, '').trim().slice(0, 16);
     if (!name) return res.status(400).json({ error: 'A name is needed' });
     const skin = req.body?.skin && typeof req.body.skin === 'object' ? req.body.skin : null;
     // A name the page made up a code for before it could ask (it keeps that one).
     const code = PROFILE_CODE.test(req.body?.code ?? '') ? req.body.code : null;
+    // Its looks: SKIN_SLOTS of them, each a look or nothing, which one is worn, and a small picture of each.
+    const slots = Array.isArray(req.body?.slots)
+        ? Array.from({ length: SKIN_SLOTS }, (_, i) => cleanLook(req.body.slots[i])) : undefined;
+    const slot = Number.isInteger(req.body?.slot) && req.body.slot >= 0 && req.body.slot < SKIN_SLOTS ? req.body.slot : undefined;
+    const pics = Array.isArray(req.body?.pics)
+        ? Array.from({ length: SKIN_SLOTS }, (_, i) => cleanPic(req.body.pics[i])) : undefined;
     res.json(writeProfiles((list) => {
-        const p = list.find(q => q.name === name);
+        let p = list.find(q => q.name === name);
         if (p) { if (skin) p.skin = skin; if (code && !PROFILE_CODE.test(p.code ?? '')) p.code = code; }
-        else if (list.length < 32) list.push({ name, skin, code });
+        else if (list.length < 32) list.push(p = { name, skin, code });
+        if (p) {
+            if (slots) p.slots = slots;
+            if (slot !== undefined) p.slot = slot;
+            if (pics) p.pics = pics;
+        }
         return list;
     }));
 });
@@ -1086,6 +1217,23 @@ export function setUpdateHandlers({ onCheck, onInstall }) {
 }
 
 app.get('/api/update-status', (_req, res) => res.json(_updateState));
+
+// How the page starts: with the first screen ("Press any button to Play", over
+// the place behind the menus seen from far off) unless WW_SPLASH=0 — the tools
+// and tests that open the page set that, to go straight to the title.
+app.get('/api/app-config', (_req, res) => res.json({ splash: process.env.WW_SPLASH !== '0' }));
+
+// Whether other media is playing on this machine (a video, a music app): the
+// menu music makes way for it. See server/mediaWatch.js. Not for guests.
+app.get('/api/media-status', (_req, res) => res.json(mediaStatus()));
+// … and as it changes, the moment it does (server-sent events: a line `data: <status>` each time).
+app.get('/api/media-events', (req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+    res.write('retry: 3000\n\n');
+    const stop = watchMedia((s) => res.write(`data: ${JSON.stringify(s)}\n\n`));
+    const beat = setInterval(() => res.write(': still here\n\n'), 20000);      // nothing in between closes an idle line
+    req.on('close', () => { clearInterval(beat); stop(); });
+});
 
 // What this version added and fixed: ReleaseNotes.txt, beside the game, as it
 // is written (a little Markdown: "# title", "### section", "- item",
@@ -1203,6 +1351,47 @@ app.get('/api/data/bundle', (_req, res) => {
         }
     }
     res.json(out);
+});
+
+// ── GamePacks ─────────────────────────────────────────────────────────────────
+// (server/gamepacks.js finds and checks them.) A guest from the network may
+// read the packs of the world that is open, and nothing else here: the
+// middleware at the top of the app.
+
+app.get('/api/gamepacks', (_req, res) => res.json(packs.list()));
+app.get('/api/gamepacks/:id', (req, res) => {
+    const p = packs.describe(req.params.id);
+    if (!p) return res.status(404).json({ error: 'Not found' });
+    res.json(p);
+});
+app.get('/api/gamepacks/:id/file/*', (req, res) => {
+    const abs = packs.filePath(req.params.id, req.params[0]);
+    if (!abs) return res.status(404).end();
+    // Pictures and sounds only (GamePackData.PACK_FILE), as what they are, and never taken for anything else.
+    res.sendFile(abs, { headers: { 'Content-Type': mimeOf(abs), 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' } });
+});
+app.get('/api/gamepacks/:id/blob/:hash', (req, res) => {
+    if (req.lan || !/^[0-9a-f]{64}$/.test(req.params.hash)) return res.status(404).end();
+    let b = null;
+    try { b = packs.blob(req.params.id, req.params.hash); } catch { b = null; }
+    if (!b) return res.status(404).end();
+    res.set({ 'Content-Type': 'application/octet-stream', 'X-WW-Gzip': b.z ? '1' : '0', 'Cache-Control': 'no-store' }).send(b.data);
+});
+app.post('/api/gamepacks/import', express.raw({ type: 'application/octet-stream', limit: '300mb' }), (req, res) => {
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: 'No file was sent.' });
+    try {
+        const r = packs.install(req.body, String(req.query.name ?? ''));
+        res.json({ ...r, pack: packs.list().find(p => p.id === r.id) ?? null });
+    } catch (e) { res.status(400).json({ error: `That GamePack could not be added: ${String(e?.message ?? e)}.` }); }
+});
+app.delete('/api/gamepacks/:id', (req, res) => {
+    if (!packs.remove(req.params.id)) return res.status(404).json({ error: 'Not a GamePack you added.' });
+    res.json({ ok: true });
+});
+app.post('/api/gamepacks/open', async (_req, res) => {
+    if (!_openFolder) return res.json({ opened: false, dir: packs.userDir });
+    try { await _openFolder(packs.userDir); res.json({ opened: true, dir: packs.userDir }); }
+    catch { res.json({ opened: false, dir: packs.userDir }); }
 });
 
 // ── Multiplayer and the network ───────────────────────────────────────────────
@@ -1419,15 +1608,45 @@ function _recordSavedChunks(worldId, keys) {
     if (!set) { set = new Set(); _manifestCache.set(worldId, set); }
     let added = false;
     for (const k of keys) if (!set.has(k)) { set.add(k); added = true; }
-    if (!added) return;
-    try {
-        fs.writeFileSync(indexPath(worldId), JSON.stringify([...set]));
-    } catch (err) {
-        // Non-fatal: a missing index just means the next open rebuilds it by
-        // scanning, which is correct, only slower.
-        console.warn('[server] could not write chunk index:', err?.message ?? err);
-    }
+    if (added) _writeIndex(worldId);
 }
+
+// The index is written without holding up the server (in the desktop app it
+// shares a process with the window), one write at a time per world, the last
+// with every key added meanwhile. It was written synchronously after every
+// save that added a key — every second while new land came in, the whole list
+// of every chunk ever saved.
+const _indexWrites = new Map();      // worldId → { again }: a write in progress, and whether another is wanted after it
+function _writeIndex(worldId) {
+    const w = _indexWrites.get(worldId);
+    if (w) { w.again = true; return; }
+    const state = { again: false };
+    _indexWrites.set(worldId, state);
+    (async () => {
+        do {
+            state.again = false;
+            const set = _manifestCache.get(worldId);
+            if (!set || !fs.existsSync(worldDir(worldId))) break;
+            const dst = indexPath(worldId), tmp = `${dst}.${process.pid}.tmp`;
+            try {
+                await fs.promises.writeFile(tmp, JSON.stringify([...set]));
+                await fs.promises.rename(tmp, dst);
+            } catch (err) {
+                // Non-fatal: a missing index just means the next open rebuilds it by
+                // scanning, which is correct, only slower.
+                console.warn('[server] could not write chunk index:', err?.message ?? err);
+            }
+        } while (state.again);
+        _indexWrites.delete(worldId);
+    })();
+}
+// A write cut off by the process ending is made whole, at once.
+process.on('exit', () => {
+    for (const worldId of _indexWrites.keys()) {
+        const set = _manifestCache.get(worldId);
+        try { if (set && fs.existsSync(worldDir(worldId))) fs.writeFileSync(indexPath(worldId), JSON.stringify([...set])); } catch { /* the next open scans */ }
+    }
+});
 
 async function buildManifest(worldId) {
     const cached = _manifestCache.get(worldId);

@@ -1,0 +1,25 @@
+{
+  "id": 1192,
+  "name": "BIRCH_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.85,
+    0.83,
+    0.78
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "birch_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Birch_Log_Top.png",
+    "side": "Birch_Log.png",
+    "bottom": "Birch_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

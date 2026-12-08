@@ -25,5 +25,10 @@
     "side": "Birch_Log.png",
     "bottom": "Birch_Log_Top.png"
   },
-  "flammable": 15
+  "flammable": 15,
+  "model": "branch",
+  "shape": {
+    "r": 7
+  },
+  "sound": "wood"
 }

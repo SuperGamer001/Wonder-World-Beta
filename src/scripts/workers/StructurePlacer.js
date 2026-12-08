@@ -40,7 +40,7 @@ const N = CHUNK_SIZE;
 const SZ = N * CHUNK_SIZE_Y;
 
 const VEG_CELL  = 5;      // one plant per cell at most
-const VEG_REACH = 5;      // widest a plant reaches from its root, in blocks
+const VEG_REACH = 6;      // widest a plant reaches from its root, in blocks
 const BUILD_CELL  = 48;
 const BUILD_REACH = 10;
 const VARIANTS = 8;       // prebuilt shapes per type
@@ -50,7 +50,8 @@ const VARIANTS = 8;       // prebuilt shapes per type
 const INTO_AIR = 0, OVER_LEAVES = 1, OVER_GROUND = 2;
 
 // Ground a plant can root in.
-const SOIL = ['GRASS', 'DIRT', 'PODZOL', 'COARSE_DIRT', 'SNOW_DIRT', 'DRY_GRASS', 'MOSS', 'MUD', 'MYCELIUM'];
+const SOIL = ['GRASS', 'DIRT', 'PODZOL', 'COARSE_DIRT', 'SNOW_DIRT', 'DRY_GRASS', 'MOSS', 'MUD', 'MYCELIUM',
+    'PEAT', 'LOESS', 'RED_EARTH', 'SILT'];        // (the last four: worldGen 5's ground)
 const SAND = ['SAND', 'RED_SAND'];
 
 // ── Small deterministic RNG for building variants ────────────────────────────
@@ -66,16 +67,78 @@ function rngFor(seed) {
 
 /** Collects blocks; a later block at the same spot replaces an earlier one. */
 class Shape {
-    constructor() { this.map = new Map(); }
+    constructor() { this.map = new Map(); this.thick = new Map(); }
     set(dx, dy, dz, id, rule) {
         if (id == null) return;
         this.map.set(`${dx},${dy},${dz}`, [dx, dy, dz, id, rule]);
     }
     leaf(dx, dy, dz, id) {
+        if (Math.abs(dx) > VEG_REACH || Math.abs(dz) > VEG_REACH) return;
         const k = `${dx},${dy},${dz}`;
         if (!this.map.has(k)) this.map.set(k, [dx, dy, dz, id, INTO_AIR]);
     }
+    /** Wood `r` sixteenths thick: where two branches meet, the thicker stays. */
+    wood(dx, dy, dz, id, r) {
+        if (Math.abs(dx) > VEG_REACH || Math.abs(dz) > VEG_REACH) return;
+        const k = `${dx},${dy},${dz}`;
+        if ((this.thick.get(k) ?? 0) >= r) return;
+        this.thick.set(k, r);
+        this.map.set(k, [dx, dy, dz, id, OVER_LEAVES]);
+    }
     list() { return Int32Array.from([...this.map.values()].flat()); }
+}
+
+// ── Trees of branches ────────────────────────────────────────────────────────
+// A tree is wood that reaches out to the wood beside it (BlockShapes 'branch'),
+// from a twig (r 1) to a trunk (r 7, the log), so a limb is a run of blocks
+// each beside the last — never across a corner, where two blocks of wood do
+// not join — growing thinner toward its end, with leaves round its tip.
+
+/** Which wood: its blocks by thickness, [_, r1 … r6, the log]. */
+const TREE_WOODS = ['OAK', 'SPRUCE', 'BIRCH', 'JUNGLE', 'ACACIA', 'DARK_OAK', 'WILLOW', 'CHERRY'];
+const LOG_OF = { OAK: 'WOOD', SPRUCE: 'SPRUCE_LOG', BIRCH: 'BIRCH_LOG' };
+const LEAVES_OF = { OAK: 'LEAVES' };
+
+/**
+ * A limb of `wood` from (x0, y0, z0) to (x1, y1, z1), blocks from the root
+ * (the ends may fall between blocks), r0 thick at its start and r1 at its end:
+ * a step at a time along whichever axis has fallen furthest behind, so every
+ * block is beside the one before. Returns its blocks, [x, y, z, r] each.
+ */
+function limb(s, b, wood, x0, y0, z0, x1, y1, z1, r0, r1) {
+    let x = Math.round(x0), y = Math.round(y0), z = Math.round(z0);
+    const X = Math.round(x1), Y = Math.round(y1), Z = Math.round(z1);
+    const ax = Math.abs(X - x), ay = Math.abs(Y - y), az = Math.abs(Z - z), n = ax + ay + az;
+    const sx = Math.sign(X - x), sy = Math.sign(Y - y), sz = Math.sign(Z - z);
+    const out = [];
+    let dx = 0, dy = 0, dz = 0;
+    for (let k = 0; ; k++) {
+        const r = Math.max(1, Math.min(7, Math.round(r0 + (r1 - r0) * (n ? k / n : 0))));
+        s.wood(x, y, z, b.WOOD_OF[wood][r], r);
+        out.push([x, y, z, r]);
+        if (k === n) break;
+        // The axis whose share of the way is least done (ties: up first, so a limb rises before it reaches).
+        const fx = ax ? (dx + 0.5) / ax : 2, fy = ay ? (dy + 0.5) / ay : 2, fz = az ? (dz + 0.5) / az : 2;
+        if (fy <= fx && fy <= fz) { y += sy; dy++; }
+        else if (fx <= fz) { x += sx; dx++; }
+        else { z += sz; dz++; }
+    }
+    return out;
+}
+
+/** A trunk straight up from (x, 0, z), `h` blocks, r0 thick at its foot and r1 at its top. */
+function stem(s, b, wood, h, r0, r1, x = 0, z = 0) {
+    for (let y = 0; y < h; y++) {
+        const r = Math.max(1, Math.min(7, Math.round(r0 + (r1 - r0) * (h > 1 ? y / (h - 1) : 0))));
+        s.wood(x, y, z, b.WOOD_OF[wood][r], r);
+    }
+}
+
+/** A limb out from (x, y, z) at `ang` round the trunk, `len` out and `rise` up; returns its tip. */
+function bough(s, b, wood, x, y, z, ang, len, rise, r0, r1) {
+    const ex = x + Math.cos(ang) * len, ez = z + Math.sin(ang) * len, ey = y + rise;
+    limb(s, b, wood, x, y, z, ex, ey, ez, r0, r1);
+    return [ex, ey, ez];
 }
 
 function disk(s, cy, r, id, rng, ragged = 0.35) {
@@ -106,101 +169,189 @@ function trunk(s, h, id, dx = 0, dz = 0) {
     for (let y = 0; y < h; y++) s.set(dx, y, dz, id, OVER_LEAVES);
 }
 
+/** A level ring of block `id` at height y, r across from (cx, cz), its rim ragged by `ragged`. */
+function ring(s, cx, y, cz, r, id, rng, ragged = 0.3, rule = OVER_GROUND) {
+    const R = Math.ceil(r);
+    for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
+        const d = dx * dx + dz * dz;
+        if (d > r * r + 0.3 || (d > (r - 1) * (r - 1) && rng() < ragged)) continue;
+        if (Math.abs(cx + dx) > VEG_REACH || Math.abs(cz + dz) > VEG_REACH) continue;
+        s.set(cx + dx, y, cz + dz, id, rule);
+    }
+}
+
+/** A rock half sunk in the ground, of block `id`. */
+function rock(rng, b, id) {
+    const s = new Shape(), r = 1.2 + rng() * 1.1;
+    blob(s, 0, Math.floor(r * 0.4) - 1, 0, r, r * 0.8, r * (0.8 + rng() * 0.4), id, rng, OVER_GROUND);
+    return s;
+}
+
+// The angles of n limbs round a trunk, evenly spread from a random start, each a little off.
+const spread = (rng, n) => { const a0 = rng() * Math.PI * 2; return Array.from({ length: n }, (_, i) => a0 + (i / n) * Math.PI * 2 + (rng() - 0.5) * 0.7); };
+
 const BUILDERS = {
+    // A trunk that thins as it goes up, three or four limbs out of the top of
+    // it, a leader on up the middle, and a round crown of clumps of leaves
+    // round their tips.
     oak_tree(rng, b) {
-        const s = new Shape(), h = rng.int(4, 6);
-        trunk(s, h, b.WOOD);
-        disk(s, h - 2, 2, b.LEAVES, rng);
-        disk(s, h - 1, 2, b.LEAVES, rng);
-        disk(s, h, 1.2, b.LEAVES, rng, 0.2);
-        disk(s, h + 1, 0.8, b.LEAVES, rng, 0);
+        const s = new Shape(), h = rng.int(4, 6), L = b.LEAVES_OF.OAK;
+        stem(s, b, 'OAK', h, 5, 4);
+        const tips = [];
+        for (const a of spread(rng, rng.int(3, 4))) {
+            tips.push(bough(s, b, 'OAK', 0, h - 1 - rng.int(0, 1), 0, a, 2 + rng() * 1.3, 1.2 + rng() * 1.3, 3, 1));
+        }
+        limb(s, b, 'OAK', 0, h - 1, 0, 0, h + 1, 0, 3, 2);
+        blob(s, 0, h + 1.2, 0, 2.3, 1.7, 2.3, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y + 0.4, z, 1.8, 1.4, 1.8, L, rng);
         return s;
     },
+    // A broad, old oak: a thick trunk, heavy limbs that fork, and a crown of
+    // many clumps a dozen blocks across.
     large_oak_tree(rng, b) {
-        const s = new Shape(), h = rng.int(7, 10);
-        trunk(s, h, b.WOOD);
-        blob(s, 0, h - 1, 0, 3.4, 2.6, 3.4, b.LEAVES, rng);
-        // A couple of low branches with their own leaf clumps.
-        for (let i = 0; i < 2; i++) {
-            const a = rng() * Math.PI * 2, y = h - 3 - i;
-            const bx = Math.round(Math.cos(a) * 2), bz = Math.round(Math.sin(a) * 2);
-            s.set(Math.sign(bx), y, Math.sign(bz), b.WOOD, OVER_LEAVES);
-            blob(s, bx, y + 1, bz, 1.6, 1.2, 1.6, b.LEAVES, rng);
+        const s = new Shape(), h = rng.int(6, 8), L = b.LEAVES_OF.OAK;
+        stem(s, b, 'OAK', h, 6, 5);
+        const tips = [];
+        for (const a of spread(rng, rng.int(4, 5))) {
+            const y = h - 1 - rng.int(0, 2), len = 3 + rng() * 1.4, rise = 1.6 + rng() * 1.4;
+            const [ex, ey, ez] = bough(s, b, 'OAK', 0, y, 0, a, len, rise, 4, 2);
+            tips.push([ex, ey, ez]);
+            // A fork off half way along.
+            const mx = Math.cos(a) * len * 0.55, mz = Math.sin(a) * len * 0.55, my = y + rise * 0.55;
+            tips.push(bough(s, b, 'OAK', mx, my, mz, a + (rng() < 0.5 ? 0.9 : -0.9), 1.6 + rng() * 0.8, 1 + rng(), 2, 1));
         }
+        limb(s, b, 'OAK', 0, h - 1, 0, 0, h + 2, 0, 4, 2);
+        blob(s, 0, h + 2, 0, 2.8, 2, 2.8, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y + 0.5, z, 2.1, 1.6, 2.1, L, rng);
         return s;
     },
+    // Slender and tall, pale, with short twigs and small clumps up its upper
+    // half and a narrow crown.
     birch_tree(rng, b) {
-        const s = new Shape(), h = rng.int(5, 7);
-        trunk(s, h, b.BIRCH_LOG);
-        disk(s, h - 3, 1.6, b.BIRCH_LEAVES, rng, 0.4);
-        disk(s, h - 2, 2, b.BIRCH_LEAVES, rng);
-        disk(s, h - 1, 2, b.BIRCH_LEAVES, rng);
-        disk(s, h, 1.2, b.BIRCH_LEAVES, rng, 0.2);
-        disk(s, h + 1, 0.8, b.BIRCH_LEAVES, rng, 0);
+        const s = new Shape(), h = rng.int(7, 10), L = b.LEAVES_OF.BIRCH;
+        stem(s, b, 'BIRCH', h, 3, 2);
+        limb(s, b, 'BIRCH', 0, h - 1, 0, 0, h + 1, 0, 2, 1);
+        blob(s, 0, h - 0.5, 0, 1.8, 2.4, 1.8, L, rng);
+        const from = Math.ceil(h * 0.45);
+        let a = rng() * Math.PI * 2;
+        for (let y = from; y < h; y += rng.int(1, 2)) {
+            a += 2.2 + rng();
+            const tip = bough(s, b, 'BIRCH', 0, y, 0, a, 1.1 + rng() * 0.6, rng() * 1.2, 1, 1);
+            blob(s, tip[0], tip[1] + 0.3, tip[2], 1.45, 1.1, 1.45, L, rng);
+        }
         return s;
     },
+    // A trunk that tapers to a point, whorls of short level branches all the
+    // way up, longest at the foot, and needles round them in a cone: a wide
+    // ring, then a narrow one.
     spruce_tree(rng, b) {
-        const s = new Shape(), h = rng.int(7, 12);
-        const base = rng.int(2, 3), rMax = h > 9 ? 3 : 2.3;
-        trunk(s, h, b.SPRUCE_LOG);
+        const s = new Shape(), h = rng.int(8, 13), L = b.LEAVES_OF.SPRUCE;
+        const base = rng.int(2, 3), rMax = h > 10 ? 3.3 : 2.6;
+        stem(s, b, 'SPRUCE', h, h > 10 ? 5 : 4, 1);
+        let turn = rng() * Math.PI;
         for (let y = base; y <= h; y++) {
-            const t = (y - base) / (h - base);
-            let r = (1 - t) * rMax + 0.4;
-            if ((h - y) % 2 === 1) r -= 0.9;          // rings: a wide layer, then a narrow one
-            if (r > 0.5) disk(s, y, r, b.SPRUCE_LEAVES, rng, 0.15);
+            const t = (y - base) / Math.max(1, h - base);
+            let r = (1 - t) * rMax + 0.5;
+            const wide = (h - y) % 2 === 0;
+            if (!wide) r -= 0.9;
+            if (r > 0.5) disk(s, y, r, L, rng, 0.12);
+            // (Kept inside the needles: out to the ring above, which is narrower.)
+            if (wide && r > 1.6 && y < h - 1) {
+                turn += 0.8;
+                for (let k = 0; k < 4; k++) bough(s, b, 'SPRUCE', 0, y, 0, turn + k * Math.PI / 2, r - 1.1, 0, 1, 1);
+            }
         }
-        disk(s, h, 0.8, b.SPRUCE_LEAVES, rng, 0);
-        s.leaf(0, h + 1, 0, b.SPRUCE_LEAVES);
+        disk(s, h, 0.8, L, rng, 0);
+        s.leaf(0, h + 1, 0, L);
         return s;
     },
+    // Up a little, then forked into two or three limbs leaning out, each
+    // with a flat, wide canopy: the savanna's tree.
     acacia_tree(rng, b) {
-        // Straight up, then leaning off to one side, then a flat, wide canopy.
-        const s = new Shape(), up = rng.int(2, 3), lean = rng.int(1, 2);
-        const step = rng() < 0.5 ? 1 : -1, alongX = rng() < 0.5;
-        trunk(s, up, b.WOOD);
-        let x = 0, z = 0, y = up;
-        for (let i = 0; i < lean; i++, y++) {
-            if (alongX) x += step; else z += step;
-            s.set(x, y, z, b.WOOD, OVER_LEAVES);
+        const s = new Shape(), up = rng.int(2, 3), L = b.LEAVES_OF.ACACIA;
+        stem(s, b, 'ACACIA', up + 1, 5, 4);
+        for (const a of spread(rng, rng() < 0.7 ? 2 : 3)) {
+            const [x, y, z] = bough(s, b, 'ACACIA', 0, up, 0, a, 2.2 + rng() * 1.4, 2 + rng() * 1.5, 4, 2);
+            const tx = Math.round(x), ty = Math.round(y), tz = Math.round(z);
+            const R = 2.3 + rng() * 0.8;
+            for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+                const d = dx * dx + dz * dz;
+                if (d > R * R || (d > (R - 1) * (R - 1) && rng() < 0.3)) continue;
+                s.leaf(tx + dx, ty + 1, tz + dz, L);
+                if (d <= 2.2) s.leaf(tx + dx, ty + 2, tz + dz, L);
+            }
         }
-        s.set(x, y, z, b.WOOD, OVER_LEAVES);
-        for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
-            const d = dx * dx + dz * dz;
-            if (d > 9.5 || (d > 6 && rng() < 0.35)) continue;
-            if (Math.abs(x + dx) > VEG_REACH || Math.abs(z + dz) > VEG_REACH) continue;
-            s.leaf(x + dx, y + 1, z + dz, b.ACACIA_LEAVES);
-        }
-        for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) s.leaf(x + dx, y + 2, z + dz, b.ACACIA_LEAVES);
         return s;
     },
+    // Tall and straight, or (one in three) a giant on a trunk two blocks
+    // across with roots like buttresses; limbs at the top under a broad
+    // canopy, and leafy twigs down the trunk.
     jungle_tree(rng, b) {
-        const s = new Shape();
+        const s = new Shape(), L = b.LEAVES_OF.JUNGLE;
         const giant = rng() < 0.35;
-        const h = giant ? rng.int(15, 20) : rng.int(9, 13);
-        trunk(s, h, b.WOOD);
-        if (giant) { trunk(s, h, b.WOOD, 1, 0); trunk(s, h, b.WOOD, 0, 1); trunk(s, h, b.WOOD, 1, 1); }
+        const h = giant ? rng.int(14, 19) : rng.int(9, 13);
         const off = giant ? 0.5 : 0;     // centred on the 2×2 trunk
-        blob(s, off, h, off, giant ? 4.2 : 3.2, 2.2, giant ? 4.2 : 3.2, b.JUNGLE_LEAVES, rng);
-        // Leafy tufts down the trunk.
+        if (giant) {
+            for (const [x, z] of [[0, 0], [1, 0], [0, 1], [1, 1]]) stem(s, b, 'JUNGLE', h, 7, 6, x, z);
+            for (const [x, z, a] of [[0, 0, -2.36], [1, 0, -0.79], [0, 1, 2.36], [1, 1, 0.79]]) {
+                limb(s, b, 'JUNGLE', x, 2, z, x + Math.cos(a) * 2.2, 0, z + Math.sin(a) * 2.2, 4, 3);
+            }
+        } else stem(s, b, 'JUNGLE', h, 6, 5);
+        const tips = [];
+        for (const a of spread(rng, rng.int(3, 4))) {
+            tips.push(bough(s, b, 'JUNGLE', off, h - 1, off, a, (giant ? 3.2 : 2.4) + rng() * 1.2, 1 + rng(), giant ? 4 : 3, 1));
+        }
+        blob(s, off, h + 1, off, giant ? 3.6 : 2.8, 1.8, giant ? 3.6 : 2.8, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y + 0.5, z, 2.2, 1.4, 2.2, L, rng);
         for (let y = 4; y < h - 3; y += rng.int(3, 4)) {
-            const a = rng() * Math.PI * 2;
-            blob(s, Math.round(Math.cos(a) * 2), y, Math.round(Math.sin(a) * 2), 1.5, 1, 1.5, b.JUNGLE_LEAVES, rng);
+            const tip = bough(s, b, 'JUNGLE', off, y, off, rng() * Math.PI * 2, giant ? 2.4 : 1.8, 0.6, 1, 1);
+            blob(s, tip[0], tip[1], tip[2], 1.4, 1, 1.4, L, rng);
         }
         return s;
     },
+    // A willow: a stout trunk, arching limbs, a wide low crown, and leaves
+    // hanging from it in long strands to the water.
     swamp_tree(rng, b) {
-        const s = new Shape(), h = rng.int(5, 7);
-        trunk(s, h, b.WOOD);
-        disk(s, h - 2, 3.2, b.LEAVES, rng, 0.25);
-        disk(s, h - 1, 3, b.LEAVES, rng, 0.25);
-        disk(s, h, 1.8, b.LEAVES, rng, 0.2);
-        // Hanging strands off the rim of the crown.
-        for (let i = 0; i < 7; i++) {
-            const a = rng() * Math.PI * 2;
-            const dx = Math.round(Math.cos(a) * 3), dz = Math.round(Math.sin(a) * 3);
+        const s = new Shape(), h = rng.int(4, 6), L = b.LEAVES_OF.WILLOW;
+        stem(s, b, 'WILLOW', h, 5, 4);
+        const tips = [];
+        for (const a of spread(rng, rng.int(4, 5))) tips.push(bough(s, b, 'WILLOW', 0, h - 1, 0, a, 2.4 + rng() * 1.1, 1 + rng() * 0.6, 3, 1));
+        blob(s, 0, h + 0.8, 0, 3, 1.5, 3, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y, z, 1.7, 1.2, 1.7, L, rng);
+        for (let i = 0; i < 9; i++) {
+            const a = rng() * Math.PI * 2, rr = 2 + rng() * 1.5;
+            const dx = Math.round(Math.cos(a) * rr), dz = Math.round(Math.sin(a) * rr);
             const len = rng.int(1, 3);
-            for (let k = 1; k <= len; k++) s.leaf(dx, h - 2 - k, dz, b.LEAVES);
+            for (let k = 0; k < len; k++) s.leaf(dx, h - 1 - k, dz, L);
         }
+        return s;
+    },
+    // Old woodland's dark oak: a trunk two blocks across, short and thick,
+    // under a heavy crown that keeps the ground in shade.
+    dark_oak_tree(rng, b) {
+        const s = new Shape(), h = rng.int(5, 7), L = b.LEAVES_OF.DARK_OAK;
+        for (const [x, z] of [[0, 0], [1, 0], [0, 1], [1, 1]]) stem(s, b, 'DARK_OAK', h, 7, 6, x, z);
+        const tips = [];
+        for (const [x, z, a] of [[0, 0, -2.36], [1, 0, -0.79], [0, 1, 2.36], [1, 1, 0.79]]) {
+            const aa = a + (rng() - 0.5) * 0.6;
+            const [ex, ey, ez] = bough(s, b, 'DARK_OAK', x, h - 1, z, aa, 2.2 + rng() * 1, 1.4 + rng(), 5, 2);
+            tips.push([ex, ey, ez]);
+            tips.push(bough(s, b, 'DARK_OAK', ex, ey, ez, aa + (rng() < 0.5 ? 1 : -1), 1.4, 0.8, 2, 1));
+        }
+        blob(s, 0.5, h + 1.2, 0.5, 3.4, 2, 3.4, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y + 0.4, z, 2, 1.4, 2, L, rng);
+        return s;
+    },
+    // A cherry: a short trunk forking low into wide, rising limbs, each under
+    // a broad clump of blossom.
+    cherry_tree(rng, b) {
+        const s = new Shape(), h = rng.int(3, 4), L = b.LEAVES_OF.CHERRY;
+        stem(s, b, 'CHERRY', h, 4, 3);
+        for (const a of spread(rng, rng.int(2, 3))) {
+            const [x, y, z] = bough(s, b, 'CHERRY', 0, h - 1, 0, a, 2.6 + rng() * 1.2, 2 + rng(), 3, 1);
+            blob(s, x, y + 0.6, z, 2.3, 1.5, 2.3, L, rng);
+        }
+        blob(s, 0, h + 2, 0, 1.8, 1.3, 1.8, L, rng);
         return s;
     },
     cactus(rng, b) {
@@ -233,6 +384,166 @@ const BUILDERS = {
         blob(s, 0, Math.floor(r * 0.4) - 1, 0, r, r * 0.85, r * (0.8 + rng() * 0.4), id, rng, OVER_GROUND);
         return s;
     },
+
+    // ── The biomes of worldGen 4 ──
+    // An olive: a short, thick trunk that leans as it goes up and forks low
+    // into two or three crooked limbs under an open, rounded crown of
+    // narrow, silvery leaves — the scrubland's tree. Grey wood (acacia's).
+    olive_tree(rng, b) {
+        const s = new Shape(), h = rng.int(2, 3), L = b.OLIVE_LEAVES;
+        const a0 = rng() * Math.PI * 2, lx = Math.round(Math.cos(a0)), lz = Math.round(Math.sin(a0));
+        stem(s, b, 'ACACIA', h, 6, 5);
+        limb(s, b, 'ACACIA', 0, h - 1, 0, lx, h + 1, lz, 5, 4);
+        const tips = [];
+        for (const a of spread(rng, rng.int(2, 3))) tips.push(bough(s, b, 'ACACIA', lx, h + 1, lz, a, 1.8 + rng() * 1.2, 0.8 + rng() * 1.1, 3, 1));
+        blob(s, lx, h + 2.4, lz, 2.3, 1.3, 2.3, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y + 0.5, z, 1.7, 1.1, 1.7, L, rng);
+        return s;
+    },
+    // A bush: low and round about a twig or two — the scrub between the olives.
+    scrub_bush(rng, b) {
+        const s = new Shape();
+        s.wood(0, 0, 0, b.WOOD_OF.ACACIA[2], 2);
+        blob(s, 0, 0.5, 0, 1.2 + rng() * 0.6, 0.8 + rng() * 0.4, 1.2 + rng() * 0.6, b.OLIVE_LEAVES, rng);
+        return s;
+    },
+    // A tree fern: a slender, shaggy trunk three to six high and, at its top, a
+    // crown of long fronds arching out and down — the fern forest's. Dark oak's
+    // wood, thin enough to be a fern's (r 3).
+    tree_fern(rng, b) {
+        const s = new Shape(), h = rng.int(3, 6), L = b.FERN_FRONDS;
+        stem(s, b, 'DARK_OAK', h, 3, 3);
+        s.leaf(0, h, 0, L);
+        const n = rng.int(6, 8), a0 = rng() * Math.PI * 2;
+        for (let k = 0; k < n; k++) {
+            const a = a0 + (k / n) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+            const len = 2.4 + rng() * 1.2, droop = 0.16 + rng() * 0.08;
+            for (let t = 0.6; t <= len; t += 0.4) {
+                s.leaf(Math.round(Math.cos(a) * t), Math.round(h + 0.5 - droop * t * t), Math.round(Math.sin(a) * t), L);
+            }
+        }
+        return s;
+    },
+    // A cloud forest's tree: a crooked trunk of middling height, limbs that
+    // reach out low and wide under clumps of leaves, and leaves trailing from
+    // them like the moss that hangs everywhere in the mist.
+    cloud_tree(rng, b) {
+        const s = new Shape(), h = rng.int(5, 8), L = b.LEAVES_OF.JUNGLE;
+        stem(s, b, 'JUNGLE', h, 5, 4);
+        const tips = [];
+        for (const a of spread(rng, rng.int(3, 4))) {
+            tips.push(bough(s, b, 'JUNGLE', 0, h - 1 - rng.int(0, 2), 0, a, 2.3 + rng() * 1.1, 0.5 + rng() * 0.9, 3, 1));
+        }
+        blob(s, 0, h + 0.8, 0, 2.1, 1.4, 2.1, L, rng);
+        for (const [x, y, z] of tips) {
+            blob(s, x, y + 0.3, z, 1.8, 1.1, 1.8, L, rng);
+            for (let k = 0; k < 3; k++) {
+                const dx = Math.round(x + (rng() - 0.5) * 2.4), dz = Math.round(z + (rng() - 0.5) * 2.4);
+                const top = Math.round(y) - 1, len = rng.int(1, 3);
+                for (let j = 0; j < len; j++) s.leaf(dx, top - j, dz, L);
+            }
+        }
+        return s;
+    },
+    // Rocks of the ground they lie on: sandstone in the stony desert, scoria
+    // in the volcanic fields.
+    sandstone_boulder(rng, b) { return rock(rng, b, rng() < 0.6 ? b.SANDSTONE : b.RED_SANDSTONE); },
+    scoria_boulder(rng, b) { return rock(rng, b, rng() < 0.75 ? b.SCORIA : b.ANDESITE); },
+    // A tor: weathered granite piled up out of the ground, two or three rounded
+    // blocks of it, each smaller than the one under it — the heath's hills,
+    // and the cold desert's.
+    tor(rng, b) {
+        const s = new Shape();
+        let r = 1.8 + rng() * 0.6, y = -1, x = 0, z = 0;
+        for (let k = rng.int(2, 3); k > 0 && r > 0.8; k--) {
+            blob(s, x, y + r * 0.6, z, r, r * 0.75, r * (0.85 + rng() * 0.3), b.GRANITE, rng, OVER_GROUND);
+            y += r * 1.2; r *= 0.7;
+            x += Math.round((rng() - 0.5) * 1.2); z += Math.round((rng() - 0.5) * 1.2);
+        }
+        return s;
+    },
+    // ── The biomes of worldGen 5 ──
+    // A palm: a slender trunk that leans and curves as it rises, and at its
+    // top a crown of long fronds arching out and drooping — the palm coast's.
+    // Jungle's wood, thin (r 4 to 3).
+    palm_tree(rng, b) {
+        const s = new Shape(), h = rng.int(6, 9), L = b.PALM_FRONDS;
+        const a = rng() * Math.PI * 2, lean = 1 + rng() * 1.2;
+        const mx = Math.cos(a) * lean * 0.3, mz = Math.sin(a) * lean * 0.3;
+        const tx = Math.round(Math.cos(a) * lean), tz = Math.round(Math.sin(a) * lean);
+        limb(s, b, 'JUNGLE', 0, 0, 0, mx, h * 0.55, mz, 4, 4);
+        limb(s, b, 'JUNGLE', mx, h * 0.55, mz, tx, h - 1, tz, 4, 3);
+        s.leaf(tx, h, tz, L);
+        const n = rng.int(7, 9), a0 = rng() * Math.PI * 2;
+        for (let k = 0; k < n; k++) {
+            const fa = a0 + (k / n) * Math.PI * 2 + (rng() - 0.5) * 0.3;
+            const len = 2.8 + rng() * 1.1, droop = 0.2 + rng() * 0.08;
+            for (let t = 0.5; t <= len; t += 0.35) {
+                s.leaf(Math.round(tx + Math.cos(fa) * t), Math.round(h + 0.4 - droop * t * t), Math.round(tz + Math.sin(fa) * t), L);
+            }
+        }
+        return s;
+    },
+    // A pine: a tall, straight trunk bare most of the way up, and at its top a
+    // few short limbs under flat, ragged clumps of long needles — the pine
+    // barrens'. Spruce's wood and needles.
+    pine_tree(rng, b) {
+        const s = new Shape(), h = rng.int(10, 14), L = b.LEAVES_OF.SPRUCE;
+        stem(s, b, 'SPRUCE', h, 5, 2);
+        const tips = [];
+        for (const a of spread(rng, rng.int(3, 4))) {
+            tips.push(bough(s, b, 'SPRUCE', 0, h - 1 - rng.int(0, 3), 0, a, 1.6 + rng() * 1.2, 0.6 + rng() * 0.8, 2, 1));
+        }
+        blob(s, 0, h + 0.2, 0, 1.6, 1.1, 1.6, L, rng);
+        for (const [x, y, z] of tips) blob(s, x, y + 0.4, z, 1.7, 0.9, 1.7, L, rng);
+        return s;
+    },
+    // A bog's spruce, stunted by the wet: three to six high, thin, with a few
+    // ragged whorls of needles.
+    bog_spruce(rng, b) {
+        const s = new Shape(), h = rng.int(3, 6), L = b.LEAVES_OF.SPRUCE;
+        stem(s, b, 'SPRUCE', h, 3, 1);
+        for (let y = 1; y <= h; y++) {
+            const r = (1 - y / (h + 1)) * 1.6 + 0.3;
+            if (r > 0.5 && rng() < 0.85) disk(s, y, r, L, rng, 0.3);
+        }
+        s.leaf(0, h, 0, L);
+        s.leaf(0, h + 1, 0, L);
+        return s;
+    },
+    // A termite mound: a tower of red earth two to five high, thick at its
+    // foot and narrowing to a ragged top — the outback's.
+    termite_mound(rng, b) {
+        const s = new Shape(), h = rng.int(2, 5), r0 = 1.3 + rng() * 0.5;
+        for (let y = -1; y < h; y++) ring(s, 0, y, 0, r0 * (1 - (y + 1) / (h + 0.6)) + 0.45, b.RED_EARTH, rng, y > 0 ? 0.35 : 0.1);
+        if (h > 3) s.set(Math.round(rng() - 0.5), h, Math.round(rng() - 0.5), b.RED_EARTH, OVER_GROUND);
+        return s;
+    },
+    // A sinter cone: the low, broad mound a hot spring builds of its own
+    // travertine, stained yellow with sulfur round its vent — the geyser
+    // basin's.
+    sinter_cone(rng, b) {
+        const s = new Shape(), h = rng.int(1, 3), r0 = 2.2 + rng() * 1.1;
+        for (let y = -1; y < h; y++) ring(s, 0, y, 0, r0 * (1 - (y + 1) / (h + 1.2)) + 0.5, b.TRAVERTINE, rng, 0.2);
+        ring(s, 0, h - 1, 0, 0.9, b.SULFUR_CRUST, rng, 0.4);
+        s.set(0, h - 1, 0, b.SULFUR_CRUST, OVER_GROUND);
+        return s;
+    },
+    // A karst tower: a pillar of limestone the rain has left standing, six to
+    // fourteen high, steep-sided and ragged, with trees' leaves on its top —
+    // the karst's.
+    limestone_spire(rng, b) {
+        const s = new Shape(), h = rng.int(6, 14), r0 = 1.5 + rng() * 0.9;
+        let cx = 0, cz = 0;
+        for (let y = -2; y < h; y++) {
+            if (y > 2 && rng() < 0.15) { cx += Math.sign(rng() - 0.5) * (Math.abs(cx) < 1 ? 1 : 0); }
+            const t = Math.max(0, y) / h;
+            ring(s, cx, y, cz, r0 * (1 - 0.3 * t) + (rng() - 0.5) * 0.5, b.LIMESTONE, rng, 0.25);
+        }
+        blob(s, cx, h + 0.4, cz, r0 + 0.3, 1.3, r0 + 0.3, b.LEAVES_OF.JUNGLE, rng);
+        return s;
+    },
+
     house(rng, b) {
         const s = new Shape();
         const W = 7, H = 5, D = 9;
@@ -254,13 +565,15 @@ const BUILDERS = {
         }
         // A gabled roof: up from the eaves on the two long walls to a ridge
         // along the middle. (It was built the other way up — highest over the
-        // walls and lowest at the middle, a trough.)
+        // walls and lowest at the middle, a trough.) Of oak's block of wood in
+        // worlds of worldGen 6 on (b.ROOF); of WOOD before, which since trees
+        // are grown of branches is a round trunk: a roof of pipes.
         const mid = Math.floor(W / 2);
         for (let dz = 0; dz < D; dz++) {
             for (let layer = 0; layer <= mid; layer++) {
                 const roofY = H - 1 + layer;
-                s.set(ox + layer, roofY, oz + dz, b.WOOD, OVER_GROUND);
-                s.set(ox + W - 1 - layer, roofY, oz + dz, b.WOOD, OVER_GROUND);
+                s.set(ox + layer, roofY, oz + dz, b.ROOF, OVER_GROUND);
+                s.set(ox + W - 1 - layer, roofY, oz + dz, b.ROOF, OVER_GROUND);
                 // Gable ends: the end walls carried up under the slopes.
                 if (dz === 0 || dz === D - 1) for (let k = layer + 1; k < W - 1 - layer; k++) s.set(ox + k, roofY, oz + dz, b.WOODEN_PLANKS, OVER_GROUND);
             }
@@ -278,10 +591,27 @@ const TYPES = {
     acacia_tree:    { on: SOIL, maxSlope: 1.2 },
     jungle_tree:    { on: SOIL, maxSlope: 1.3 },
     swamp_tree:     { on: SOIL, maxSlope: 1.2, inShallowWater: true },
+    dark_oak_tree:  { on: SOIL, maxSlope: 1.1 },
+    cherry_tree:    { on: SOIL, maxSlope: 1.3 },
     cactus:         { on: SAND, maxSlope: 0.9 },
     huge_mushroom:  { on: SOIL, maxSlope: 1.0 },
     boulder:        { on: null, maxSlope: 1.2 },
     house:          { on: SOIL, maxSlope: 0.45, building: true },
+    // The biomes of worldGen 4 (no biome of an older world names them).
+    olive_tree:            { on: SOIL, maxSlope: 1.4 },
+    scrub_bush:            { on: SOIL, maxSlope: 1.6 },
+    tree_fern:             { on: SOIL, maxSlope: 1.5 },
+    cloud_tree:            { on: SOIL, maxSlope: 1.5 },
+    sandstone_boulder:     { on: null, maxSlope: 1.3 },
+    scoria_boulder:        { on: null, maxSlope: 1.4 },
+    tor:                   { on: null, maxSlope: 1.0 },
+    // The biomes of worldGen 5 (no biome of an older world names them).
+    palm_tree:             { on: ['SAND', 'SHELL_SAND', 'BLACK_SAND', 'GRASS', 'DRY_GRASS'], maxSlope: 1.2 },
+    pine_tree:             { on: [...SOIL, 'SAND'], maxSlope: 1.4 },
+    bog_spruce:            { on: SOIL, maxSlope: 1.4 },
+    termite_mound:         { on: ['RED_EARTH', 'RED_SAND', 'DRY_GRASS', 'COARSE_DIRT'], maxSlope: 1.0 },
+    sinter_cone:           { on: null, maxSlope: 0.8 },
+    limestone_spire:       { on: null, maxSlope: 1.4 },
 };
 // Biome JSON written for the old placer says "tree".
 const ALIASES = { tree: 'oak_tree' };
@@ -290,7 +620,10 @@ const ALIASES = { tree: 'oak_tree' };
 // draws it (1 = a box, near 0 = a cone).
 const FAR_TAPER = {
     oak_tree: 0.5, large_oak_tree: 0.55, birch_tree: 0.45, spruce_tree: 0.1, acacia_tree: 0.75,
-    jungle_tree: 0.55, swamp_tree: 0.6, huge_mushroom: 0.7, boulder: 0.55, cactus: 1,
+    jungle_tree: 0.55, swamp_tree: 0.6, dark_oak_tree: 0.6, cherry_tree: 0.6, huge_mushroom: 0.7, boulder: 0.55, cactus: 1,
+    olive_tree: 0.6, scrub_bush: 0.6, tree_fern: 0.7, cloud_tree: 0.6,
+    sandstone_boulder: 0.55, scoria_boulder: 0.55, tor: 0.4,
+    palm_tree: 0.7, pine_tree: 0.6, bog_spruce: 0.15, termite_mound: 0.35, sinter_cone: 0.3, limestone_spire: 0.8,
 };
 
 // How each plant reads from further off still, where it is no longer drawn as
@@ -303,13 +636,24 @@ const CANOPY = {
     spruce_tree:    ['SPRUCE_LEAVES', 10],
     acacia_tree:    ['ACACIA_LEAVES', 6],
     jungle_tree:    ['JUNGLE_LEAVES', 13],
-    swamp_tree:     ['LEAVES', 6],
+    swamp_tree:     ['WILLOW_LEAVES', 6],
+    dark_oak_tree:  ['DARK_OAK_LEAVES', 9],
+    cherry_tree:    ['CHERRY_LEAVES', 7],
     huge_mushroom:  ['RED_MUSHROOM_BLOCK', 6],
+    olive_tree:            ['OLIVE_LEAVES', 5],
+    scrub_bush:            ['OLIVE_LEAVES', 2],
+    tree_fern:             ['FERN_FRONDS', 5],
+    cloud_tree:            ['JUNGLE_LEAVES', 8],
+    palm_tree:             ['PALM_FRONDS', 8],
+    pine_tree:             ['SPRUCE_LEAVES', 13],
+    bog_spruce:            ['SPRUCE_LEAVES', 5],
 };
 
 const BLOCKS = ['WOOD', 'LEAVES', 'BIRCH_LOG', 'BIRCH_LEAVES', 'SPRUCE_LOG', 'SPRUCE_LEAVES', 'ACACIA_LEAVES',
     'JUNGLE_LEAVES', 'CACTUS', 'MUSHROOM_STEM', 'RED_MUSHROOM_BLOCK', 'BROWN_MUSHROOM_BLOCK', 'MOSSY_STONE',
-    'ANDESITE', 'STONE', 'WOODEN_PLANKS', 'GLASS'];
+    'ANDESITE', 'STONE', 'WOODEN_PLANKS', 'GLASS',
+    'OLIVE_LEAVES', 'FERN_FRONDS', 'SANDSTONE', 'RED_SANDSTONE', 'SCORIA', 'GRANITE',
+    'PALM_FRONDS', 'RED_EARTH', 'TRAVERTINE', 'SULFUR_CRUST', 'LIMESTONE'];
 
 /**
  * The blocks of one tree of `type` ("oak_tree", "birch_tree", …) as the
@@ -320,9 +664,28 @@ const BLOCKS = ['WOOD', 'LEAVES', 'BIRCH_LOG', 'BIRCH_LEAVES', 'SPRUCE_LOG', 'SP
  */
 export function treeBlocks(type, reg, seed) {
     if (!Object.prototype.hasOwnProperty.call(BUILDERS, type) || !/_tree$/.test(type)) return null;
+    return BUILDERS[type](rngFor(seed >>> 0), blockIds(reg)).list();
+}
+
+/**
+ * The ids the builders use, by name — and for each wood its blocks by
+ * thickness (WOOD_OF[wood][r], r 1 … 7: the branches, then the log) and its
+ * leaves (LEAVES_OF[wood]). A pack without the branches has its logs stand in
+ * for them, and a wood it lacks is oak (Biomes.js blockIdOf).
+ */
+function blockIds(reg) {
     const b = {};
     for (const name of BLOCKS) b[name] = blockIdOf(reg, name);
-    return BUILDERS[type](rngFor(seed >>> 0), b).list();
+    b.WOOD_OF = {};
+    b.LEAVES_OF = {};
+    for (const w of TREE_WOODS) {
+        const log = blockIdOf(reg, LOG_OF[w] ?? `${w}_LOG`);
+        b.WOOD_OF[w] = [log, 1, 2, 3, 4, 5, 6].map(r => (r === 0 ? log : reg.getByName(`${w}_BRANCH_${r}`)?.id ?? log));
+        b.WOOD_OF[w].push(log);
+        b.LEAVES_OF[w] = blockIdOf(reg, LEAVES_OF[w] ?? `${w}_LEAVES`);
+    }
+    b.ROOF = b.WOOD;
+    return b;
 }
 export const TREE_INTO_AIR = INTO_AIR, TREE_OVER_LEAVES = OVER_LEAVES;
 
@@ -342,8 +705,12 @@ export class StructurePlacer {
         // A Flat world may leave either kind out (TerrainGenerator sets these).
         this.plants = true;
         this.buildings = true;
-        const b = {};
-        for (const name of BLOCKS) b[name] = blockIdOf(reg, name);
+        const b = blockIds(reg);
+        // A house's roof: oak's block of wood from worldGen 6 on (the user,
+        // 2026-12-06: "Houses need to use the new wood blocks for the roofs
+        // instead of the logs"); an older world's new land keeps what its
+        // houses were built of.
+        if (!(biomes.worldGen < 6)) b.ROOF = reg.getByName('OAK_WOOD')?.id ?? b.WOOD;
         this._leaves = new Uint8Array(65536);
         for (const d of reg.serialize()) if (d.leaves || d.name === 'LEAVES' || /MUSHROOM_BLOCK$/.test(d.name)) this._leaves[d.id] = 1;
         this._ground = new Uint8Array(65536);
@@ -518,7 +885,7 @@ export class StructurePlacer {
                 if (shape[k + 3] === 0 || shape[k + 1] < 0) continue;
                 add(shape[k + 1] < 4 ? walls : roof, k);
             }
-            return [...out(walls, 1, b.WOODEN_PLANKS), ...out(roof, -0.08, b.WOOD)];
+            return [...out(walls, 1, b.WOODEN_PLANKS), ...out(roof, -0.08, b.ROOF)];
         }
         if (type === 'boulder') {
             const rock = box();

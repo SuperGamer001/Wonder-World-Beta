@@ -1,5 +1,6 @@
 {
   "name": "DENSE_FOREST",
+  "slot": 5,
   "category": "land",
   "temperature": 0.57,
   "humidity": 0.75,
@@ -63,6 +64,9 @@
     },
     "huge_mushroom": {
       "frequency": 0.0004
+    },
+    "dark_oak_tree": {
+      "frequency": 0.012
     }
   }
 }

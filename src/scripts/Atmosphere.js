@@ -24,13 +24,13 @@
 import * as THREE from 'three';
 import { DayCycle, newSkyState, SUNRISE_HOUR, smoothstep } from './engine/DayCycle.js';
 import {
-    WeatherSystem, COVER, DARK, RAIN_BASE, FOG, FOG_SCALE, HAZE, GUST,
+    WeatherSystem, WEATHER, COVER, DARK, RAIN_BASE, FOG, FOG_SCALE, HAZE, GUST,
     TINT_R, TINT_G, TINT_B, TINT, precipShares,
 } from './engine/Weather.js';
 import { Climate, newClimate } from './engine/Climate.js';
 import { CloudField } from './engine/CloudField.js';
 import { CHUNK_SHIFT, CHUNK_MASK, WORLD_MIN_Y } from './engine/ChunkData.js';
-import { makeAtmosUniforms, CLOUD_BASE } from './AtmosGLSL.js';
+import { makeAtmosUniforms, CLOUD_BASE, CLOUD_TOP, CLOUD_TOWER } from './AtmosGLSL.js';
 import { Sky } from './Sky.js';
 import { Clouds } from './Clouds.js';
 import { Precipitation } from './Precipitation.js';
@@ -44,6 +44,28 @@ const FOG_BASE   = 62;        // ground fog is densest at about sea level
 const TORNADO_REACH = 45;     // blocks within which a tornado pulls the player
 
 const lum = (c) => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+
+// Seconds the climate at the player takes to come most of the way to what it
+// is round them now (Climate.near already spreads it over a hundred blocks).
+const CLIMATE_EASE = 4;
+
+/** Bring climate `c` the fraction `k` of the way to `to` (both newClimate()s). */
+function easeClimate(c, to, k) {
+    c.temp += (to.temp - c.temp) * k;
+    c.humidity += (to.humidity - c.humidity) * k;
+    c.precipitation += (to.precipitation - c.precipitation) * k;
+    for (const n in to.affinity) c.affinity[n] = (c.affinity[n] ?? 0) + (to.affinity[n] - (c.affinity[n] ?? 0)) * k;
+    for (const n in c.affinity) if (!(n in to.affinity)) c.affinity[n] *= 1 - k;
+    for (const n in to.blend) c.blend[n] = (c.blend[n] ?? 0) + (to.blend[n] - (c.blend[n] ?? 0)) * k;
+    for (const n in c.blend) {
+        if (n in to.blend) continue;
+        c.blend[n] *= 1 - k;
+        if (c.blend[n] < 0.002) delete c.blend[n];
+    }
+    Object.assign(c.families, to.families);
+    c.biome = to.biome;
+    c.family = to.family;
+}
 
 export class Atmosphere {
     constructor(scene) {
@@ -60,7 +82,9 @@ export class Atmosphere {
         this.day = new DayCycle();
         this.weather = new WeatherSystem(1);
         this.state = newSkyState();
-        this.climate = newClimate();
+        this.climate = newClimate();         // the climate here, eased toward _climateWant (CLIMATE_EASE)
+        this._climateWant = newClimate();    // … as last sampled round the player (Climate.near)
+        this._climateNew = true;             // the next sample is taken as it is (a world just begun)
         this.climateModel = null;
         this.world = null;
         this.active = false;
@@ -104,7 +128,6 @@ export class Atmosphere {
         this.climateModel = new Climate(o.seed ?? 0, o.biomes ?? [], o.worldGen ?? 1, o.flat ?? null);
         this.day = new DayCycle();
         this.weather = new WeatherSystem((o.seed ?? 1) | 0);
-        const mode = o.weather ?? 'dynamic';
         if (o.saved) {
             this.day.fromJSON(o.saved.day);
             this.weather.fromJSON(o.saved.weather);
@@ -112,13 +135,21 @@ export class Atmosphere {
             if (c?.a?.length === 2) { this.field.offA[0] = +c.a[0] || 0; this.field.offA[1] = +c.a[1] || 0; }
             if (c?.b?.length === 2) { this.field.offB[0] = +c.b[0] || 0; this.field.offB[1] = +c.b[1] || 0; }
         }
-        if (!o.saved || o.saved.weather?.mode !== mode) this.weather.setMode(mode, true);
-        else this.weather.mode = mode;
+        // World Settings → Weather Cycle. A world from before it that held one
+        // weather (`weather`: its id) has the cycle off, with that weather.
+        const held = o.weather && o.weather !== 'dynamic' && WEATHER[o.weather] ? o.weather : null;
+        const cycle = typeof o.weatherCycle === 'boolean' ? o.weatherCycle : !held;
+        this.weather.setCycle(cycle);
+        if (held && typeof o.weatherCycle !== 'boolean' && !(this.weather.forced && this.weather.current === held)) this.weather.set(held, true);
+        // A change asked for while the world was not open (World Settings in the list of worlds): made now.
+        if (o.jump?.weather) this.weather.set(o.jump.weather, true);
+        if (Number.isFinite(o.jump?.hours)) this.day.setHours(o.jump.hours);
         this.day.running = o.daylightCycle !== false;
         this.precip.heightmap.reset();
         this.precip.enabled = true;
         this._tor.on = false; this._tor.alpha = 0;
         this._climateT = 0;
+        this._climateNew = true;
         this.active = true;
     }
 
@@ -189,7 +220,6 @@ export class Atmosphere {
         if (!this.active || !a) return;
         this.day.fromJSON(a.day);
         if (a.running != null) this.day.running = !!a.running;
-        if (a.weather?.mode) this.weather.mode = a.weather.mode;
         this.weather.fromJSON(a.weather);
         const c = a.clouds;
         if (c?.a?.length === 2) { this.field.offA[0] = +c.a[0] || 0; this.field.offA[1] = +c.a[1] || 0; }
@@ -209,8 +239,14 @@ export class Atmosphere {
     setVolume(v) { this.audio.setVolume(v); }
     setReduceMotion(on) { this.lightning.reduce = !!on; }
     setDaylightCycle(on) { this.day.running = !!on; }
-    /** `immediate` skips the roll-in (tests); from the settings screen it rolls in. */
-    setWeatherMode(mode, immediate = false) { this.weather.setMode(mode, immediate); }
+    /**
+     * The weather, now, as chosen ('dynamic': as the land has it); the cycle
+     * carries on from it. `immediate` skips the roll-in (tests); from the
+     * settings screen or a command it rolls in.
+     */
+    setWeather(id, immediate = false) { this.weather.set(id, immediate); }
+    /** World Settings → Weather Cycle. */
+    setWeatherCycle(on) { this.weather.setCycle(on); }
     setHours(h) { this.day.setHours(h); }
 
     /**
@@ -271,12 +307,17 @@ export class Atmosphere {
         if (!paused) this.day.advance(dt);
         const st = this.day.sample(this.state);
 
-        // Climate at the player, twice a second (a few noise samples).
+        // Climate round the player, twice a second (Climate.near: the country
+        // about them, blended), eased toward in between, so the weather and
+        // the sounds of the country change gradually from one biome into the
+        // next.
         this._climateT -= dt;
         if (this.climateModel && this._climateT <= 0) {
             this._climateT = 0.5;
-            this.climateModel.at(f.px, f.py, f.pz, this.climate);
+            this.climateModel.near(f.px, f.py, f.pz, this._climateWant);
+            if (this._climateNew) { easeClimate(this.climate, this._climateWant, 1); this._climateNew = false; }
         }
+        if (this.climateModel && !paused) easeClimate(this.climate, this._climateWant, 1 - Math.exp(-dt / CLIMATE_EASE));
 
         const W = this.weather;
         W.update(dt, { hours: st.hours, climate: this.climateModel ? this.climate : null,
@@ -297,6 +338,9 @@ export class Atmosphere {
         u.uRainBase.value = field.rainBase;
         u.uCloudOffA.value.set(field.offA[0], field.offA[1]);
         u.uCloudOffB.value.set(field.offB[0], field.offB[1]);
+        // A storm's heaps tower far higher than fair weather's (the world got taller on 2026-12-05,
+        // and the user asked for "more advanced clouds"): the layer's top rises as the weather darkens.
+        u.uCloudTop.value = CLOUD_TOP + CLOUD_TOWER * smoothstep(0.3, 0.95, P[DARK]);
 
         this._skyLit += ((f.skyLight ?? 1) - this._skyLit) * (1 - Math.exp(-dt * 4));
         const lit = this._skyLit;
@@ -423,6 +467,8 @@ export class Atmosphere {
         s.uMoonVis.value = vis;
         s.uMoonPhase.value = st.moonPhase;
         s.uStars.value = st.stars * (1 - smoothstep(0.3, 0.9, cover)) * (1 - tint);
+        // High cloud: a little in clear weather, more as cloud gathers, hidden once the sky is overcast.
+        s.uCirrus.value = (0.3 + 0.7 * smoothstep(0.08, 0.55, cover)) * (1 - smoothstep(0.8, 1.05, cover)) * (1 - tint);
         s.uSkyFlash.value.set(0.5, 0.55, 0.7).multiplyScalar(flash * 0.45 * lit);
 
         // Clouds: sunlit tops take the sun's colour, undersides the sky's.
@@ -504,6 +550,8 @@ export class Atmosphere {
             weather: W.local,
             weatherLabel: W.label,
             weatherMode: W.mode,
+            weatherCycle: W.cycle,
+            weatherChosen: W.forced,
             cover: +W.P[COVER].toFixed(2),
             wind: +W.windSpeed.toFixed(1),
             sky: this.skyMode,

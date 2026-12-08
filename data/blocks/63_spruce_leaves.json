@@ -20,5 +20,7 @@
   ],
   "texture": "Spruce_Leaves.png",
   "render": "cutout",
-  "flammable": 70
+  "flammable": 70,
+  "tufts": "needle",
+  "tuftTexture": "Spruce_Leaves_Sprig.png"
 }

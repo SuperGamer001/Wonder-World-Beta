@@ -22,10 +22,12 @@
     </script>
     <script type="module" src="src/scripts/world.js" defer></script>
     <script type="module" src="src/scripts/Character.js" defer></script>
+    <script type="module" src="src/scripts/StructurePreview.js" defer></script>
     <script type="module" src="src/scripts/BlockIcons.js" defer></script>
     <script type="module" src="src/scripts/MenuScene.js" defer></script>
 </head>
-<body>
+<!-- booting: the first screen — the logo in the middle until the title (main.js: THE FIRST SCREEN). -->
+<body class="booting">
 
     <!-- The place behind the menus: a baked model of real terrain (MenuScene.js). -->
     <canvas id="menuCanvas"></canvas>
@@ -62,6 +64,11 @@
         </div>
     </div>
 
+    <!-- The first screen: everything has loaded; one press goes on to the title (players.js: enterGame). -->
+    <div class="hidden" id="SplashScreen">
+        <div class="splashPress" id="splashPress">Press any button to Play</div>
+    </div>
+
     <!-- Initial app loading -->
     <div class="loadingContainer" id="appLoadingContainer">
         <div class="loadingText">Loading GamePacks...</div>
@@ -72,60 +79,125 @@
 
     <!-- ── Title Screen ────────────────────────────────────────────────────── -->
     <div class="hidden" id="TitleScreen">
-        <!-- Who is playing, in the corner: it is not one of the things to do. -->
-        <div class="titleProfile">
-            <div class="menuButton small" id="titlePlayerBtn">Playing as Player</div>
-        </div>
-        <!-- One thing to do, and under it the rest, small and side by side. -->
-        <div class="titleDock">
-            <div class="menuButton primary big" id="startButton">Play</div>
-            <div class="titleRow">
-                <div class="menuButton small" id="titleCharacterBtn">Character</div>
-                <div class="menuButton small" id="titleSettingsBtn">Settings</div>
-                <div class="menuButton small" id="titleHowToBtn">How to Play</div>
-                <div class="menuButton small" id="titleCreditsBtn">Credits</div>
+        <!-- Under the logo (which is outside this screen: it waits in the middle while a world loads). -->
+        <div id="versionText">Wonder World Beta v1.0.0</div>
+
+        <!-- The things to do, down the left: the middle is the player's Quiddle's. -->
+        <div class="titleSide left">
+            <div class="tile primary big" id="startButton">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path class="fill" d="M8 5.5v13l10.5-6.5z"/></svg></span>
+                <span class="tileText"><span class="tileLabel">Play</span><span class="tileSub">Your worlds are waiting</span></span>
             </div>
-            <div class="menuButton hidden" onclick="closeGame()">Leave Game</div>
+            <div class="tile" id="titleSettingsBtn" data-hue="blue">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></span>
+                <span class="tileText"><span class="tileLabel">Settings</span><span class="tileSub">Graphics, sound and controls</span></span>
+            </div>
+            <div class="tile" id="titleHowToBtn" data-hue="green">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.5"/><path class="dot" d="M12 16.9v.1"/></svg></span>
+                <span class="tileText"><span class="tileLabel">How to Play</span><span class="tileSub">The controls, and getting started</span></span>
+            </div>
+            <div class="tile" id="titleCreditsBtn" data-hue="orange">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></span>
+                <span class="tileText"><span class="tileLabel">Credits</span><span class="tileSub">The people behind Wonder World</span></span>
+            </div>
         </div>
 
+        <!-- Over the player's Quiddle, who is playing; under it, how they look. Put there by the scene
+             (MenuScene.js: --figX, --figTop, --figBottom); without one, low and right of the middle. -->
+        <div class="nameplate" id="titlePlayerBtn" title="Change who is playing">Playing as Player</div>
+        <div class="tile small" id="titleCharacterBtn" data-hue="violet">
+            <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M8.5 4L4 6.6l1.6 3.7 2.1-1V20h8.6V9.3l2.1 1L20 6.6 15.5 4c-.6 1.4-1.9 2.3-3.5 2.3S9.1 5.4 8.5 4z"/></svg></span>
+            <span class="tileText"><span class="tileLabel">Character</span></span>
+        </div>
+        <div class="menuButton hidden" onclick="closeGame()">Leave Game</div>
+
         <div id="footerText">
-            <span id="versionText">Wonder World Beta v1.0.0</span>
             <span id="copyrightText">Copyright &copy; 2026 Alex Fischer, Interlinked Creations. All rights reserved. Unauthorized copying or distribution is prohibited.</span>
         </div>
     </div>
 
     <!-- ── World List Screen ───────────────────────────────────────────────── -->
+    <!-- The whole screen, over the mountain the camera flew to (main.js: WORLD LIST). Two states:
+         the list (cards down the left third; the world under the pointer, large, on the right) and,
+         a world chosen (.chosen), its options — the list away, the large card on the left, the
+         options on the right. -->
     <div class="hidden" id="WorldListScreen">
-        <div id="worldListPanel" class="panel">
-            <div id="worldListHeader" class="panelHeader">
-                <span id="worldListTitle" class="panelTitle">Your Worlds</span>
-                <div class="worldListHeaderBtns">
-                    <div class="menuButton small" id="joinLanBtn">Join a game</div>
-                    <div class="menuButton small" id="importWorldBtn">Import World</div>
-                    <div class="menuButton small primary" id="createWorldBtn">+ New World</div>
-                    <div class="menuButton small" id="worldListBackBtn">Back</div>
+        <div class="worldsSide" id="worldsSide">
+            <div class="worldsHead">
+                <div class="tile ghost small" id="worldListBackBtn" title="Back to the title">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></span>
                 </div>
+                <span class="worldsTitle">Your Worlds</span>
+            </div>
+            <div class="tile primary" id="createWorldBtn">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+                <span class="tileText"><span class="tileLabel">New World</span><span class="tileSub">Make a new place to explore</span></span>
             </div>
             <div id="worldListContainer"></div>
-            <!-- Import World: the browser's own "where is it?" window is opened on this. -->
-            <input class="hidden" id="importWorldFile" type="file" accept=".wwworld">
         </div>
-    </div>
 
-    <!-- ── World Detail Modal ──────────────────────────────────────────────── -->
-    <div class="scrim hidden" id="WorldDetailModal">
-        <div class="panel popup">
-            <div class="popupTitle" id="worldDetailName">World Name</div>
-            <div class="popupMessage" id="worldDetailInfo">Seed: 0</div>
-            <div class="menuButton primary" id="worldPlayBtn">Play</div>
-            <div class="popupRow">
-                <div class="menuButton small" id="worldSettingsBtn">Settings</div>
-                <div class="menuButton small" id="worldDuplicateBtn">Duplicate</div>
-                <div class="menuButton small" id="worldExportBtn">Export</div>
-                <div class="menuButton small danger" id="worldDeleteBtn">Delete</div>
+        <!-- Their own thing, over the large card. -->
+        <div class="worldsExtra" id="worldsExtra">
+            <div class="tile small" id="importWorldBtn" data-hue="blue">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19h14"/></svg></span>
+                <span class="tileText"><span class="tileLabel">Import World</span></span>
             </div>
-            <div class="menuButton small quiet" id="worldDetailCloseBtn">Close</div>
+            <div class="tile small" id="joinLanBtn" data-hue="green">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8"/><circle cx="17" cy="9.5" r="2.4"/><path d="M15.8 14.4c2.4-.4 4.2 1.2 4.7 4"/></svg></span>
+                <span class="tileText"><span class="tileLabel">Join a Game</span></span>
+            </div>
         </div>
+
+        <!-- The world under the pointer (or chosen), large and turned in toward the middle. -->
+        <div class="worldStage">
+            <div class="worldFeature" id="worldFeature">
+                <div class="featureShot">
+                    <img id="featureThumb" alt="">
+                    <div class="featureTitle">
+                        <div class="featureName" id="featureName"></div>
+                        <div class="featureTags" id="featureTags"></div>
+                    </div>
+                </div>
+                <div class="featureFacts" id="featureFacts"></div>
+                <div class="featureHint" id="featureHint">Click a world to play it or change it</div>
+            </div>
+        </div>
+
+        <!-- A world chosen: what can be done with it. -->
+        <div class="worldOptions" id="worldOptions" inert>
+            <div class="optionsHead">What would you like to do?</div>
+            <div class="tile primary big" id="worldPlayBtn">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path class="fill" d="M8 5.5v13l10.5-6.5z"/></svg></span>
+                <span class="tileText"><span class="tileLabel">Play</span><span class="tileSub">Jump back in</span></span>
+            </div>
+            <div class="tile" id="worldSettingsBtn" data-hue="blue">
+                <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></span>
+                <span class="tileText"><span class="tileLabel">World Settings</span><span class="tileSub">Mode, difficulty, weather, GamePacks</span></span>
+            </div>
+            <div class="optionsRow">
+                <div class="tile" id="worldDuplicateBtn" data-hue="green">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg></span>
+                    <span class="tileText"><span class="tileLabel">Duplicate</span><span class="tileSub">Make a copy</span></span>
+                </div>
+                <div class="tile" id="worldExportBtn" data-hue="orange">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 19h14"/></svg></span>
+                    <span class="tileText"><span class="tileLabel">Export</span><span class="tileSub">Save it as one file</span></span>
+                </div>
+            </div>
+            <div class="optionsRow">
+                <div class="tile ghost" id="worldOptionsBackBtn">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></span>
+                    <span class="tileText"><span class="tileLabel">Back</span></span>
+                </div>
+                <div class="tile danger" id="worldDeleteBtn">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg></span>
+                    <span class="tileText"><span class="tileLabel">Delete</span></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Import World: the browser's own "where is it?" window is opened on this. -->
+        <input class="hidden" id="importWorldFile" type="file" accept=".wwworld">
     </div>
 
     <!-- ── World Settings Modal ────────────────────────────────────────────── -->
@@ -134,6 +206,8 @@
         <div class="panel popup wide">
             <div class="popupTitle">World Settings</div>
             <div class="formGrid">
+                <label class="formLabel" for="worldSettingsName">Name</label>
+                <input class="worldFormInput" id="worldSettingsName" type="text" placeholder="New World" maxlength="40" autocomplete="off" spellcheck="false">
                 <label class="formLabel">Game Mode</label>
                 <select class="settingsSelect seg" id="worldSettingsGameMode">
                     <option value="SURVIVAL">Survival</option>
@@ -149,11 +223,24 @@
                 </select>
                 <label class="formLabel">Daylight Cycle</label>
                 <label class="settingsToggle"><input type="checkbox" id="worldSettingsDaylightCycle" checked><span class="track"></span></label>
+                <label class="formLabel">Weather Cycle</label>
+                <label class="settingsToggle"><input type="checkbox" id="worldSettingsWeatherCycle" checked><span class="track"></span></label>
                 <label class="formLabel">PvP</label>
                 <label class="settingsToggle"><input type="checkbox" id="worldSettingsPvp" checked><span class="track"></span></label>
-                <label class="formLabel">Weather</label>
+                <label class="formLabel">Time of Day<small>the next time it is played</small></label>
+                <select class="settingsSelect" id="worldSettingsTimeOfDay">
+                    <option value="">Keep current</option>
+                    <option value="6">Sunrise</option>
+                    <option value="9">Morning</option>
+                    <option value="12">Noon</option>
+                    <option value="15.5">Afternoon</option>
+                    <option value="18">Sunset</option>
+                    <option value="21">Night</option>
+                    <option value="0">Midnight</option>
+                </select>
+                <label class="formLabel">Weather<small>the next time it is played</small></label>
                 <select class="settingsSelect" id="worldSettingsWeather">
-                    <option value="dynamic">Dynamic (changes naturally)</option>
+                    <option value="">Keep current</option>
                     <optgroup label="Clear">
                         <option value="clear">Fully Clear</option>
                         <option value="sunny">Sunny</option>
@@ -195,8 +282,10 @@
                         <option value="ashy">Ashy</option>
                     </optgroup>
                 </select>
+                <label class="formLabel">GamePacks<small>from the next time it is played</small></label>
+                <div id="worldSettingsPacks" class="packPicker"></div>
             </div>
-            <div class="formNote">Changes are saved when you close this window.</div>
+            <div class="formNote">Changes are saved when you close this window. Taking a GamePack away leaves out whatever it added.</div>
             <div class="menuButton primary" id="worldSettingsDoneBtn">Done</div>
         </div>
     </div>
@@ -260,6 +349,13 @@
                     <label class="featureToggle"><span class="settingsToggle"><input type="checkbox" id="newFlatDecor" checked><span class="track"></span></span>Trees and plants</label>
                     <label class="featureToggle"><span class="settingsToggle"><input type="checkbox" id="newFlatStruct"><span class="track"></span></span>Buildings</label>
                 </div>
+
+                <!-- The GamePacks it is played with (main.js: renderPackPicker), the first with the last word. -->
+                <label class="formLabel">GamePacks<small>textures, sounds, new things</small></label>
+                <div>
+                    <div id="newWorldPacks" class="packPicker"></div>
+                    <div class="layerTools"><div class="menuButton small quiet" id="newWorldPacksManage">Manage GamePacks…</div></div>
+                </div>
             </div>
             <div class="popupButtons">
                 <div class="menuButton" id="createWorldCancelBtn">Cancel</div>
@@ -269,30 +365,60 @@
     </div>
 
     <!-- ── Settings Screen ────────────────────────────────────────────────── -->
-    <!-- A section each, chosen from the list on the left (switchSettingsTab).
-         Every control takes effect as it is moved; the World section is saved
-         when the screen closes. -->
-    <div class="scrim hidden" id="SettingsScreen">
-        <div id="settingsPanelBox" class="panel">
-            <div class="settingsHeader panelHeader">
-                <span class="panelTitle">Settings</span>
-                <div class="menuButton small primary" id="settingsBackBtn">Done</div>
-            </div>
-            <div class="settingsBody">
-                <div class="settingsTabs">
-                    <div class="settingsTab active" data-section="video" onclick="switchSettingsTab('video')">Video</div>
-                    <div class="settingsTab" data-section="controls" onclick="switchSettingsTab('controls')">Controls</div>
-                    <div class="settingsTab" data-section="audio" onclick="switchSettingsTab('audio')">Audio</div>
-                    <div class="settingsTab" data-section="hud" onclick="switchSettingsTab('hud')">Display</div>
-                    <div class="settingsTab" data-section="access" onclick="switchSettingsTab('access')">Accessibility</div>
-                    <div class="settingsTab" data-section="game" onclick="switchSettingsTab('game')">Game</div>
-                    <div class="settingsTab worldTab" id="tabWorld" data-section="world" onclick="switchSettingsTab('world')">This World</div>
+    <!-- The whole screen: a section each, chosen from the list on the left
+         (switchSettingsTab); its rows in the middle; on the right what the row
+         pointed at is for (each row's data-help). Every control takes effect as
+         it is moved; the World section is saved when the screen closes. A
+         controller moves a row at a time (gamepad.js: rows). -->
+    <div class="hidden" id="SettingsScreen">
+        <div class="sideMenu">
+            <div class="sideHead">
+                <div class="tile ghost small" id="settingsBackBtn" title="Done">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></span>
                 </div>
+                <div class="sideTitle"><span class="sideKicker">Wonder World</span><span class="sideName">Settings</span></div>
+            </div>
+            <div class="settingsTabs">
+                <div class="settingsTab active" data-section="video" data-help="How the world looks, and how smoothly it runs. The Graphics choice at the top sets everything at once: start there, then change anything you like." onclick="switchSettingsTab('video')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M9 20.5h6M12 17v3.5"/></svg></span>
+                    <span class="stText"><span class="stName">Video</span><span class="stSub">Graphics, view and quality</span></span>
+                </div>
+                <div class="settingsTab" data-section="controls" data-help="How fast the view turns, and every control for the keyboard and mouse and for a controller." onclick="switchSettingsTab('controls')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><path d="M7.5 8.5h9a4.5 4.5 0 0 1 4.4 5.4l-.3 1.4a2.8 2.8 0 0 1-4.8 1.3L14 14.5h-4l-1.8 2.1a2.8 2.8 0 0 1-4.8-1.3l-.3-1.4a4.5 4.5 0 0 1 4.4-5.4z"/><path d="M8.5 10.5v3M7 12h3"/><path class="dot" d="M15.5 11h.01M17 12.8h.01"/></svg></span>
+                    <span class="stText"><span class="stName">Controls</span><span class="stSub">Looking around, and every key</span></span>
+                </div>
+                <div class="settingsTab" data-section="audio" data-help="How loud each kind of sound is, and whether the music steps aside for your own videos and music." onclick="switchSettingsTab('audio')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><path d="M4 9.5v5h3.2l4.8 4V5.5l-4.8 4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg></span>
+                    <span class="stText"><span class="stName">Audio</span><span class="stSub">Volume and music</span></span>
+                </div>
+                <div class="settingsTab" data-section="hud" data-help="What is shown over the world while you play." onclick="switchSettingsTab('hud')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 15.5h4M7 12.5h2"/><circle cx="16" cy="12" r="1.6"/></svg></span>
+                    <span class="stText"><span class="stName">Display</span><span class="stSub">What the screen shows</span></span>
+                </div>
+                <div class="settingsTab" data-section="access" data-help="Make the game easier to see and more comfortable to play." onclick="switchSettingsTab('access')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><circle cx="12" cy="4.8" r="1.7"/><path d="M5 8.6l7 1.4 7-1.4M12 10v5M8.8 21l3.2-6 3.2 6"/></svg></span>
+                    <span class="stText"><span class="stName">Accessibility</span><span class="stSub">Colour, contrast, motion, text</span></span>
+                </div>
+                <div class="settingsTab" data-section="game" data-help="The game itself: its version, GamePacks, what is new, and help when something goes wrong." onclick="switchSettingsTab('game')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg></span>
+                    <span class="stText"><span class="stName">Game</span><span class="stSub">Updates, GamePacks, reports</span></span>
+                </div>
+                <div class="settingsTab worldTab" id="tabWorld" data-section="world" data-help="Settings for the world you are playing in. They are saved, and take effect, when you close Settings." onclick="switchSettingsTab('world')">
+                    <span class="stIcon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9M12 3C9.4 5.6 8.2 8.6 8.2 12s1.2 6.4 3.8 9"/></svg></span>
+                    <span class="stText"><span class="stName">This World</span><span class="stSub">Mode, rules, time and weather</span></span>
+                </div>
+            </div>
+        </div>
 
-                <div class="settingsScroll">
+        <div class="settingsMain">
+            <div class="settingsTitleRow">
+                <h2 id="settingsSectionName">Video</h2>
+                <span id="settingsSectionSub">Graphics, view and quality</span>
+            </div>
+            <div class="settingsScroll" data-padscroll>
                     <!-- Video -->
                     <div class="settingsPanel" data-section="video">
-                        <div class="settingsRow tall">
+                        <div class="settingsRow tall" data-help="Sets every quality option below at once. Simple runs best on modest computers; Classic is the game as it first looked; Normal adds shadows, a prettier sky and far terrain; Pro turns everything up. Change anything below and it becomes Custom.">
                             <span class="settingsLabel">Graphics<small>One choice sets everything below. Change any of them and it becomes Custom.</small></span>
                             <select class="settingsSelect seg" id="settingGraphics">
                                 <option value="simple">Simple</option>
@@ -304,17 +430,17 @@
                         </div>
                         <div class="formNote hidden" id="splitGraphicsNote">While the screen is shared, everyone's view is kept short and plain so the game stays smooth: these come back when it is yours alone.</div>
                         <div class="settingsSectionTitle">View</div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="How wide you see. Wider shows more around you; narrower feels closer and more zoomed in. Between 70 and 80 suits most screens.">
                             <span class="settingsLabel">Field of View</span>
                             <input type="range" id="settingFov" min="50" max="110" step="1" value="75" class="settingsSlider">
                             <span class="settingsValue" id="settingFovVal">75</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="How far the world is loaded around you, in chunks of 16 blocks. This makes the biggest difference to speed: lower it first if the game feels slow.">
                             <span class="settingsLabel">Render Distance<small>chunks</small></span>
                             <input type="range" id="settingRenderDist" min="2" max="16" step="1" value="8" class="settingsSlider">
                             <span class="settingsValue" id="settingRenderDistVal">8</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Simpler land drawn past the render distance, so mountains and coasts can be seen from far away. It costs little speed, but some memory.">
                             <span class="settingsLabel">Far Terrain<small>simpler land beyond that, in chunks</small></span>
                             <select class="settingsSelect seg" id="settingFarTerrain">
                                 <option value="0">Off</option>
@@ -323,23 +449,23 @@
                                 <option value="64">64</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Where the haze at the edge of the world begins. Lower starts it sooner and fades the edge more softly.">
                             <span class="settingsLabel">Fog Distance</span>
                             <input type="range" id="settingFogDist" min="0.5" max="0.95" step="0.01" value="0.82" class="settingsSlider">
                             <span class="settingsValue" id="settingFogDistVal">82%</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Makes the whole picture lighter or darker — handy on a dim screen or in a dark cave.">
                             <span class="settingsLabel">Brightness</span>
                             <input type="range" id="settingBrightness" min="0.6" max="1.6" step="0.05" value="1.0" class="settingsSlider">
                             <span class="settingsValue" id="settingBrightnessVal">100%</span>
                         </div>
                         <div class="settingsSectionTitle">Quality</div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Draws the world with fewer pixels and stretches it to fit the screen. Lowering it speeds the game up a lot, at the cost of a softer picture.">
                             <span class="settingsLabel">Resolution</span>
                             <input type="range" id="settingResScale" min="0.5" max="1" step="0.05" value="1" class="settingsSlider">
                             <span class="settingsValue" id="settingResScaleVal">100%</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Shadows cast by the sun and the moon. Higher is sharper and reaches further, and costs more.">
                             <span class="settingsLabel">Shadows</span>
                             <select class="settingsSelect seg" id="settingShadows">
                                 <option value="off">Off</option>
@@ -348,28 +474,28 @@
                                 <option value="high">High</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Simple: soft clouds with flat bottoms. Detailed: heaped clouds, lit from the side by the sun.">
                             <span class="settingsLabel">Clouds</span>
                             <select class="settingsSelect seg" id="settingClouds">
                                 <option value="fast">Simple</option>
                                 <option value="fancy">Detailed</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Simple: flat colour with a square sun and moon. Pretty: a glowing sky, a round moon with its phases, and twinkling stars.">
                             <span class="settingsLabel">Sky</span>
                             <select class="settingsSelect seg" id="settingSky">
                                 <option value="simple">Simple</option>
                                 <option value="pretty">Pretty</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Detailed gives the ground a fine relief that catches the light, and water that reflects the sky, ripples and glints.">
                             <span class="settingsLabel">Surfaces<small>relief in the ground, water that reflects and moves</small></span>
                             <select class="settingsSelect seg" id="settingSurfaces">
                                 <option value="simple">Simple</option>
                                 <option value="detailed">Detailed</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Pieces that fly when a block breaks, and the raindrops and snowflakes you see. Off hides falling rain and snow, but you still hear it.">
                             <span class="settingsLabel">Particles</span>
                             <select class="settingsSelect seg" id="settingParticles">
                                 <option value="off">Off</option>
@@ -378,14 +504,14 @@
                                 <option value="high">High</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Your eyes adjust to the light: caves and nights brighten after a moment, and torches, lamps and the sun glow.">
                             <span class="settingsLabel">Eye Adaptation<small>exposure follows the light, and bright lights glow</small></span>
                             <select class="settingsSelect seg" id="settingEyeAdapt">
                                 <option value="off">Off</option>
                                 <option value="on">On</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="The most frames drawn each second. A limit keeps a laptop cooler and quieter, and saves battery.">
                             <span class="settingsLabel">Max Frame Rate</span>
                             <select class="settingsSelect seg" id="settingMaxFps">
                                 <option value="30">30</option>
@@ -398,12 +524,12 @@
 
                     <!-- Controls -->
                     <div class="settingsPanel hidden" data-section="controls">
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="How fast the view turns when you move the mouse or push the right stick.">
                             <span class="settingsLabel">Look Sensitivity<small>the mouse, and a controller's right stick</small></span>
                             <input type="range" id="settingSensitivity" min="0.2" max="4" step="0.1" value="1.0" class="settingsSlider">
                             <span class="settingsValue" id="settingSensitivityVal">1.0</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Push up to look down and down to look up, as in a plane.">
                             <span class="settingsLabel">Invert Y Axis</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingInvertY"><span class="track"></span></label>
                         </div>
@@ -430,27 +556,31 @@
 
                     <!-- Audio -->
                     <div class="settingsPanel hidden" data-section="audio">
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Every sound in the game at once.">
                             <span class="settingsLabel">Master Volume<small>everything</small></span>
                             <input type="range" id="settingMasterVolume" min="0" max="1" step="0.05" value="1" class="settingsSlider">
                             <span class="settingsValue" id="settingMasterVolumeVal">100%</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="The music that plays in the menus.">
                             <span class="settingsLabel">Music</span>
                             <input type="range" id="settingMusicVolume" min="0" max="1" step="0.05" value="0.6" class="settingsSlider">
                             <span class="settingsValue" id="settingMusicVolumeVal">60%</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="When a video or a music app is playing on your computer, the game’s music fades out at once and waits, and comes back when it stops. Every other sound keeps playing. (Windows)">
+                            <span class="settingsLabel">Pause for Other Media<small>the music waits while a video or a music app is playing (Windows)</small></span>
+                            <label class="settingsToggle"><input type="checkbox" id="settingMusicGivesWay" checked><span class="track"></span></label>
+                        </div>
+                        <div class="settingsRow" data-help="Footsteps, mining, blocks, animals — everything you and the world around you do.">
                             <span class="settingsLabel">Sounds<small>footsteps, blocks, animals</small></span>
                             <input type="range" id="settingSfxVolume" min="0" max="1" step="0.05" value="0.9" class="settingsSlider">
                             <span class="settingsValue" id="settingSfxVolumeVal">90%</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Birds by day, crickets at night, the hollow sound of caves, and waves near the sea.">
                             <span class="settingsLabel">Ambience<small>birds, crickets, caves, water</small></span>
                             <input type="range" id="settingAmbienceVolume" min="0" max="1" step="0.05" value="0.7" class="settingsSlider">
                             <span class="settingsValue" id="settingAmbienceVolumeVal">70%</span>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Rain, wind and thunder.">
                             <span class="settingsLabel">Weather<small>rain, wind and thunder</small></span>
                             <input type="range" id="settingWeatherVolume" min="0" max="1" step="0.05" value="0.8" class="settingsSlider">
                             <span class="settingsValue" id="settingWeatherVolumeVal">80%</span>
@@ -459,15 +589,15 @@
 
                     <!-- Display (HUD) -->
                     <div class="settingsPanel hidden" data-section="hud">
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Shows where you are in the world — x, y and z — in a corner of the screen.">
                             <span class="settingsLabel">Show Coordinates</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingShowCoords" checked><span class="track"></span></label>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="The small mark in the middle of the screen that shows what you are aiming at.">
                             <span class="settingsLabel">Show Crosshair</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingCrosshair" checked><span class="track"></span></label>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Shows how many frames a second the game is drawing.">
                             <span class="settingsLabel">Show FPS</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingShowFps"><span class="track"></span></label>
                         </div>
@@ -475,7 +605,7 @@
 
                     <!-- Accessibility -->
                     <div class="settingsPanel hidden" data-section="access">
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Shifts the colours of the world so they are easier to tell apart with each kind of colour blindness.">
                             <span class="settingsLabel">Colorblind Mode</span>
                             <select class="settingsSelect" id="settingColorblind">
                                 <option value="none">None</option>
@@ -484,15 +614,15 @@
                                 <option value="tritanopia">Tritanopia (blue-weak)</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Menus in white on black, with heavier lines.">
                             <span class="settingsLabel">High Contrast Menus</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingHighContrast"><span class="track"></span></label>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Stops menu animations and softens lightning flashes, which can trigger photosensitivity.">
                             <span class="settingsLabel">Reduce Motion<small>also softens lightning flashes</small></span>
                             <label class="settingsToggle"><input type="checkbox" id="settingReduceMotion"><span class="track"></span></label>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Bigger text in the menus.">
                             <span class="settingsLabel">Large Text</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingLargeText"><span class="track"></span></label>
                         </div>
@@ -500,19 +630,23 @@
 
                     <!-- Game: updates, reset -->
                     <div class="settingsPanel hidden" data-section="game">
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Looks for a newer version of the game.">
                             <span class="settingsLabel">Game Version<small id="updateCheckStatus"></small></span>
                             <div class="menuButton small" id="settingCheckUpdates">Check for Updates</div>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow packsSettingRow" data-help="Packs that change how the game looks and sounds, or add new blocks, items and creatures. You choose which ones a world uses when you make it, or in its World Settings.">
+                            <span class="settingsLabel">GamePacks<small>new textures, sounds, blocks, items and creatures, for the worlds you choose</small></span>
+                            <div class="menuButton small" id="settingGamePacks">Manage</div>
+                        </div>
+                        <div class="settingsRow" data-help="What this version of the game added and fixed.">
                             <span class="settingsLabel">Release Notes<small>what this version added and fixed</small></span>
                             <div class="menuButton small" id="settingReleaseNotes">View</div>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="A list of recent problems, kept only on this computer, to copy and send if you need help.">
                             <span class="settingsLabel">Error Reports<small>recent crashes and errors, to read or copy</small></span>
                             <div class="menuButton small" id="settingReports">View</div>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Puts every setting on this screen back the way it came. Your worlds are not touched.">
                             <span class="settingsLabel">All Settings<small>put every setting back as it came</small></span>
                             <div class="menuButton small danger" id="settingsResetBtn">Reset to Defaults</div>
                         </div>
@@ -520,7 +654,11 @@
 
                     <!-- This world (in a game only) -->
                     <div class="settingsPanel hidden" data-section="world">
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="The world's name, as the list of worlds shows it. Saved when you close Settings; left empty, it keeps the name it has.">
+                            <span class="settingsLabel">Name</span>
+                            <input class="worldFormInput" id="settingWorldName" type="text" placeholder="New World" maxlength="40" autocomplete="off" spellcheck="false">
+                        </div>
+                        <div class="settingsRow" data-help="Survival: the real game. Creative: every block is yours, nothing hurts, and you can fly. Spectator: fly through anything and just look.">
                             <span class="settingsLabel">Game Mode</span>
                             <select class="settingsSelect seg" id="settingGameMode">
                                 <option value="SURVIVAL">Survival</option>
@@ -528,7 +666,7 @@
                                 <option value="SPECTATOR">Spectator</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="How hard the world is on you.">
                             <span class="settingsLabel">Difficulty</span>
                             <select class="settingsSelect seg" id="settingDifficulty">
                                 <option value="PEACEFUL">Peaceful</option>
@@ -537,16 +675,20 @@
                                 <option value="HARD">Hard</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Whether players can hurt each other in this world.">
                             <span class="settingsLabel">PvP<small>players can hurt each other</small></span>
                             <label class="settingsToggle"><input type="checkbox" id="settingPvp" checked><span class="track"></span></label>
                         </div>
                         <div class="settingsSectionTitle">Time &amp; Weather</div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="Off: the clock stands still at the hour it is now.">
                             <span class="settingsLabel">Daylight Cycle</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingDaylightCycle" checked><span class="track"></span></label>
                         </div>
-                        <div class="settingsRow">
+                        <div class="settingsRow" data-help="On: the weather changes by itself, following the land. Off: the weather stays as it is now.">
+                            <span class="settingsLabel">Weather Cycle</span>
+                            <label class="settingsToggle"><input type="checkbox" id="settingWeatherCycle" checked><span class="track"></span></label>
+                        </div>
+                        <div class="settingsRow" data-help="Jumps the clock to that hour once, when you close Settings.">
                             <span class="settingsLabel">Time of Day<small>jumps there once</small></span>
                             <select class="settingsSelect" id="settingTimeOfDay">
                                 <option value="">Keep current</option>
@@ -559,10 +701,10 @@
                                 <option value="0">Midnight</option>
                             </select>
                         </div>
-                        <div class="settingsRow">
-                            <span class="settingsLabel">Weather</span>
+                        <div class="settingsRow" data-help="Changes the weather to that once, when you close Settings. With the Weather Cycle on, it changes by itself again after a while.">
+                            <span class="settingsLabel">Weather<small>changes to it once</small></span>
                             <select class="settingsSelect" id="settingWeather">
-                                <option value="dynamic">Dynamic (changes naturally)</option>
+                                <option value="">Keep current</option>
                                 <optgroup label="Clear">
                                     <option value="clear">Fully Clear</option>
                                     <option value="sunny">Sunny</option>
@@ -608,8 +750,21 @@
                         <div class="formNote">These apply to this world, when you close Settings.</div>
                     </div>
                 </div>
+            <div class="settingsKeys">
+                <span><kbd class="pad">LB</kbd> <kbd class="pad">RB</kbd> section</span>
+                <span><kbd class="pad">◀</kbd> <kbd class="pad">▶</kbd> change</span>
+                <span><kbd class="pad">A</kbd> choose</span>
+                <span><kbd>Esc</kbd> or <kbd class="pad">B</kbd> back</span>
             </div>
         </div>
+
+        <!-- What the row under the pointer (or the controller's ring) is for (main.js: settingsHelp). -->
+        <aside class="settingsHelp" id="settingsHelp">
+            <span class="sideKicker" id="settingsHelpKicker">About this section</span>
+            <div class="settingsHelpTitle" id="settingsHelpTitle">Video</div>
+            <p class="settingsHelpText" id="settingsHelpText"></p>
+            <div class="settingsHelpKeys" id="settingsHelpKeys"></div>
+        </aside>
     </div>
 
     <!-- ── Credits ────────────────────────────────────────────────────────── -->
@@ -619,6 +774,7 @@
             <div class="creditsList">
                 <div class="creditRow"><span class="creditRole">Developer</span><span class="creditName">Alex Fischer</span></div>
                 <div class="creditRow"><span class="creditRole">Music</span><span class="creditName">Solomon Henley</span></div>
+                <div class="creditRow"><span class="creditRole">Play Tester</span><span class="creditName">Alaster Ashford</span></div>
             </div>
             <div class="formNote">Wonder World &nbsp;·&nbsp; Interlinked Creations</div>
             <div class="menuButton primary" id="creditsBackBtn">Back</div>
@@ -646,6 +802,83 @@
         </div>
     </div>
 
+    <!-- The structure post (main.js: STRUCTURES): a box of the world, from the
+         post, copied to a .wwstruct file and built again. The world stays in
+         view: the box is outlined in it. -->
+    <div class="scrim top clear hidden" id="StructureScreen">
+        <div class="panel popup structPanel">
+            <div class="popupTitle">Structure Post</div>
+            <div class="formNote">A box of the world, measured from this post (outlined in gold). Copy what is in it, save it as a file to keep or share, and build a structure from a file.</div>
+            <!-- The structure, as a little model (StructurePreview.js): drag to turn it, the wheel to come closer. -->
+            <div class="structPreviewWrap">
+                <canvas id="structPreview" title="Drag to turn it; the wheel brings it closer"></canvas>
+                <div class="structPreviewNote" id="structPreviewNote"></div>
+            </div>
+            <div class="structPreviewBar">
+                <div class="menuButton small" id="structViewHeld" data-help="Show the structure you hold: the one copied or loaded, which Build Here puts down.">Held structure</div>
+                <div class="menuButton small" id="structViewBox" data-help="Show what is in the box now.">In the box</div>
+                <div class="menuButton small quiet" id="structTurnL" title="Turn it left">↺</div>
+                <div class="menuButton small quiet" id="structTurnR" title="Turn it right">↻</div>
+                <div class="menuButton small quiet" id="structZoomIn" title="Closer">+</div>
+                <div class="menuButton small quiet" id="structZoomOut" title="Further">−</div>
+            </div>
+            <div class="settingsRow" data-help="The name the structure is saved under.">
+                <span class="settingsLabel">Name</span>
+                <input class="worldFormInput" id="structName" type="text" placeholder="Structure" maxlength="48" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="settingsSectionTitle">The box's corner, from the post</div>
+            <div class="settingsRow" data-help="How far east of the post the box begins (west, below zero).">
+                <span class="settingsLabel">East<small>negative: west</small></span>
+                <input type="range" id="structOx" min="-64" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
+                <span class="settingsValue" id="structOxVal">0</span>
+            </div>
+            <div class="settingsRow" data-help="How far above the post the box begins (below it, under zero).">
+                <span class="settingsLabel">Up<small>negative: down</small></span>
+                <input type="range" id="structOy" min="-64" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
+                <span class="settingsValue" id="structOyVal">0</span>
+            </div>
+            <div class="settingsRow" data-help="How far south of the post the box begins (north, below zero).">
+                <span class="settingsLabel">South<small>negative: north</small></span>
+                <input type="range" id="structOz" min="-64" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
+                <span class="settingsValue" id="structOzVal">0</span>
+            </div>
+            <div class="settingsSectionTitle">Its size, in blocks</div>
+            <div class="settingsRow" data-help="How wide the box is, from its corner eastward.">
+                <span class="settingsLabel">Width<small>east to west</small></span>
+                <input type="range" id="structW" min="1" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
+                <span class="settingsValue" id="structWVal">0</span>
+            </div>
+            <div class="settingsRow" data-help="How tall the box is, from its corner upward.">
+                <span class="settingsLabel">Height<small>up</small></span>
+                <input type="range" id="structH" min="1" max="128" step="1" value="0" class="settingsSlider" data-fine="1">
+                <span class="settingsValue" id="structHVal">0</span>
+            </div>
+            <div class="settingsRow" data-help="How deep the box is, from its corner southward.">
+                <span class="settingsLabel">Depth<small>north to south</small></span>
+                <input type="range" id="structD" min="1" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
+                <span class="settingsValue" id="structDVal">0</span>
+            </div>
+            <div class="settingsRow" data-help="On: the structure's empty space clears what is there as it is built. Off: only its blocks are put down, and what was there stays round them.">
+                <span class="settingsLabel">Build its air too<small>clears what is in the way</small></span>
+                <label class="settingsToggle"><input type="checkbox" id="structAir" checked><span class="track"></span></label>
+            </div>
+            <div class="settingsRow" data-help="On: a structure with a Structure Connector in it is built with that connector on the nearest connector in the world (within 40 blocks of the box), so pieces made to meet line up. Hold a connector to see where they are.">
+                <span class="settingsLabel">Join at a connector<small>when the structure has one</small></span>
+                <label class="settingsToggle"><input type="checkbox" id="structJoin" checked><span class="track"></span></label>
+            </div>
+            <div class="formNote structHeld" id="structHeld"></div>
+            <div class="formNote structStatus" id="structStatus"></div>
+            <div class="popupButtons">
+                <div class="menuButton" id="structCopyBtn">Copy Box</div>
+                <div class="menuButton" id="structSaveBtn">Save Box to File</div>
+                <div class="menuButton" id="structLoadBtn">Load File</div>
+                <div class="menuButton primary" id="structBuildBtn">Build Here</div>
+                <div class="menuButton quiet" id="structCloseBtn">Close</div>
+            </div>
+            <input type="file" id="structFileInput" accept=".wwstruct,.json" class="hidden">
+        </div>
+    </div>
+
     <!-- What went wrong lately (main.js: REPORTS). Settings → Game → Error Reports. -->
     <div class="scrim top hidden" id="ReportsScreen">
         <div class="panel popup wide releaseNotesPanel">
@@ -657,6 +890,23 @@
                 <div class="menuButton danger" id="reportsClearBtn">Clear</div>
                 <div class="menuButton primary" id="reportsCloseBtn">Close</div>
             </div>
+        </div>
+    </div>
+
+    <!-- The GamePacks this computer has (main.js: GAMEPACKS). Settings → Game → GamePacks. -->
+    <div class="scrim top hidden" id="GamePacksScreen">
+        <div class="panel popup wide releaseNotesPanel">
+            <div class="popupTitle">GamePacks</div>
+            <div class="formNote">A GamePack changes how the game looks and sounds, and can add blocks, items and creatures. Choose the packs a world is played with when you make it, or in its Settings.</div>
+            <div class="releaseNotesBody packList" id="packsList"></div>
+            <div class="formNote" id="packsCacheNote"></div>
+            <div class="popupButtons">
+                <div class="menuButton" id="packsImportBtn">Import GamePack</div>
+                <div class="menuButton" id="packsFolderBtn">Open Folder</div>
+                <div class="menuButton hidden" id="packsClearBtn">Clear Downloaded</div>
+                <div class="menuButton primary" id="packsCloseBtn">Close</div>
+            </div>
+            <input class="hidden" id="packsImportFile" type="file" accept=".zip,.wwpack">
         </div>
     </div>
 
@@ -817,7 +1067,12 @@
                         <div class="menuButton small quiet" id="charZoomBtn">Whole figure</div>
                         <div class="menuButton small quiet" id="charTurnRightBtn" title="Turn">&#x21BB;</div>
                     </div>
-                    <div class="formNote">Drag to turn. This look is kept with your name.</div>
+                    <!-- Up to ten looks with this name (main.js: Looks). -->
+                    <div class="skinSlotsHead">
+                        <span class="skinSlotsTitle">Your looks</span>
+                        <span class="skinSlotsNote">Pick one to wear it. Changes are kept in the one you wear. <b>+</b> saves a copy to change. Right-click (<kbd class="pad">X</kbd>) clears one.</span>
+                    </div>
+                    <div class="skinSlots" id="skinSlots"></div>
                 </div>
                 <div class="charEditor">
                     <div class="charTabs" id="charTabs"></div>
@@ -827,79 +1082,313 @@
         </div>
     </div>
 
-    <!-- ── How To Play ────────────────────────────────────────────────────── -->
-    <div class="scrim hidden" id="HowToPlayScreen">
-        <div id="howToBox" class="panel">
-            <div class="howToHeader panelHeader">
-                <span class="panelTitle">How to Play</span>
-                <div class="menuButton small primary" id="howToBackBtn">Got it</div>
+    <!-- ── How to Play: the Electronic Manual ───────────────────────────────── -->
+    <!-- The whole screen: the chapters down the left (built from the pages' data-title and data-sub),
+         a page at a time on the right (main.js: THE MANUAL). Arrow keys, LB / RB or the buttons turn
+         the pages; the right stick scrolls one; Esc or B closes it. -->
+    <div class="hidden" id="HowToPlayScreen">
+        <div class="sideMenu">
+            <div class="sideHead">
+                <div class="tile ghost small" id="howToBackBtn" title="Close the manual">
+                    <span class="tileIcon"><svg viewBox="0 0 24 24"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></span>
+                </div>
+                <div class="sideTitle"><span class="sideKicker">Wonder World</span><span class="sideName">Electronic Manual</span></div>
             </div>
-            <div class="howToScroll">
-                <div class="howToGoal">
-                    <strong>Wonder World: Beta</strong><br>
-                    Your goal for now: dig deep, find <strong>Gold</strong>, craft a full set of
-                    <strong>Gold Armor</strong> (helmet, chestplate, leggings, boots), and make it
-                    back to the <strong>surface</strong> alive.
-                </div>
+            <div class="manualToc" id="manualToc"></div>
+        </div>
 
-                <div class="howToColumns">
-                    <div>
-                        <div class="howToSectionTitle">Moving</div>
-                        <ul class="howToList">
-                            <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move</li>
-                            <li><kbd>Mouse</kbd> look around</li>
-                            <li><kbd>Space</kbd> jump, swim up</li>
-                            <li>Double-tap the key you are walking with (<kbd>W</kbd>, <kbd>A</kbd>, <kbd>S</kbd> or <kbd>D</kbd>) to sprint</li>
-                            <li><kbd>Shift</kbd> crouch (slow, quiet, and you will not step off an edge); fly down; get up from a chair or a bed</li>
-                            <li><kbd>F2</kbd> screenshot (it is kept in the Screenshots folder: Pause → Screenshots Folder)</li>
-                            <li><kbd>V</kbd> see yourself from behind, from in front, or through your own eyes</li>
-                        </ul>
+        <div class="manualBook">
+            <div class="manualPages" id="manualPages" data-padscroll>
 
-                        <div class="howToSectionTitle">Using things</div>
-                        <ul class="howToList">
-                            <li><kbd>Left-click</kbd> mine blocks and attack</li>
-                            <li><kbd>Right-click</kbd> use what you hold: place a block, eat, draw a bow, or open a station (crafting table, oven, smelter, chest)</li>
-                            <li>Stuck with your head in a block? Just <b>mine</b> — it digs out the block at your head first</li>
-                        </ul>
-
-                        <div class="howToSectionTitle">Menus</div>
-                        <ul class="howToList">
-                            <li><kbd>Esc</kbd> close a menu, or pause</li>
-                            <li>Click the screen to take hold of the mouse again</li>
-                        </ul>
-
-                        <div class="howToSectionTitle">With a controller</div>
-                        <ul class="howToList">
-                            <li><kbd class="pad">Left stick</kbd> move (click it to sprint) &nbsp;·&nbsp; <kbd class="pad">Right stick</kbd> look</li>
-                            <li><kbd class="pad">A</kbd> jump &nbsp;·&nbsp; <kbd class="pad">B</kbd> sneak &nbsp;·&nbsp; <kbd class="pad">RT</kbd> mine and attack &nbsp;·&nbsp; <kbd class="pad">LT</kbd> place and use</li>
-                            <li><kbd class="pad">LB</kbd> <kbd class="pad">RB</kbd> hotbar &nbsp;·&nbsp; <kbd class="pad">Y</kbd> inventory &nbsp;·&nbsp; <kbd class="pad">X</kbd> crafting &nbsp;·&nbsp; <kbd class="pad">Start</kbd> pause</li>
-                            <li>In menus: <kbd class="pad">D-pad</kbd> to move, <kbd class="pad">A</kbd> to choose, <kbd class="pad">B</kbd> to go back. The full list is in Settings, under Controls.</li>
-                        </ul>
-
-                        <div class="howToSectionTitle">Playing together</div>
-                        <ul class="howToList">
-                            <li><b>On this screen:</b> pause, open <b>Players</b>, and press <kbd class="pad">A</kbd> on another controller. Up to four, each with their own part of the screen</li>
-                            <li><b>On your network:</b> pause, open <b>Players</b> and turn on <b>Open to the network</b>. The others choose <b>Play</b>, then <b>Join a game</b></li>
-                        </ul>
+                <section class="manualPage" data-title="Welcome" data-sub="What Wonder World is, and your first day">
+                    <h2>Welcome to Wonder World</h2>
+                    <p class="lead">A world of blocks that goes on and on: rolling hills, mountains with snow on their peaks, rivers, lakes and seas, deep caves full of ore, and the Quiddles, the people who live there. Dig anything, build anything, and go anywhere.</p>
+                    <div class="mBox goal">
+                        <img class="mPic" src="data/textures/items/gold_chestplate.png" alt="">
+                        <div><b>Your goal in this Beta</b><br>Dig deep, find <b>gold</b>, make a full set of <b>gold armor</b> — helmet, chestplate, leggings and boots — and make it back up to the surface alive.</div>
                     </div>
-                    <div>
-                        <div class="howToSectionTitle">Inventory &amp; crafting</div>
-                        <ul class="howToList">
-                            <li><kbd>E</kbd> inventory &nbsp;·&nbsp; <kbd>C</kbd> crafting, or the creative menu</li>
-                            <li><kbd>1</kbd> – <kbd>0</kbd> pick a hotbar slot</li>
-                            <li><b>Crafting Table</b> tools, armor and blocks &nbsp;·&nbsp; <b>Oven</b> cooks food &nbsp;·&nbsp; <b>Smelter</b> ingots and glass</li>
-                            <li>Mine ore, smelt it into ingots, then craft armor and tools</li>
-                        </ul>
+                    <h3>Your first day</h3>
+                    <ol class="mSteps">
+                        <li><b>Make a world.</b> Press <b>Play</b>, then <b>New World</b>. Give it a name and choose <b>Survival</b> to play the real game, or <b>Creative</b> to build freely.</li>
+                        <li><b>Gather wood.</b> Hold <kbd>Left-click</kbd> (<kbd class="pad">RT</kbd>) on a tree trunk for blocks of wood. A branch comes off as a piece of itself, as thick as it was: thin ones make sticks, thick ones planks.</li>
+                        <li><b>Craft.</b> Press <kbd>C</kbd> (<kbd class="pad">X</kbd>): turn wood into planks, planks into sticks and a <b>crafting table</b>, and then wooden tools.</li>
+                        <li><b>Find coal</b> in the rock and make <b>torches</b> before night falls. A day lasts twenty minutes.</li>
+                        <li><b>Make a shelter</b> and a <b>bed</b>. Sleeping passes the night, and the bed is where you come back to if you fall.</li>
+                    </ol>
+                    <div class="mBox tip"><b>Reading this manual</b> — pick a chapter on the left, or turn the pages with <kbd>←</kbd> <kbd>→</kbd>, the buttons below, or <kbd class="pad">LB</kbd> <kbd class="pad">RB</kbd>. The right stick scrolls a page.</div>
+                </section>
 
-                        <div class="howToSectionTitle">Staying alive</div>
-                        <ul class="howToList">
-                            <li>Keep an eye on <b>Health</b>, <b>Hunger</b> and <b>Energy</b></li>
-                            <li>Hold <kbd>Right-click</kbd> with food to eat (watch the bar)</li>
-                            <li>Don't suffocate inside blocks, and beware long falls in deep caves</li>
-                            <li>Gold is near the very bottom of the world — pack food before you dig</li>
-                        </ul>
+                <section class="manualPage" data-title="Controls" data-sub="Keyboard and mouse, and a controller">
+                    <h2>Controls</h2>
+                    <p class="lead">Play with a keyboard and mouse or with a controller — and switch between them at any time: the game follows whichever you touched last.</p>
+                    <div class="keyGrid pad">
+                        <span class="keyHead">To</span><span class="keyHead">Keyboard and mouse</span><span class="keyHead">Controller</span>
+                        <span>Move</span><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span><kbd class="pad">Left stick</kbd></span>
+                        <span>Look around</span><span><kbd>Mouse</kbd></span><span><kbd class="pad">Right stick</kbd></span>
+                        <span>Jump, swim up</span><span><kbd>Space</kbd></span><span><kbd class="pad">A</kbd></span>
+                        <span>Sprint</span><span>double-tap <kbd>W</kbd>, <kbd>A</kbd>, <kbd>S</kbd> or <kbd>D</kbd></span><span>click <kbd class="pad">Left stick</kbd></span>
+                        <span>Crouch, fly down, get up</span><span><kbd>Shift</kbd></span><span><kbd class="pad">B</kbd></span>
+                        <span>Mine, attack</span><span><kbd>Left-click</kbd></span><span><kbd class="pad">RT</kbd></span>
+                        <span>Place, use, eat</span><span><kbd>Right-click</kbd></span><span><kbd class="pad">LT</kbd></span>
+                        <span>Hotbar slot</span><span><kbd>1</kbd> – <kbd>0</kbd></span><span><kbd class="pad">LB</kbd> <kbd class="pad">RB</kbd></span>
+                        <span>Inventory</span><span><kbd>E</kbd></span><span><kbd class="pad">Y</kbd></span>
+                        <span>Crafting</span><span><kbd>C</kbd></span><span><kbd class="pad">X</kbd></span>
+                        <span>Change the view</span><span><kbd>V</kbd> or <kbd>F5</kbd></span><span>click <kbd class="pad">Right stick</kbd></span>
+                        <span>Screenshot</span><span><kbd>F2</kbd></span><span><kbd class="pad">View</kbd></span>
+                        <span>Chat</span><span><kbd>T</kbd>, or <kbd>/</kbd> for a command</span><span>needs a keyboard</span>
+                        <span>Pause</span><span><kbd>Esc</kbd></span><span><kbd class="pad">Start</kbd></span>
+                        <span>In a menu</span><span>click; <kbd>Esc</kbd> to go back</span><span><kbd class="pad">D-pad</kbd> move, <kbd class="pad">A</kbd> choose, <kbd class="pad">B</kbd> back</span>
                     </div>
-                </div>
+                    <div class="mBox tip"><b>Lost the mouse?</b> If the game says <i>Click to play</i>, click anywhere on the world to take hold of the mouse again.</div>
+                </section>
+
+                <section class="manualPage" data-title="Getting Around" data-sub="Walking, climbing, swimming and flying">
+                    <h2>Getting Around</h2>
+                    <h3>On foot</h3>
+                    <ul class="mList">
+                        <li><b>Sprint</b> by tapping the key you walk with twice (or clicking the left stick). Running keeps going until you let go.</li>
+                        <li><b>Jump</b> a little over a block high: onto a block, but not over a fence.</li>
+                        <li><b>Hills are smooth.</b> Walk up slopes, slabs and stairs without jumping; a whole block still needs a jump.</li>
+                        <li><b>Crouch</b> (<kbd>Shift</kbd> / <kbd class="pad">B</kbd>) to move slowly and quietly. Crouching, you will not step off an edge — so you can lean out over a drop to build.</li>
+                        <li><b>Ladders:</b> walk into one, or jump, to climb. Let go to slide down; crouch to hold on.</li>
+                    </ul>
+                    <h3>Water, ice and weather</h3>
+                    <ul class="mList">
+                        <li>Hold <kbd>Space</kbd> (<kbd class="pad">A</kbd>) to swim up. At the surface it keeps your head just above the water; tap it there to leap out, or swim into a bank at the water's level to climb out onto it. Landing in water breaks a fall of any height.</li>
+                        <li><b>Running water</b> carries you along with it, and a waterfall pulls you down.</li>
+                        <li><b>Ice</b> and the glaze of freezing rain are slippery. Strong winds lean on you, and a tornado will pull you in.</li>
+                    </ul>
+                    <h3>Falling</h3>
+                    <p>A drop of four blocks does you no harm. Any further and it hurts — a lot, from high up.</p>
+                    <h3>Flying</h3>
+                    <p>In <b>Creative</b> and <b>Spectator</b> you can fly: <kbd>Space</kbd> goes up and <kbd>Shift</kbd> goes down. A Spectator can fly through anything.</p>
+                    <h3>Seeing yourself</h3>
+                    <p>Press <kbd>V</kbd> or <kbd>F5</kbd> to look through your own eyes, over your shoulder, or at yourself from the front. <kbd>F2</kbd> takes a screenshot; <b>Pause → Screenshots Folder</b> shows where they are kept.</p>
+                </section>
+
+                <section class="manualPage" data-title="Mining & Building" data-sub="Tools, placing blocks, and light">
+                    <h2>Mining &amp; Building</h2>
+                    <h3>Mining</h3>
+                    <p>Hold <kbd>Left-click</kbd> (<kbd class="pad">RT</kbd>) on a block until it breaks; most blocks drop something you can pick up.</p>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/wooden_pickaxe.png" alt=""><figcaption>Pickaxe<br><small>stone, ores, bricks</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/stone_axe.png" alt=""><figcaption>Axe<br><small>logs and wood</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/iron_shovel.png" alt=""><figcaption>Shovel<br><small>dirt, sand, gravel</small></figcaption></figure>
+                    </div>
+                    <ul class="mList">
+                        <li>A tool only speeds up the blocks it is made for. <b>Stone and ores need a pickaxe</b>: without one they are slow to break and drop nothing.</li>
+                        <li>Better materials work faster: wood, then stone, iron, and gold, the fastest of all.</li>
+                    </ul>
+                    <h3>Building</h3>
+                    <ul class="mList">
+                        <li><kbd>Right-click</kbd> (<kbd class="pad">LT</kbd>) places the block in your hand against the face you are looking at.</li>
+                        <li><b>Slabs</b> go in the lower or upper half, depending on where you click; a slab on its other half makes a whole block. <b>Stairs</b> climb the way you are looking, and hang upside down under a ceiling.</li>
+                        <li><b>Doors and beds</b> need room for both halves. Two doors side by side make double doors. <b>Fences and walls</b> join up with their neighbours.</li>
+                        <li>Right-clicking a door, chest or bed <i>uses</i> it. Hold <kbd>Shift</kbd> to place a block against it instead.</li>
+                        <li>On smooth ground, the blocks you put down blend into the hills around them.</li>
+                    </ul>
+                    <h3>Light</h3>
+                    <div class="mBox">
+                        <img class="mPic" src="data/textures/items/torch.png" alt="">
+                        <div><b>Torches</b> are coal (or charcoal) and a stick — four at a time. Hold one and it lights the way around you. <b>Lanterns</b> and <b>lamps</b> shine brighter still.</div>
+                    </div>
+                </section>
+
+                <section class="manualPage" data-title="Staying Alive" data-sub="Health, food, sleep, and coming back">
+                    <h2>Staying Alive</h2>
+                    <p class="lead">In Survival, three bars at the bottom of the screen matter: <b>Health</b>, <b>Hunger</b> and <b>Energy</b>.</p>
+                    <h3>Eating</h3>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/raw_beef.png" alt=""><figcaption>Raw</figcaption></figure>
+                        <figure class="arrow">→</figure>
+                        <figure><img class="mPic" src="data/textures/items/cooked_beef.png" alt=""><figcaption>Cooked</figcaption></figure>
+                    </div>
+                    <p>Hold <kbd>Right-click</kbd> with food in your hand to eat it. Cook meat in an <b>oven</b>, or hold it over a lit <b>campfire</b> and right-click.</p>
+                    <h3>Dangers</h3>
+                    <ul class="mList">
+                        <li>Long falls, fire, a lightning strike close by, and bombs.</li>
+                        <li>Getting your head stuck in a block — just mine your way out.</li>
+                        <li>Quiddles you have hurt. They fight back.</li>
+                    </ul>
+                    <h3>Resting</h3>
+                    <ul class="mList">
+                        <li><b>Sleep</b> in a bed at any hour. When everyone in the world is in bed, time moves on until sunrise or sunset, and you wake rested and healed.</li>
+                        <li>Sitting in a <b>chair</b> or on a <b>sofa</b> gets your energy back. Get up with <kbd>Shift</kbd> or <kbd>Space</kbd>.</li>
+                    </ul>
+                    <h3>If you fall</h3>
+                    <p>You come back at the last bed you lay in, as long as it is still standing — otherwise at the world's spawn.</p>
+                    <h3>Game modes</h3>
+                    <p><b>Survival</b>: the real game. <b>Creative</b>: every block is yours, nothing hurts, and you can fly. <b>Spectator</b>: fly through anything, and just look.</p>
+                </section>
+
+                <section class="manualPage" data-title="Inventory & Crafting" data-sub="What you carry, and what you can make">
+                    <h2>Inventory &amp; Crafting</h2>
+                    <h3>Your inventory</h3>
+                    <ul class="mList">
+                        <li>Press <kbd>E</kbd> (<kbd class="pad">Y</kbd>). The bottom row is your <b>hotbar</b>: pick a slot with <kbd>1</kbd> – <kbd>0</kbd> or <kbd class="pad">LB</kbd> <kbd class="pad">RB</kbd>.</li>
+                        <li>Armor goes in its own slots — helmet, chestplate, leggings, boots — and arrows in a quiver.</li>
+                        <li>Click to pick up a stack and put it down; right-click to take half; <kbd>Shift</kbd>-click to send a stack across to a chest.</li>
+                        <li>Everything has a weight, and you can only carry so much.</li>
+                    </ul>
+                    <h3>Crafting</h3>
+                    <p>Press <kbd>C</kbd> (<kbd class="pad">X</kbd>) for the list of what you can make from what you have. Some things need a station nearby:</p>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/crafting_table.png" alt=""><figcaption>Crafting Table<br><small>tools, armor, blocks</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/oven.png" alt=""><figcaption>Oven<br><small>food, charcoal</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/smelter.png" alt=""><figcaption>Smelter<br><small>ingots, glass</small></figcaption></figure>
+                    </div>
+                    <h3>The road to gold armor</h3>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/stone_pickaxe.png" alt=""><figcaption>Stone pickaxe</figcaption></figure>
+                        <figure class="arrow">→</figure>
+                        <figure><img class="mPic" src="data/textures/items/raw_gold.png" alt=""><figcaption>Gold ore</figcaption></figure>
+                        <figure class="arrow">→</figure>
+                        <figure><img class="mPic" src="data/textures/items/gold_ingot.png" alt=""><figcaption>Smelt</figcaption></figure>
+                        <figure class="arrow">→</figure>
+                        <figure><img class="mPic" src="data/textures/items/gold_helmet.png" alt=""><figcaption>Armor</figcaption></figure>
+                    </div>
+                    <p>Gold lies deep — near the bottom of the world. Iron is easier to find, and iron tools will get you there faster.</p>
+                    <h3>Chests</h3>
+                    <p>A chest holds twenty-seven stacks. Right-click to open it; break it and everything inside spills out.</p>
+                    <div class="mBox tip"><b>In Creative</b>, <kbd>C</kbd> opens every block and item there is, on shelves — Natural, Building, Tools, Food and Materials — with a search box.</div>
+                </section>
+
+                <section class="manualPage" data-title="Things to Use" data-sub="Doors, beds, campfires, buckets and more">
+                    <h2>Things to Use</h2>
+                    <p class="lead">Right-click (<kbd class="pad">LT</kbd>) uses things. Most of what you can build does something.</p>
+                    <dl class="mDefs">
+                        <dt>Doors, gates and curtains</dt><dd>Open and shut. A gate swings away from you.</dd>
+                        <dt>Beds</dt><dd>Lie down, sleep, and wake back here if you fall.</dd>
+                        <dt>Chairs, stools and sofas</dt><dd>Sit down and rest. Sofas set side by side join into one long sofa.</dd>
+                        <dt>Chests and cabinets</dt><dd>Keep your things.</dd>
+                        <dt>Campfires</dt><dd>Light one with flint and steel or a torch, then cook raw meat over it. Heavy rain puts it out.</dd>
+                        <dt>Flower pots and plates</dt><dd>Put a plant in a pot, or food on a plate.</dd>
+                        <dt>Cakes and pies</dt><dd>A slice at a time.</dd>
+                    </dl>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/bucket.png" alt=""><figcaption>Bucket<br><small>scoop up water</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/water_bucket.png" alt=""><figcaption>Water bucket<br><small>pour it out</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/flint_and_steel.png" alt=""><figcaption>Flint and steel<br><small>start a fire</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/map.png" alt=""><figcaption>Map<br><small>see the land</small></figcaption></figure>
+                    </div>
+                    <ul class="mList">
+                        <li><b>Bombs</b>, once lit, go off three seconds later — stand well back.</li>
+                        <li>A <b>map</b> shows the land from above, with you, your friends, the spawn and your bed marked on it.</li>
+                    </ul>
+                </section>
+
+                <section class="manualPage" data-title="The World" data-sub="Land, days, weather, water and fire">
+                    <h2>The World</h2>
+                    <h3>The land</h3>
+                    <p>Continents and seas, mountain ranges, rivers and lakes, and thirty-seven kinds of country — from deserts, salt flats and jungles to fern forests, heaths purple with heather, misty cloud forests, grey volcanic fields and snowy peaks. (A world made in an older version keeps the country it had, so its new land still fits the old.) Snow lies high up, and steep faces are bare rock. Below ground there are caves and ravines, and the deeper you go, the more precious the ore: <b>coal</b> near the surface, <b>iron</b> lower down, <b>gold</b> deepest of all.</p>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/coal.png" alt=""><figcaption>Coal</figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/raw_iron.png" alt=""><figcaption>Iron</figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/raw_gold.png" alt=""><figcaption>Gold</figcaption></figure>
+                    </div>
+                    <h3>Day and night</h3>
+                    <p>A day lasts twenty minutes. The moon changes from night to night: under a full moon you can see a long way, and under a new moon it is truly dark.</p>
+                    <h3>Weather</h3>
+                    <p>Sun, cloud, rain and snow, fog and dust, thunderstorms with lightning — and now and then a tornado. Weather follows the land: it snows in the cold and stays dry in the desert.</p>
+                    <h3>Water</h3>
+                    <p>Seas, lakes and rivers never run dry. Water running out of them flows the way the ground slopes, and fills a channel or a pit dug from them right up to their level. A bucket holds one block of water, and that is all there is of it: poured out, it runs downhill, fills hollows and spreads into a puddle, which slowly soaks away or dries — faster in hot, dry country. Rain collects in holes open to the sky. Things you drop in water float, and running water carries them off.</p>
+                    <h3>Fire and growing things</h3>
+                    <p>Fire spreads to anything that burns, until rain, water or a lack of fuel stops it. A sapling grows into a tree in a couple of minutes.</p>
+                </section>
+
+                <section class="manualPage" data-title="Creatures" data-sub="Animals, fish, and the Quiddles">
+                    <h2>Creatures</h2>
+                    <div class="mRow">
+                        <figure><img class="mPic" src="data/textures/items/raw_beef.png" alt=""><figcaption>Cow<br><small>beef, leather</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/raw_pork.png" alt=""><figcaption>Pig<br><small>pork</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/wool.png" alt=""><figcaption>Sheep<br><small>wool</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/raw_chicken.png" alt=""><figcaption>Chicken<br><small>chicken</small></figcaption></figure>
+                        <figure><img class="mPic" src="data/textures/items/raw_fish.png" alt=""><figcaption>Fish<br><small>fish</small></figcaption></figure>
+                    </div>
+                    <ul class="mList">
+                        <li><b>Animals</b> graze, wander, and run when hurt. Push past them, and they move aside.</li>
+                        <li><b>Fish</b> swim in rivers, lakes and the sea.</li>
+                        <li>The world remembers its creatures: walk away and come back, and the same animals are still there.</li>
+                    </ul>
+                    <h3>The Quiddles</h3>
+                    <p>The Quiddles are the people of Wonder World — and you are one too. They mind their own business, but hurt one and it will come after you.</p>
+                </section>
+
+                <section class="manualPage" data-title="Your Quiddle" data-sub="Your look, ten saved looks, and your name">
+                    <h2>Your Quiddle</h2>
+                    <p class="lead">Press <b>Character</b> under your Quiddle on the main menu — or in the pause menu — to make it your own.</p>
+                    <ul class="mList">
+                        <li>A tab for every part: face, hair, eyes, brows, nose, mouth, ears, facial hair, body, and every kind of clothing, each with a picture of every choice, colours to pick, and sliders to size and move the parts of the face.</li>
+                        <li><b>Surprise me</b> gives you a whole new look; a tab's <b>Shuffle</b> changes only that part.</li>
+                        <li>Drag the figure to turn it, or press <b>Whole figure</b> to step back.</li>
+                    </ul>
+                    <h3>Ten looks</h3>
+                    <p>Each name keeps up to <b>ten looks</b>. Pick one to wear it — whatever you change is kept in the look you are wearing. Choose an empty slot (<b>+</b>) to save a copy of your look there to change, and right-click a look (<kbd class="pad">X</kbd>) to clear it.</p>
+                    <h3>Who's playing</h3>
+                    <p>Your name is shown over your Quiddle on the main menu. Click it to switch to another player or add a new one — every name has its own looks.</p>
+                </section>
+
+                <section class="manualPage" data-title="Playing Together" data-sub="Split screen, your network, and online">
+                    <h2>Playing Together</h2>
+                    <h3>On one screen</h3>
+                    <p>In a world, press any button on another controller, then <kbd class="pad">Start</kbd>. Up to four players, each with a part of the screen.</p>
+                    <h3>On your network</h3>
+                    <p>Pause, open <b>Players</b> and turn on <b>Open to the network</b>. Everyone else chooses <b>Play → Join a Game → On your network</b>.</p>
+                    <h3>Online</h3>
+                    <p>Pause, open <b>Players</b> and choose <b>Open online</b> — for friends with the code, or for anyone. Others choose <b>Play → Join a Game → Online</b>. (Online play needs the game to be set up for it.)</p>
+                    <h3>Good to know</h3>
+                    <ul class="mList">
+                        <li>The player who opened the world is the <b>host</b>. When the host leaves, the game ends for everyone.</li>
+                        <li>The host decides whether players can hurt each other (<b>PvP</b>), can make others <b>operators</b>, and can <b>remove</b> a player.</li>
+                        <li>If a world uses GamePacks, you will be asked whether to download them before you join.</li>
+                    </ul>
+                </section>
+
+                <section class="manualPage" data-title="Chat & Commands" data-sub="Talking, and commands for operators">
+                    <h2>Chat &amp; Commands</h2>
+                    <p>Press <kbd>T</kbd> to chat and <kbd>Enter</kbd> to send. <kbd>↑</kbd> <kbd>↓</kbd> bring back what you said before; <kbd>Esc</kbd> closes the chat.</p>
+                    <p>Start a line with <kbd>/</kbd> for a command. The world's owner can use them all, and so can anyone they make an <b>operator</b>. Type <code>/help</code> for the full list.</p>
+                    <div class="keyGrid cmd">
+                        <span class="keyHead">Command</span><span class="keyHead">What it does</span>
+                        <span><code>/time set day</code></span><span>Morning, noon, sunset, night — or any hour, 0 – 24</span>
+                        <span><code>/weather rain</code></span><span>Choose the weather, or <code>dynamic</code> to let it change</span>
+                        <span><code>/gamemode creative</code></span><span>Survival, Creative or Spectator</span>
+                        <span><code>/tp Alex</code></span><span>Go to a player, or to <code>x y z</code></span>
+                        <span><code>/give torch 16</code></span><span>Hand out an item</span>
+                        <span><code>/summon cow 3</code></span><span>Bring animals</span>
+                        <span><code>/heal</code></span><span>Back to full health</span>
+                        <span><code>/kill @e pig</code></span><span>Remove creatures or players (selectors like <code>@a</code> <code>@p</code> <code>@e</code>)</span>
+                        <span><code>/list</code> &nbsp; <code>/seed</code></span><span>Who is here; the world's seed</span>
+                    </div>
+                </section>
+
+                <section class="manualPage" data-title="Settings & Tips" data-sub="Making the game run and look its best">
+                    <h2>Settings &amp; Tips</h2>
+                    <h3>Graphics</h3>
+                    <p>Pick a preset — <b>Simple</b>, <b>Classic</b>, <b>Normal</b> or <b>Pro</b> — or change anything to make your own. If the game feels slow, lower the <b>render distance</b> or the <b>resolution</b> first: they make the biggest difference.</p>
+                    <h3>Sound</h3>
+                    <p>Set the music, sounds, ambience and weather separately. With <b>Pause for Other Media</b> on, the music steps aside whenever a video or a music app is playing on your computer.</p>
+                    <h3>Accessibility</h3>
+                    <p>Colourblind modes, high-contrast menus, larger text, and <b>Reduce Motion</b>, which also softens lightning flashes.</p>
+                    <h3>Worlds and GamePacks</h3>
+                    <ul class="mList">
+                        <li>On the worlds screen, choose a world to <b>export</b> it as one file, and use <b>Import World</b> to bring one in.</li>
+                        <li><b>GamePacks</b> change how the game looks and sounds and can add new things. Manage them in <b>Settings → Game</b>, and choose them for each world.</li>
+                    </ul>
+                    <h3>If something goes wrong</h3>
+                    <p><b>Settings → Game → Error Reports</b> keeps a list of recent problems you can copy and send. <b>Release Notes</b> show what is new.</p>
+                </section>
+
+            </div>
+            <div class="manualFoot">
+                <div class="menuButton small" id="manualPrevBtn">‹ Previous</div>
+                <div class="manualWhere"><span id="manualPageNum">Page 1</span><div class="manualDots" id="manualDots"></div></div>
+                <div class="menuButton small primary" id="manualNextBtn">Next ›</div>
+            </div>
+            <div class="manualKeys">
+                <span><kbd>←</kbd> <kbd>→</kbd> or <kbd class="pad">LB</kbd> <kbd class="pad">RB</kbd> turn the page</span>
+                <span><kbd class="pad">Right stick</kbd> scrolls</span>
+                <span><kbd>Esc</kbd> or <kbd class="pad">B</kbd> closes</span>
             </div>
         </div>
     </div>
@@ -1089,6 +1578,21 @@
 
     <!-- Shown when the renderer comes up on a software rasteriser. -->
     <div id="gpuWarning" class="hidden"></div>
+
+    <!-- A world is played with GamePacks: which, and whether to download them (main.js: packPrompt). -->
+    <div id="PackPrompt" class="scrim top hidden">
+        <div class="panel popup packPrompt">
+            <div id="packPromptTitle" class="popupTitle">This game uses GamePacks</div>
+            <div id="packPromptMessage" class="popupMessage"></div>
+            <div id="packPromptList" class="packList"></div>
+            <div id="packPromptNote" class="formNote"></div>
+            <div id="packPromptBar" class="packBar hidden"><div id="packPromptBarFill"></div></div>
+            <div class="popupButtons">
+                <div class="menuButton" id="packPromptNoBtn">Cancel</div>
+                <div class="menuButton primary" id="packPromptYesBtn">Download and Join</div>
+            </div>
+        </div>
+    </div>
 
     <!-- A newer version is out: asked once, before the game starts (main.js: UPDATES). -->
     <div id="UpdatePrompt" class="scrim top hidden">

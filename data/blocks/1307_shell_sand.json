@@ -1,0 +1,21 @@
+{
+  "id": 1307,
+  "name": "SHELL_SAND",
+  "terrainType": "mesh",
+  "color": [
+    0.88,
+    0.84,
+    0.76
+  ],
+  "hardness": 0.5,
+  "tool": "shovel",
+  "drops": [
+    {
+      "itemId": "shell_sand",
+      "count": 1
+    }
+  ],
+  "texture": "Shell_Sand.png",
+  "blend": 32,
+  "sound": "sand"
+}

@@ -8,7 +8,11 @@
  *           here, which has rain's colour and none of its texture — it hissed.
  *           A pack without the files still gets that.
  *   hail    the same, brighter, rattling
- *   wind    brown noise through a band-pass that sweeps with the gusts
+ *   wind    brown noise through a band-pass that sweeps with the gusts; it
+ *           blows harder the higher the player is off the ground (`setAir`:
+ *           `aloft`), so a mountain top or a flight is windy on a calm day
+ *   rush    the air going past a falling player: a roar that grows the further
+ *           they have fallen (`setAir`: `rush`), so a long fall is felt
  *   thunder made for each strike: a crack for a close one, then rolls of low
  *           noise, each dying away, no two strikes alike. It arrives after
  *           distance / 343 seconds (one block = one metre), and the farther
@@ -57,6 +61,18 @@ export class WeatherAudio {
         this.ctx = null;
         this.volume = 0.8;
         this.failed = false;
+        // What the player's own movement does to the air (setAir).
+        this.air = { rush: 0, aloft: 0 };
+    }
+
+    /**
+     * How fast the air goes past the player and how high they are, each 0 … 1:
+     * `rush` for a fall (by how far they have fallen), `aloft` for how far up
+     * off the ground they are (world.js, every frame).
+     */
+    setAir(rush, aloft) {
+        this.air.rush = Math.max(0, Math.min(1, rush || 0));
+        this.air.aloft = Math.max(0, Math.min(1, aloft || 0));
     }
 
     setVolume(v) {
@@ -107,6 +123,18 @@ export class WeatherAudio {
         this.windBp = ctx.createBiquadFilter(); this.windBp.type = 'bandpass'; this.windBp.Q.value = 0.8; this.windBp.frequency.value = 300;
         this.windGain = ctx.createGain(); this.windGain.gain.value = 0;
         loop(brown).connect(this.windBp).connect(this.windGain).connect(this.master);
+
+        // The rush of a fall: air buffeting past the ears — a deep roar, not a
+        // hiss. Brown noise through a low band that opens a little as the fall
+        // goes on (it was pink noise up to 1.8 kHz: a whistle, too high for
+        // wind), and a lower roar under it.
+        this.rushBp = ctx.createBiquadFilter(); this.rushBp.type = 'bandpass'; this.rushBp.Q.value = 0.45; this.rushBp.frequency.value = 140;
+        this.rushGain = ctx.createGain(); this.rushGain.gain.value = 0;
+        this.rushTop = ctx.createBiquadFilter(); this.rushTop.type = 'lowpass'; this.rushTop.frequency.value = 520; this.rushTop.Q.value = 0.5;
+        loop(brown).connect(this.rushBp).connect(this.rushTop).connect(this.rushGain).connect(this.master);
+        this.rushLp = ctx.createBiquadFilter(); this.rushLp.type = 'lowpass'; this.rushLp.frequency.value = 90;
+        this.rushLow = ctx.createGain(); this.rushLow.gain.value = 0;
+        loop(brown).connect(this.rushLp).connect(this.rushLow).connect(this.master);
         return true;
     }
 
@@ -148,7 +176,8 @@ export class WeatherAudio {
         if (this._tick < 0.1) return;
         dt = this._tick;
         this._tick = 0;
-        const audible = (s.rain > 0.01 || s.wind > 3) && this.volume > 0;
+        const air = this.air;
+        const audible = (s.rain > 0.01 || s.wind > 3 || air.rush > 0.01 || air.aloft > 0.05) && this.volume > 0;
         if (!this.ctx && !audible) return;
         if (!this._init()) return;
         const ctx = this.ctx, t = ctx.currentTime;
@@ -175,9 +204,19 @@ export class WeatherAudio {
         this.rainHp.frequency.setTargetAtTime(120 + 1600 * s.pellet, t, 0.4);
         this.roarGain.gain.setTargetAtTime(Math.max(0, r - 0.4) * 0.35 * ex, t, 0.6);
 
-        const w = Math.max(0, Math.min(1, (s.wind - 2) / 18));
-        this.windGain.gain.setTargetAtTime(Math.pow(w, 1.4) * 0.55 * (0.3 + 0.7 * ex), t, 0.5);
-        this.windBp.frequency.setTargetAtTime(220 + w * 520, t, 0.3);
+        // High up, the wind blows whatever the weather, and harder than below.
+        const w = Math.max(0, Math.min(1, (s.wind - 2) / 18 + 0.45 * air.aloft));
+        this.windGain.gain.setTargetAtTime(Math.pow(w, 1.4) * 0.55 * (0.3 + 0.7 * ex) + 0.12 * air.aloft * ex, t, 0.3);
+        this.windBp.frequency.setTargetAtTime(220 + w * 520 + 120 * air.aloft, t, 0.3);
+        // A fall: at once, and more the longer it goes on (a quick ease: it is the player's own speed).
+        // The air buffets: slow, uneven swells, not a steady tone.
+        const ru = air.rush;
+        const buffet = 0.8 + 0.2 * (0.55 * Math.sin(t * 3.1) + 0.3 * Math.sin(t * 7.3 + 1.7) + 0.15 * Math.sin(t * 1.3 + 0.4));
+        this.rushGain.gain.setTargetAtTime(ru * ru * 0.9 * buffet, t, 0.06);
+        this.rushBp.frequency.setTargetAtTime(110 + 230 * ru, t, 0.12);
+        this.rushTop.frequency.setTargetAtTime(380 + 320 * ru, t, 0.12);
+        this.rushLow.gain.setTargetAtTime(ru * 0.6 * (0.85 + 0.15 * buffet), t, 0.08);
+        this.rushLp.frequency.setTargetAtTime(70 + 110 * ru, t, 0.12);
     }
 
     /** Thunder for a strike `dist` blocks away. */
@@ -238,7 +277,8 @@ export class WeatherAudio {
     silence() {
         if (!this.ctx) return;
         const t = this.ctx.currentTime;
-        for (const g of [this.rainGain, this.roarGain, this.windGain]) g.gain.setTargetAtTime(0, t, 0.2);
+        this.air.rush = this.air.aloft = 0;
+        for (const g of [this.rainGain, this.roarGain, this.windGain, this.rushGain, this.rushLow]) g.gain.setTargetAtTime(0, t, 0.2);
     }
 
     dispose() {

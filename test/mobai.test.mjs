@@ -267,6 +267,46 @@ function go(ai, mob, tx, ty, tz, seconds = 30) {
         `moved ${moved.toFixed(2)}; at the cliff, y ${c.mob.pos.y.toFixed(2)}`);
 }
 
+// ── At rest ──────────────────────────────────────────────────────────────────
+{
+    // A world that counts its changes as WorldState does (changeSeq, and the
+    // chunk of each in changeLog), and how often it is read.
+    const changed = new Map();
+    const w = {
+        reads: 0, changeSeq: 0, changeLog: new Int32Array(2 * 256),
+        getBlock(x, y, z) {
+            this.reads++;
+            const k = `${x},${y},${z}`;
+            return changed.has(k) ? changed.get(k) : y <= G - 1 ? STONE : 0;
+        },
+        setBlock(x, y, z, id) {
+            changed.set(`${x},${y},${z}`, id);
+            const k = (this.changeSeq % (this.changeLog.length >> 1)) * 2;
+            this.changeLog[k] = x >> 4; this.changeLog[k + 1] = z >> 4;
+            this.changeSeq++;
+        },
+    };
+    const { ai, mob } = spawn(w, COW, 0.5, G, 0.5);
+    mob.state = 'IDLE'; mob.stateTimer = 999;
+    mob.vel.x = 2;                       // coming to a stop
+    run(ai, mob, 2);
+    const stopped = mob.vel.x === 0 && mob.vel.z === 0;
+    w.reads = 0;
+    run(ai, mob, 1);
+    const still = w.reads;
+    // Something changes far off (three chunks away): it stays at rest.
+    w.setBlock(50, G - 1, 0, 0);
+    run(ai, mob, 0.5);
+    const farOff = w.reads - still;
+    // The ground under it goes (it slid a little way, stopping: under all of it): it falls.
+    for (let x = Math.floor(mob.pos.x - 0.45); x <= Math.floor(mob.pos.x + 0.45); x++)
+        for (let y = G - 1; y >= G - 5; y--) w.setBlock(x, y, 0, 0);
+    run(ai, mob, 2);
+    check('a mob that stops stands still, untested, until the ground under it changes — then it falls',
+        stopped && still === 0 && farOff === 0 && mob.pos.y < G - 4,
+        `stopped ${stopped}, reads at rest ${still}, after a change far off ${farOff}, y after the ground went ${mob.pos.y.toFixed(2)}`);
+}
+
 // ── Models: the definitions the renderer and the texture tool share ──────────
 {
     let ok = true, why = '';

@@ -35,11 +35,21 @@
  *      to keep ('mobsleep') and to hand back.
  *   4: a look is the Character screen's (QuiddleLooks): 54 choices, where it
  *      was 19 — a game that keeps only 24 of them would show a player wrong.
+ *   5: GamePacks. Every game says which packs it plays with (`gp`, their key:
+ *      GamePackData.packsKey); a host whose world has packs turns away a game
+ *      without them with the refusal `packs`, which carries an offer (which
+ *      packs, how big, the index to ask for: cleanOffer). A game at the door
+ *      may then ask the host for them (`pb`: bytes of the index or of files),
+ *      before it has been let in — and nothing else. The lobby's `content` is
+ *      the game's without packs, so a room with packs is listed to games that
+ *      can download them.
+ *   6: the weather goes on changing by itself after one is chosen (the
+ *      host's word of it says `cycle` and `forced`, where it said `mode`).
  *
  * No Three.js, no DOM: it runs in a test.
  */
 
-export const PROTOCOL = 4;
+export const PROTOCOL = 6;
 
 /** The channels of the room with this code. */
 export function channels(code) {
@@ -64,7 +74,7 @@ export const MSG = {
 /** What came of a chunk request. */
 export const ChunkStatus = { NONE: 0, DATA: 1, EDITS: 2, RETRY: 3 };
 
-export const WORLD = { MIN_Y: -128, MAX_Y: 319, LIMIT_XZ: 2_000_000, MAX_BLOCK_ID: 65_535, WATER: 5 };
+export const WORLD = { MIN_Y: -128, MAX_Y: 511, LIMIT_XZ: 2_000_000, MAX_BLOCK_ID: 65_535, WATER: 5 };
 
 export const MAX_NAME = 16;
 export const MAX_SKIN_KEYS = 64;   // a Quiddle's look has 54 choices (QuiddleLooks)
@@ -73,9 +83,39 @@ export const MAX_LOCAL_PLAYERS = 4;
 export const HARD_MAX_PLAYERS = 6;
 
 /** How often things are said online, at most (ms). Every message is counted against the Ably plan: see online/README.md. */
-export const RATE = { STATE: 200, STATE_IDLE: 2000, MOBS: 300, ATMOS: 4000, ASK: 40, REPLY: 35 };
+export const RATE = { STATE: 200, STATE_IDLE: 2000, MOBS: 300, ATMOS: 4000, ASK: 40, REPLY: 35, PACK: 80 };
 /** The most of one message's bytes (Ably's limit is 64 KiB). */
 export const PART_BYTES = 48 * 1024;
+/**
+ * GamePacks online: the most bytes one ask may want (about 22 messages), and
+ * how long its answer may take. A pack's parts go out on a line of their own
+ * (RATE.PACK: 600 KiB a second at most, under Ably's 1 MiB a channel), so a
+ * download never holds up the chunks another guest is waiting for.
+ */
+/** … and a pack's message: Ably bills each 5 KiB begun, so twelve of them exactly (less room for the name and the sender). */
+export const PACK_PART_BYTES = 12 * 5120 - 256;
+export const PACK_REQUEST_BYTES = 1024 * 1024;
+export const PACK_REQUEST_MS = 30000;
+
+/**
+ * What a host offers a game at its door that has not got its packs (the
+ * refusal `packs`), cleaned: `{ key, index: { h, s }, size, zsize, files,
+ * packs: [{ id, name, version, author, size }] }`, or null.
+ */
+export function cleanOffer(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const key = typeof raw.key === 'string' && /^[0-9a-f]{28}$/.test(raw.key) ? raw.key : '';
+    const ix = raw.index;
+    const index = ix && typeof ix.h === 'string' && /^[0-9a-f]{64}$/.test(ix.h) && Number.isInteger(ix.s) && ix.s > 0 && ix.s <= 16 * 1024 * 1024 ? { h: ix.h, s: ix.s } : null;
+    if (!key || !index) return null;
+    const num = (v) => (Number.isInteger(v) && v >= 0 && v < 2 ** 40 ? v : 0);
+    const text = (v, n) => String(typeof v === 'string' ? v : '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+    const packs = (Array.isArray(raw.packs) ? raw.packs : []).slice(0, 16).map(p => ({
+        id: text(p?.id, 48), name: text(p?.name, 48) || text(p?.id, 48) || 'GamePack', version: text(p?.version, 24), author: text(p?.author, 48), size: num(p?.size),
+    }));
+    if (!packs.length) return null;
+    return { key, index, size: num(raw.size), zsize: num(raw.zsize), files: num(raw.files), packs };
+}
 /** How far from where a player stands a block of theirs may be, as the host judges it; further for water, which flows. */
 export const REACH = { BLOCK: 12, FLUID: 96 };
 

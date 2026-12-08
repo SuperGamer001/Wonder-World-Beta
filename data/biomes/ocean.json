@@ -1,5 +1,6 @@
 {
   "name": "OCEAN",
+  "slot": 13,
   "category": "ocean",
   "temperature": 0.5,
   "humidity": 1,

@@ -1,0 +1,97 @@
+{
+  "name": "HEATHLAND",
+  "slot": 34,
+  "since": 4,
+  "category": "land",
+  "priority": 1,
+  "temperature": 0.26,
+  "humidity": 0.8,
+  "mapColor": "#8a5a86",
+  "select": {
+    "temperature": [
+      0.18,
+      0.34
+    ],
+    "humidity": [
+      0.66,
+      1.2
+    ],
+    "elevation": [
+      80,
+      170
+    ]
+  },
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "GRANITE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "GRANITE",
+      "layers": [
+        {
+          "block": "GRANITE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        },
+        {
+          "block": "GRAVEL",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "MUD",
+        "scale": 9,
+        "threshold": 0.68
+      },
+      {
+        "block": "MOSS",
+        "scale": 11,
+        "threshold": 0.52
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 8,
+        "threshold": 0.76
+      },
+      {
+        "block": "PODZOL",
+        "scale": 18,
+        "threshold": -0.08
+      }
+    ]
+  },
+  "structures": {
+    "tor": {
+      "frequency": 0.0012
+    },
+    "birch_tree": {
+      "frequency": 0.001
+    },
+    "spruce_tree": {
+      "frequency": 0.0004
+    },
+    "boulder": {
+      "frequency": 0.0004
+    }
+  },
+  "weather": {
+    "precipitation": 1.2,
+    "misty": 1
+  }
+}

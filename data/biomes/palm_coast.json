@@ -1,0 +1,79 @@
+{
+  "name": "PALM_COAST",
+  "slot": 49,
+  "since": 5,
+  "category": "beach",
+  "priority": 2,
+  "temperature": 0.85,
+  "humidity": 0.7,
+  "mapColor": "#e6d58a",
+  "select": {
+    "temperature": [
+      0.74,
+      1.2
+    ],
+    "humidity": [
+      0.5,
+      1.2
+    ],
+    "slope": [
+      0,
+      0.95
+    ]
+  },
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 3
+      },
+      {
+        "block": "SANDSTONE",
+        "depth": 2
+      }
+    ],
+    "stone": "SANDSTONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SHELL_SAND",
+        "scale": 10,
+        "threshold": 0.45
+      }
+    ],
+    "underwaterPatches": [
+      {
+        "block": "SHELL_SAND",
+        "scale": 12,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {
+    "palm_tree": {
+      "frequency": 0.012
+    }
+  },
+  "weather": {
+    "precipitation": 1.2
+  }
+}

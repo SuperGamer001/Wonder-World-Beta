@@ -19,6 +19,7 @@ import { ChunkData, CHUNK_SIZE, CHUNK_SIZE_Y, CHUNK_VOLUME } from '../src/script
 import { TerrainGenerator } from '../src/scripts/workers/TerrainGenerator.js';
 import { GreedyMesher }     from '../src/scripts/workers/GreedyMesher.js';
 import { SmoothMesher }     from '../src/scripts/workers/SmoothMesher.js';
+import { SMOOTH_DEEP }      from '../src/scripts/engine/SmoothShape.js';
 import {
     SECTIONS, SECTION_SHIFT, SECTION_SIZE, ALL_FACES, sectionConnectivity, connectivityOfRows, sectionOf, SectionVisibility,
 } from '../src/scripts/engine/Visibility.js';
@@ -352,10 +353,13 @@ for (const smooth of [false, true]) {
     const chunks = meshAll(smooth);
     check(`${label}: joined faces match a cell-by-cell flood`, floodDiffer === 0, `${floodDiffer} of ${chunks.size} chunks differ`);
     check(`${label}: … and what the mesher's row words give`, rowsDiffer === 0, `${rowsDiffer} of ${chunks.size} chunks differ`);
-    // A smooth surface leaves its own voxel only on a slope that climbs in x
-    // and z at once, by half a block over or under it (SmoothShape.js, "Half
-    // corners"): every triangle is in the section it was given, or that near.
-    checkOrder(label, chunks, smooth ? 0.5 : 0);
+    // A smooth surface leaves its own voxel on a slope that climbs in x and z
+    // at once, by half a block over or under it (SmoothShape.js, "Half
+    // corners"), and on steep ground, where a top comes down through the
+    // ground under it, up to SMOOTH_DEEP − 1 blocks ("Steep ground"): every
+    // triangle is in the section it was given, or that near — which the draw
+    // covers, one section more being drawn above the highest reached.
+    checkOrder(label, chunks, smooth ? SMOOTH_DEEP - 1 : 0);
     checkVisibility(label, chunks);
 }
 

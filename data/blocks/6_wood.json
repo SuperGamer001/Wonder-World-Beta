@@ -20,5 +20,10 @@
       "count": 1
     }
   ],
-  "flammable": 15
+  "flammable": 15,
+  "model": "branch",
+  "shape": {
+    "r": 7
+  },
+  "sound": "wood"
 }

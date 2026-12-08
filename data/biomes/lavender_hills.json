@@ -1,0 +1,76 @@
+{
+  "name": "LAVENDER_HILLS",
+  "slot": 44,
+  "since": 5,
+  "category": "land",
+  "priority": 2,
+  "temperature": 0.66,
+  "humidity": 0.38,
+  "mapColor": "#9b84c8",
+  "select": {
+    "temperature": [
+      0.6,
+      0.72
+    ],
+    "humidity": [
+      0.3,
+      0.46
+    ],
+    "elevation": [
+      96,
+      160
+    ]
+  },
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "LIMESTONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "LIMESTONE",
+      "layers": [
+        {
+          "block": "LIMESTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "DRY_GRASS",
+        "scale": 16,
+        "threshold": 0.45
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 8,
+        "threshold": 0.8
+      }
+    ]
+  },
+  "structures": {
+    "olive_tree": {
+      "frequency": 0.0015
+    },
+    "scrub_bush": {
+      "frequency": 0.001
+    }
+  },
+  "weather": {
+    "precipitation": 0.7
+  }
+}

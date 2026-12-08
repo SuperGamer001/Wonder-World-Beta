@@ -1,0 +1,30 @@
+{
+  "id": 1128,
+  "name": "SPRUCE_BRANCH_1",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 1
+  },
+  "textures": {
+    "top": "Spruce_Log_Top.png",
+    "side": "Spruce_Log.png",
+    "bottom": "Spruce_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.3,
+    0.2,
+    0.12
+  ],
+  "hardness": 0.55,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "spruce_branch_1",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

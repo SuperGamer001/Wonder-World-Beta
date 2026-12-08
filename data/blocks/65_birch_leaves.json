@@ -25,5 +25,7 @@
   ],
   "texture": "Birch_Leaves.png",
   "render": "cutout",
-  "flammable": 70
+  "flammable": 70,
+  "tufts": "puff",
+  "tuftTexture": "Birch_Leaves_Sprig.png"
 }

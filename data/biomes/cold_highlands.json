@@ -1,5 +1,6 @@
 {
   "name": "COLD_HIGHLANDS",
+  "slot": 3,
   "category": "land",
   "temperature": 0.18,
   "humidity": 0.3,

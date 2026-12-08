@@ -1,0 +1,25 @@
+{
+  "id": 1191,
+  "name": "SPRUCE_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.3,
+    0.2,
+    0.12
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "spruce_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Spruce_Log_Top.png",
+    "side": "Spruce_Log.png",
+    "bottom": "Spruce_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

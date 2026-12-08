@@ -1,0 +1,86 @@
+{
+  "name": "ROCKY_DESERT",
+  "slot": 30,
+  "since": 4,
+  "category": "land",
+  "priority": 1,
+  "temperature": 0.88,
+  "humidity": 0.1,
+  "mapColor": "#b0704a",
+  "select": {
+    "temperature": [
+      0.72,
+      1.2
+    ],
+    "humidity": [
+      -0.2,
+      0.32
+    ],
+    "elevation": [
+      94,
+      400
+    ]
+  },
+  "surface": {
+    "top": "COARSE_DIRT",
+    "layers": [
+      {
+        "block": "GRAVEL",
+        "depth": 1
+      },
+      {
+        "block": "SANDSTONE",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "RED_SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SANDSTONE",
+        "scale": 8,
+        "threshold": 0.66
+      },
+      {
+        "block": "GRAVEL",
+        "scale": 10,
+        "threshold": 0.48
+      },
+      {
+        "block": "RED_SAND",
+        "scale": 18,
+        "threshold": 0.56
+      }
+    ]
+  },
+  "structures": {
+    "sandstone_boulder": {
+      "frequency": 0.0035
+    },
+    "cactus": {
+      "frequency": 0.0006
+    }
+  },
+  "weather": {
+    "precipitation": 0.1,
+    "dusty": 1.2
+  }
+}

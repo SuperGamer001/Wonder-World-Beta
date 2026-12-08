@@ -3,7 +3,7 @@
 // where it rains, the weather chain and its climate localisation, lightning
 // placement, and save round-trips. Pure modules — no browser.
 import {
-    DayCycle, newSkyState, sunDirection, moonIllumination, DAY_LENGTH,
+    DayCycle, newSkyState, sunDirection, moonIllumination, moonPhaseAngle, DAY_LENGTH,
 } from '../src/scripts/engine/DayCycle.js';
 import { CloudField, CLOUD_PERIOD_A, CLOUD_MIX_A, THICK_GAIN, COVER_SOFT } from '../src/scripts/engine/CloudField.js';
 import {
@@ -38,8 +38,16 @@ const deg = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b
     d.advance(100);
     check('a stopped daylight cycle does not advance', d.time === before);
 
-    check('the first night has a full moon', Math.abs(moonIllumination(0) - 1) < 1e-9);
-    check('four days later the moon is new', moonIllumination(4) < 1e-9);
+    // The moon's phase goes by the night, the same in every world: a half moon
+    // waxing the first night, then gibbous, then full, … new on the seventh.
+    const phaseAt = (day, hours) => { const c = new DayCycle(); c.fromJSON({ time: hours / 24, day }); return c.sample(newSkyState()).moonPhase; };
+    check('the first night has a half moon, waxing', Math.abs(moonIllumination(0) - 0.5) < 1e-9 && Math.abs(phaseAt(0, 21) - Math.PI / 2) < 1e-9);
+    check('the second night a gibbous moon, the third a full one', moonIllumination(1) > 0.8 && moonIllumination(1) < 0.9 && Math.abs(moonIllumination(2) - 1) < 1e-9);
+    check('the fifth a half moon waning, the seventh a new moon, the ninth a half moon again',
+          Math.abs(moonIllumination(4) - 0.5) < 1e-9 && Math.sin(moonPhaseAngle(4)) < 0 && moonIllumination(6) < 1e-9 && Math.abs(moonPhaseAngle(8) - moonPhaseAngle(0)) < 1e-9);
+    check('the phase holds all night, from sunset to sunrise', phaseAt(3, 17) === phaseAt(3, 23.9) && phaseAt(3, 23.9) === phaseAt(4, 0.1) && phaseAt(4, 0.1) === phaseAt(4, 7),
+          `${phaseAt(3, 17)} ${phaseAt(3, 23.9)} ${phaseAt(4, 0.1)} ${phaseAt(4, 7)}`);
+    check('… and changes at noon, with the moon below the horizon', phaseAt(4, 11.9) !== phaseAt(4, 12.1));
 
     // Every colour finite; night still playable; direct light fades out at the horizon.
     // Sampled every ~4 game seconds: a smooth change moves lum(direct) by well
@@ -66,8 +74,8 @@ const deg = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b
 
     // The moon's phase lights the night: a full moon bright (for a night), a
     // new moon really dark, with no moonlight at all.
-    const night = (day) => { const c = new DayCycle(); c.fromJSON({ time: 0, day }); return c.sample(newSkyState()); };
-    const full = night(0), half = night(2), none = night(4);
+    const night = (n) => { const c = new DayCycle(); c.fromJSON({ time: 0, day: n + 1 }); return c.sample(newSkyState()); };   // midnight of night n
+    const full = night(2), half = night(0), none = night(6);
     const lit = (q) => 0.5 * lum(q.ambient) + 0.5 * lum(q.direct);   // a flat top under the moon, roughly
     check('a full moon\'s night is bright for a night', lum(full.ambient) > 0.25 && lum(full.direct) > 0.25, `sky light ${lum(full.ambient).toFixed(3)}, moonlight ${lum(full.direct).toFixed(3)}`);
     check('a new moon\'s night is really dark, with no moonlight', lum(none.ambient) < 0.07 && lum(none.direct) === 0 && none.directStrength === 0,
@@ -228,6 +236,31 @@ function simulate(climate, seconds, seed = 1, field = null) {
         return w.P[COVER] > 0 && w.P[COVER] < 1;
     })());
 
+    // A weather chosen by hand (World Settings, /weather) comes as chosen, and
+    // the cycle carries on from it once it has lasted; with the cycle off it stays.
+    {
+        const c = new WeatherSystem(21);
+        c.set('snow', true);
+        let asChosen = 0, movedOn = -1;
+        for (let s = 0; s < 3000; s++) {
+            c.update(1, { hours: 12, climate: TEMPERATE });
+            if (c.local === 'snow' && movedOn < 0) asChosen++;
+            else if (movedOn < 0) movedOn = s;
+        }
+        check('a chosen weather comes as chosen (snow where it would rain), and then the cycle carries on',
+            asChosen >= 240 && asChosen <= 600 && movedOn > 0 && !c.forced, `snow for ${asChosen} s`);
+        const h = new WeatherSystem(21);
+        h.setCycle(false); h.set('heavy_rain', true);
+        for (let s = 0; s < 5000; s++) h.update(1, { hours: 12, climate: TEMPERATE });
+        check('with the Weather Cycle off, a chosen weather stays', h.local === 'heavy_rain' && h.forced);
+        const old = new WeatherSystem(3);
+        old.fromJSON({ mode: 'thunderstorm', current: 'thunderstorm', timer: 100 });
+        check('a world saved holding one weather (before the Weather Cycle) holds it still', !old.cycle && old.forced && old.local === 'thunderstorm');
+        const back = new WeatherSystem(3);
+        back.fromJSON(h.toJSON());
+        check('… and the cycle and the chosen weather are saved', !back.cycle && back.forced && back.current === 'heavy_rain');
+    }
+
     // Paused: nothing advances.
     const p = new WeatherSystem(9);
     const timer = p.timer;
@@ -291,8 +324,9 @@ function simulate(climate, seconds, seed = 1, field = null) {
     check('it is colder higher up', high < low - 0.25, `${low.toFixed(2)} → ${high.toFixed(2)}`);
 }
 
-// Worlds from the current generator (worldGen 2): the climate is the column's
-// own, from the same geography the terrain comes from, and its biome's weather.
+// Worlds from the current generator (2 is frozen in legacy/v2/, with the
+// same climate): the climate is the column's own, from the same geography
+// the terrain comes from — the world's own version of it — and its biome's weather.
 {
     const { Geography, LAPSE_START, LAPSE_RATE } = await import('../src/scripts/workers/Geography.js');
     const above = (y) => Math.max(0, y - LAPSE_START);
@@ -300,8 +334,9 @@ function simulate(climate, seconds, seed = 1, field = null) {
     const fs = await import('node:fs');
     const dir = new URL('../data/biomes/', import.meta.url);
     const biomes = fs.readdirSync(dir).map(f => JSON.parse(fs.readFileSync(new URL(f, dir), 'utf8')));
-    const cl = new Climate(1234, biomes, 2);
-    const geo = new Geography(1234, new BiomeSet(biomes));
+    const { WORLD_GEN } = await import('../src/scripts/workers/TerrainGenerator.js');
+    const cl = new Climate(1234, biomes, WORLD_GEN);
+    const geo = new Geography(1234, new BiomeSet(biomes, WORLD_GEN));
     const out = newClimate();
     let finite = true, sawDry = false, sawCold = false, matches = true, deserts = 0, dustyDeserts = 0;
     for (let i = 0; i < 300; i++) {
@@ -326,6 +361,31 @@ function simulate(climate, seconds, seed = 1, field = null) {
     const low = cl.at(500, c.top + 1, 500, newClimate()).temp;
     const high = cl.at(500, c.top + 150, 500, newClimate()).temp;
     check('current worlds: it is colder higher up', high < low - 0.25, `${low.toFixed(2)} → ${high.toFixed(2)}`);
+
+    // Walking across the country (Climate.near; the user, 2026-12-07: the
+    // atmosphere "needs to smoothly transition according to the biome as you
+    // travel"): at a biome's edge the climate under the player changes all at
+    // once, the climate round them a little at a time.
+    let edges = 0, jumpAt = 0, jumpNear = 0, sums = true;
+    const pa = newClimate(), pn = newClimate();
+    let prevA = null, prevN = null, prevBiome = null;
+    for (let i = 0; i < 6000; i++) {
+        const x = -40000 + i * 4, z = 7000 + i * 1.3;
+        const g = geo.column(Math.floor(x), Math.floor(z));
+        cl.at(x, g.top + 1, z, pa);
+        cl.near(x, g.top + 1, z, pn);
+        const tot = Object.values(pn.blend).reduce((q, v) => q + v, 0);
+        if (Math.abs(tot - 1) > 1e-9 || pn.biome !== pa.biome) sums = false;
+        if (prevA !== null && pa.biome !== prevBiome) {
+            edges++;
+            jumpAt = Math.max(jumpAt, Math.abs(pa.precipitation - prevA));
+            jumpNear = Math.max(jumpNear, Math.abs(pn.precipitation - prevN));
+        }
+        prevA = pa.precipitation; prevN = pn.precipitation; prevBiome = pa.biome;
+    }
+    check('current worlds: round the player the climate changes gradually at the edge of a biome', edges > 3 && jumpNear < 0.3 * jumpAt && jumpNear < 0.2,
+        `${edges} edges crossed; precipitation's biggest step at one: ${jumpAt.toFixed(2)} under the player, ${jumpNear.toFixed(3)} round them`);
+    check('… the biomes round about share it out, and the one underfoot is the one there', sums);
 }
 
 if (failures) {

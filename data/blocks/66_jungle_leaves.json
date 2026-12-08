@@ -14,5 +14,7 @@
   "drops": [],
   "texture": "Jungle_Leaves.png",
   "render": "cutout",
-  "flammable": 70
+  "flammable": 70,
+  "tufts": "puff",
+  "tuftTexture": "Jungle_Leaves_Sprig.png"
 }

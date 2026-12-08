@@ -1,0 +1,22 @@
+{
+  "id": "structure_connector",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "structure_connector",
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "itemId": "stick",
+      "count": 2
+    },
+    {
+      "itemId": "iron_ingot",
+      "count": 1
+    },
+    {
+      "itemId": "glass",
+      "count": 1
+    }
+  ]
+}

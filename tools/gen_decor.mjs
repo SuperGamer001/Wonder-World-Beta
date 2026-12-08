@@ -62,6 +62,13 @@ const WATER = { transparent: true, liquid: true, noCollision: true, color: [0.1,
 for (let l = 1; l <= 7; l++) block(71 + l, `WATER_${l}`, { ...WATER, fluid: l });
 block(79, 'WATER_FALL', { ...WATER, fluid: 'fall' });
 
+// ── 1200–1207: loose water ───────────────────────────────────────────────────
+// Water nothing feeds (engine/WaterSimulator.js): a bucketful, or what a
+// stream leaves when it is cut off, 1 … 8 eighths of it. It is drawn as water
+// of that depth is (`fluid`; a full block as standing water), and keeps its
+// amount: it runs down, evens out, pools, and a film of it dries.
+for (let l = 1; l <= 8; l++) block(1199 + l, `LOOSE_WATER_${l}`, { ...WATER, ...(l < 8 ? { fluid: l } : {}), loose: l });
+
 item('bucket', { maxStack: 16, category: 'Tools', use: 'bucket', icon: 'data/textures/items/bucket.png' });
 item('water_bucket', { maxStack: 1, category: 'Tools', use: 'pour', icon: 'data/textures/items/water_bucket.png' });
 
@@ -128,6 +135,10 @@ const PLANTS = [
     [116, 'TALL_GRASS', [0.36, 0.58, 0.22], 13], [117, 'FERN', [0.26, 0.5, 0.2], 13], [118, 'DEAD_BUSH', [0.5, 0.38, 0.22], 12],
     [119, 'RED_MUSHROOM', [0.78, 0.2, 0.16], 8], [120, 'BROWN_MUSHROOM', [0.55, 0.4, 0.28], 8],
     [121, 'OAK_SAPLING', [0.3, 0.55, 0.2], 13, 'oak_tree'], [122, 'BIRCH_SAPLING', [0.45, 0.62, 0.3], 13, 'birch_tree'], [123, 'SPRUCE_SAPLING', [0.18, 0.4, 0.24], 13, 'spruce_tree'],
+    // 1210–1219: plants of the biomes of worldGen 4 (110–123 is full) — and of 5.
+    [1210, 'HEATHER', [0.62, 0.36, 0.6], 9],
+    [1211, 'REEDS', [0.4, 0.52, 0.26], 15], [1212, 'LAVENDER', [0.5, 0.4, 0.7], 11],
+    [1213, 'COTTONGRASS', [0.86, 0.86, 0.8], 12], [1214, 'SPINIFEX', [0.7, 0.64, 0.38], 10],
 ];
 const texOf = (name) => name.split('_').map(CAP).join('_') + '.png';
 for (const [id, name, rgb, pick, grows] of PLANTS) {
@@ -511,17 +522,117 @@ MATERIALS.forEach(([p, full, from, tex, o], k) => {
     recipe(stairs.toLowerCase(), 'crafting_table', 4, from, 3);
 });
 
+// ── 1100–1199: trees ─────────────────────────────────────────────────────────
+// A tree is made of branches (BlockShapes 'branch'): round wood that reaches
+// out to the wood beside it, from a twig (r 1, two sixteenths thick) to a
+// trunk (r 7, fourteen). A branch broken off is a piece of that branch, as
+// thick as it was, which puts down the same branch (the user, 2026-12-02: a
+// thin piece put down thick "makes no sense"): `<wood>_branch_<r>`, and they
+// make sticks and planks. The trunk gives the wood's special block of wood
+// (`<WOOD>_WOOD`, 1190 on: a full cube, bark round it and the rings on its
+// ends) — the log item, which every world before this one has (in hand, in
+// chests: its id is the same) and which now puts down that block; in the
+// worlds made before trees were grown of branches (worldGen 1 and 2) the logs
+// that are already there are that block too (world.js, OLD_LOGS). Leaves are
+// still blocks of leaves, drawn round (GreedyMesher._emitLeaves), and grow
+// sprigs out of every face that shows (BlockRegistry `tufts`: a cut-out
+// `tuftTexture` each).
+//
+//   1100–1104  the logs of the woods that had none (oak, spruce and birch keep 6, 62, 64)
+//   1110–1112  the leaves of the trees that are new (the rest keep 7, 63 … 67)
+//   1113–1116  leaves of trees grown of another's wood: olive, autumn red and gold, fern fronds
+//   1120 + 8 · wood + (r − 1)   that wood's branches, r 1 … 6 (room for two more)
+//   1190 + wood  that wood's block of wood (from its trunk; the log item puts it down)
+// The woods' order is fixed: add a wood at the end.
+const TREES = [
+    { key: 'OAK',      log: [6, 'WOOD'],          leaves: [7, 'LEAVES'],         item: 'wood_log',     bark: 'Log_Side.png',      rings: 'Log_Top.png',          color: [0.45, 0.3, 0.15],  tufts: 'puff' },
+    { key: 'SPRUCE',   log: [62, 'SPRUCE_LOG'],   leaves: [63, 'SPRUCE_LEAVES'], item: 'spruce_log',   bark: 'Spruce_Log.png',    rings: 'Spruce_Log_Top.png',   color: [0.3, 0.2, 0.12],   tufts: 'needle' },
+    { key: 'BIRCH',    log: [64, 'BIRCH_LOG'],    leaves: [65, 'BIRCH_LEAVES'],  item: 'birch_log',    bark: 'Birch_Log.png',     rings: 'Birch_Log_Top.png',    color: [0.85, 0.83, 0.78], tufts: 'puff' },
+    { key: 'JUNGLE',   log: [1100, 'JUNGLE_LOG'], leaves: [66, 'JUNGLE_LEAVES'], item: 'jungle_log',   bark: 'Jungle_Log.png',    rings: 'Jungle_Log_Top.png',   color: [0.42, 0.33, 0.18], tufts: 'puff' },
+    { key: 'ACACIA',   log: [1101, 'ACACIA_LOG'], leaves: [67, 'ACACIA_LEAVES'], item: 'acacia_log',   bark: 'Acacia_Log.png',    rings: 'Acacia_Log_Top.png',   color: [0.42, 0.38, 0.33], tufts: 'puff' },
+    { key: 'DARK_OAK', log: [1102, 'DARK_OAK_LOG'], leaves: [1110, 'DARK_OAK_LEAVES', [0.13, 0.34, 0.1], 'apple'], item: 'dark_oak_log', bark: 'Dark_Oak_Log.png', rings: 'Dark_Oak_Log_Top.png', color: [0.26, 0.19, 0.11], tufts: 'puff' },
+    { key: 'WILLOW',   log: [1103, 'WILLOW_LOG'], leaves: [1111, 'WILLOW_LEAVES', [0.36, 0.5, 0.2]],  item: 'willow_log',   bark: 'Willow_Log.png',    rings: 'Willow_Log_Top.png',   color: [0.4, 0.34, 0.24],  tufts: 'hang' },
+    { key: 'CHERRY',   log: [1104, 'CHERRY_LOG'], leaves: [1112, 'CHERRY_LEAVES', [0.9, 0.62, 0.72], 'apple'], item: 'cherry_log', bark: 'Cherry_Log.png', rings: 'Cherry_Log_Top.png', color: [0.38, 0.22, 0.2], tufts: 'puff' },
+];
+const branchOf = (t, r) => ({ model: 'branch', shape: { r }, textures: { top: t.rings, side: t.bark, bottom: t.rings }, sound: 'wood', flammable: 15 });
+// What a branch broken off is called, by how thick it is (r 1 … 6).
+const BRANCH_NAME = [null, 'Twig', 'Thin Branch', 'Branch', 'Thick Branch', 'Bough', 'Heavy Bough'];
+// The planks a wood makes (the woods with none of their own make oak's).
+const PLANKS_OF = { OAK: 'wooden_planks', SPRUCE: 'spruce_planks', BIRCH: 'birch_planks' };
+const leafName = (t) => t.leaves[1].replace(/_LEAVES$/, '').split('_').map(w => w[0] + w.slice(1).toLowerCase()).join('_');
+const sprigOf = (t) => `${t.key === 'OAK' ? 'Oak' : leafName(t)}_Leaves_Sprig.png`;
+const TREE_PATCH = {}, ITEM_TREE_PATCH = {};
+TREES.forEach((t, w) => {
+    const [logId, logName] = t.log;
+    // The wood's block of wood: what its trunk gives, and what its log item puts down.
+    const woodBlock = `${t.key}_WOOD`;
+    block(1190 + w, woodBlock, {
+        color: t.color, hardness: 2, tool: 'axe', drops: drop(t.item),
+        textures: { top: t.rings, side: t.bark, bottom: t.rings }, sound: 'wood', flammable: 15,
+    });
+    if (logId >= 1100) {
+        block(logId, logName, { ...branchOf(t, 7), color: t.color, hardness: 2, tool: 'axe', drops: drop(t.item) });
+        item(t.item, { name: `${title(t.key)} Wood`, category: 'Natural', group: 'log', places: woodBlock });
+        // Any log makes planks; the woods with no planks of their own make oak's.
+        recipe(`wooden_planks__${t.item}`, 'crafting_table', 4, t.item, 1);
+    } else {
+        TREE_PATCH[`${logId}_${logName.toLowerCase()}`] = { set: { model: 'branch', shape: { r: 7 }, sound: 'wood' } };
+        ITEM_TREE_PATCH[t.item] = { name: `${title(t.key)} Wood`, places: woodBlock };
+    }
+    for (let r = 1; r <= 6; r++) {
+        // A branch broken off is a piece of itself, which puts the same branch down.
+        const name = `${t.key}_BRANCH_${r}`, it = name.toLowerCase();
+        block(1120 + w * 8 + (r - 1), name, {
+            ...branchOf(t, r), color: t.color, hardness: +(0.3 + 0.25 * r).toFixed(2), tool: 'axe', drops: drop(it), category: 'Natural',
+        });
+        item(it, { name: `${title(t.key)} ${BRANCH_NAME[r]}`, category: 'Natural', group: 'branch', weight: 0.5 });
+        // Thin ones make sticks, thick ones planks.
+        if (r <= 4) recipe(`stick__${it}`, 'hand', r <= 2 ? 1 : 2, it, 1);
+        else recipe(`${PLANKS_OF[t.key] ?? 'wooden_planks'}__${it}`, 'crafting_table', 2, it, 1);
+    }
+    const [leafId, leafBlock, leafColor, fruit] = t.leaves;
+    if (leafId >= 1100) {
+        block(leafId, leafBlock, {
+            transparent: true, noCollision: true, leaves: true, color: leafColor, hardness: 0.2,
+            drops: fruit ? [{ itemId: fruit, count: 1, chance: 0.04 }] : [],
+            texture: `${leafName(t)}_Leaves.png`, render: 'cutout', flammable: 70, sound: 'leaves',
+            tufts: t.tufts, tuftTexture: sprigOf(t),
+        });
+    } else {
+        TREE_PATCH[`${leafId}_${leafBlock.toLowerCase()}`] = { set: { tufts: t.tufts, tuftTexture: sprigOf(t) } };
+    }
+});
+// 1113–1119: leaves of trees grown of another's wood (StructurePlacer, the
+// biomes of worldGen 4): the olive's, on acacia's grey wood; red and gold
+// autumn leaves (an autumn forest was a biome for a day: no biome grows them
+// now, they are kept for the seasons to come and for building); and a tree
+// fern's fronds, on dark oak's wood. 1117 (worldGen 5): a palm's, on jungle wood.
+for (const [id, name, tex, color, tufts] of [
+    [1113, 'OLIVE_LEAVES', 'Olive_Leaves', [0.52, 0.6, 0.42], 'puff'],
+    [1114, 'AUTUMN_RED_LEAVES', 'Autumn_Red_Leaves', [0.74, 0.27, 0.12], 'puff'],
+    [1115, 'AUTUMN_GOLD_LEAVES', 'Autumn_Gold_Leaves', [0.86, 0.62, 0.16], 'puff'],
+    [1116, 'FERN_FRONDS', 'Fern_Fronds', [0.3, 0.58, 0.2], 'needle'],
+    [1117, 'PALM_FRONDS', 'Palm_Fronds', [0.32, 0.6, 0.22], 'hang'],
+]) {
+    block(id, name, {
+        transparent: true, noCollision: true, leaves: true, color, hardness: 0.2, drops: [],
+        texture: `${tex}.png`, render: 'cutout', flammable: 70, sound: 'leaves',
+        tufts, tuftTexture: `${tex}_Sprig.png`,
+    });
+}
+
 // ── What the blocks that were there already gain ─────────────────────────────
 // (Read, changed and written back: nothing else in those files is touched.)
 const PATCH = {
-    '6_wood': { flammable: 15 },
+    '6_wood': { flammable: 15, ...TREE_PATCH['6_wood'] },
     // A spruce or birch log is that log, not an oak one.
-    '62_spruce_log': { flammable: 15, drops: drop('spruce_log') }, '64_birch_log': { flammable: 15, drops: drop('birch_log') },
+    '62_spruce_log': { flammable: 15, drops: drop('spruce_log'), ...TREE_PATCH['62_spruce_log'] },
+    '64_birch_log': { flammable: 15, drops: drop('birch_log'), ...TREE_PATCH['64_birch_log'] },
     '25_wooden_planks': { flammable: 25 }, '32_wool_block': { flammable: 60 }, '20_crafting_table': { flammable: 15 },
-    '7_leaves': { flammable: 70, addDrop: { itemId: 'oak_sapling', count: 1, chance: 0.07 } },
-    '63_spruce_leaves': { flammable: 70, addDrop: { itemId: 'spruce_sapling', count: 1, chance: 0.07 } },
-    '65_birch_leaves': { flammable: 70, addDrop: { itemId: 'birch_sapling', count: 1, chance: 0.07 } },
-    '66_jungle_leaves': { flammable: 70 }, '67_acacia_leaves': { flammable: 70 },
+    '7_leaves': { flammable: 70, addDrop: { itemId: 'oak_sapling', count: 1, chance: 0.07 }, ...TREE_PATCH['7_leaves'] },
+    '63_spruce_leaves': { flammable: 70, addDrop: { itemId: 'spruce_sapling', count: 1, chance: 0.07 }, ...TREE_PATCH['63_spruce_leaves'] },
+    '65_birch_leaves': { flammable: 70, addDrop: { itemId: 'birch_sapling', count: 1, chance: 0.07 }, ...TREE_PATCH['65_birch_leaves'] },
+    '66_jungle_leaves': { flammable: 70, ...TREE_PATCH['66_jungle_leaves'] }, '67_acacia_leaves': { flammable: 70, ...TREE_PATCH['67_acacia_leaves'] },
     // The anvil is shaped like one, and turned the way it is put down (736–738).
     '24_anvil': { set: { model: 'anvil', facing: 'east', texture: 'Anvil.png', sound: 'stone',
         place: { mode: 'look', names: by(q => (q === 'east' ? 'ANVIL' : `ANVIL_${q.toUpperCase()}`)) } } },
@@ -529,7 +640,9 @@ const PATCH = {
 // … and the items. Oak is now one wood of three; a ball of clay is not a block of
 // it (it is not put down: `placeable`), and the block has an item of its own.
 const ITEM_PATCH = {
-    wood_log: { name: 'Oak Log', group: 'log' },
+    wood_log: { group: 'log', ...ITEM_TREE_PATCH.wood_log },
+    spruce_log: { group: 'log', ...ITEM_TREE_PATCH.spruce_log },
+    birch_log: { group: 'log', ...ITEM_TREE_PATCH.birch_log },
     wooden_planks: { name: 'Oak Planks', group: 'planks', category: 'Building' },
     clay_ball: { name: 'Clay Ball', placeable: false, category: 'Materials' },
 };

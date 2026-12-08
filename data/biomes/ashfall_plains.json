@@ -1,0 +1,60 @@
+{
+  "name": "ASHFALL_PLAINS",
+  "slot": 88,
+  "since": 5,
+  "variantOf": "VOLCANIC_FIELDS",
+  "category": "land",
+  "temperature": 0.55,
+  "humidity": 0.3,
+  "mapColor": "#55504c",
+  "surface": {
+    "top": "VOLCANIC_ASH",
+    "layers": [
+      {
+        "block": "VOLCANIC_ASH",
+        "depth": 2
+      },
+      {
+        "block": "SCORIA",
+        "depth": 4
+      }
+    ],
+    "stone": "ANDESITE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SCORIA",
+      "layers": [
+        {
+          "block": "SCORIA",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "SCORIA",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "GRAVEL",
+        "scale": 18,
+        "threshold": 0.7
+      }
+    ],
+    "topDepth": 3
+  },
+  "structures": {
+    "scoria_boulder": {
+      "frequency": 0.0006
+    }
+  },
+  "weather": {
+    "precipitation": 0.7,
+    "ashy": 2
+  }
+}

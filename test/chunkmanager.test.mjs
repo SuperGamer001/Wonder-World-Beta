@@ -9,7 +9,7 @@
 import { compressVoxels, CHUNK_VOLUME, CHUNK_SIZE, CHUNK_SIZE_Y } from '../src/scripts/engine/ChunkData.js';
 import { WorldState }   from '../src/scripts/engine/WorldState.js';
 import { WorkerPool }   from '../src/scripts/engine/WorkerPool.js';
-import { ChunkManager } from '../src/scripts/engine/ChunkManager.js';
+import { ChunkManager, LOAD_MARGIN } from '../src/scripts/engine/ChunkManager.js';
 
 // The pool logs each (simulated) worker failure; keep the output readable.
 const logError = console.error;
@@ -88,6 +88,7 @@ async function makeManager(smooth, rd = 5) {
     const shown = new Set();
     cm.onMeshReady   = (cx, cz) => shown.add(`${cx},${cz}`);
     cm.onChunkUnload = (key) => shown.delete(key);
+    cm.onChunkHide   = (key) => shown.delete(key);
     cm.ready = true;
     return { world, pool, cm, shown };
 }
@@ -110,11 +111,19 @@ function settle(cm, pool, pos, max = 4000) {
 function invariants(label, { world, pool, cm, shown }, pos) {
     const pcx = WorldState.worldToChunk(Math.floor(pos.x)), pcz = WorldState.worldToChunk(Math.floor(pos.z));
     const rd = cm.renderDistance;
-    let needed = 0, generated = 0, meshed = 0, onScreen = 0, stuck = 0;
-    // The loaded area is the full (2rd+1)² square around the player's chunk.
-    for (let dx = -rd; dx <= rd; dx++) for (let dz = -rd; dz <= rd; dz++) {
-        needed++;
+    let needed = 0, generated = 0, meshed = 0, onScreen = 0, stuck = 0, ring = 0, ringLoaded = 0, ringDrawn = 0;
+    // The drawn area is the full (2rd+1)² square around the player's chunk,
+    // and a ring of LOAD_MARGIN round it is loaded and not drawn.
+    const lr = rd + LOAD_MARGIN;
+    for (let dx = -lr; dx <= lr; dx++) for (let dz = -lr; dz <= lr; dz++) {
         const c = world.getChunk(pcx + dx, pcz + dz);
+        if (Math.max(Math.abs(dx), Math.abs(dz)) > rd) {
+            ring++;
+            if (c?.generated) ringLoaded++;
+            if (c?.meshed || shown.has(`${pcx + dx},${pcz + dz}`)) ringDrawn++;
+            continue;
+        }
+        needed++;
         if (c?.generated) generated++;
         if (c?.meshed) meshed++;
         if (shown.has(`${pcx + dx},${pcz + dz}`)) onScreen++;
@@ -122,10 +131,12 @@ function invariants(label, { world, pool, cm, shown }, pos) {
     }
     check(`${label}: every chunk in range generated`, generated === needed, `${generated}/${needed}`);
     check(`${label}: every chunk in range meshed and shown`, meshed === needed && onScreen === needed, `${meshed}/${needed}`);
+    check(`${label}: the ring past it loaded and not drawn`, ringLoaded === ring && ringDrawn === 0, `${ringLoaded}/${ring} loaded, ${ringDrawn} drawn`);
     check(`${label}: nothing left waiting`, cm._gated.size === 0 && stuck === 0 &&
           cm._pendingMesh.size === 0 && cm._pendingLight.size === 0,
           `gated ${cm._gated.size}, flagged ${stuck}`);
-    check(`${label}: nothing loaded outside range`, world.chunks.size === needed, `${world.chunks.size} loaded`);
+    check(`${label}: nothing loaded outside range`, world.chunks.size === needed + ring, `${world.chunks.size} loaded`);
+    check(`${label}: nothing shown outside range`, shown.size === needed, `${shown.size} shown`);
 }
 
 for (const smooth of [true, false]) {
@@ -165,8 +176,19 @@ for (const smooth of [true, false]) {
     check(`${name}: settles after growing render distance`, settle(cm, pool, pos) >= 0);
     invariants(`${name} rd 6`, env, pos);
 
-    // ── A block edit is meshed straight away ────────────────────────────────
+    // ── A step into the next chunk meshes the new edge, and nothing else ────
     failRate = 0;
+    {
+        const before = stats.mesh, rdNow = cm.renderDistance;
+        pos = { x: pos.x + 16, y: 80, z: pos.z };
+        check(`${name}: settles after one step`, settle(cm, pool, pos) >= 0);
+        invariants(`${name} after one step`, env, pos);
+        // The new edge column, 2rd + 1 chunks, each meshed once. (Before the
+        // ring was loaded, the old edge column was meshed again too.)
+        check(`${name}: one step meshes only the new edge`, stats.mesh - before === 2 * rdNow + 1, `${stats.mesh - before} meshed`);
+    }
+
+    // ── A block edit is meshed straight away ────────────────────────────────
     const before = stats.mesh;
     const wx = (pos.x | 0) + 3, wz = (pos.z | 0) + 3;
     env.world.setBlock(wx, 70, wz, 0);
@@ -175,6 +197,30 @@ for (const smooth of [true, false]) {
     check(`${name}: edit dispatches a mesh job immediately`, stats.mesh > before, `${stats.mesh - before} new`);
     check(`${name}: settles after the edit`, settle(cm, pool, pos) >= 0);
     invariants(`${name} after edit`, env, pos);
+
+    // ── … and in a blocky world, beside wood, every chunk its wood surface reads ──
+    // (The wood surface — WoodMesher — reads 8 blocks past its chunk: an edit four
+    // blocks in from a corner of a chunk with wood reaches the two chunks there and
+    // the one between them. In a smooth world all eight are meshed again anyway.)
+    if (!smooth) {
+        const seen = [], md = cm.markDirty;
+        cm.markDirty = (a, b) => { seen.push(`${a},${b}`); };
+        const pcx = Math.floor(pos.x / 16), pcz = Math.floor(pos.z / 16);
+        const ex = pcx * 16 + 4, ez = pcz * 16 + 4;
+        cm.woodIds = new Uint8Array(65536); cm.woodIds[6] = 1;
+        cm.markEdited(ex, ez);
+        const plain = seen.splice(0);
+        env.world.setBlock(ex, 70, ez, 6);
+        cm.markEdited(ex, ez);
+        const wood = seen.splice(0);
+        cm.markDirty = md;
+        const want = [[0, 0], [-1, 0], [0, -1], [-1, -1]].map(([a, b]) => `${pcx + a},${pcz + b}`);
+        check(`${name}: an edit inside a chunk meshes that chunk alone, and beside wood the chunks its surface reads`,
+            plain.length === 1 && wood.length === 4 && want.every(k => wood.includes(k)), `${plain.join(' ')} | ${wood.join(' ')}`);
+        env.world.setBlock(ex, 70, ez, 0);
+        cm.woodIds = null;
+        settle(cm, pool, pos);
+    }
     failRate = 0.03;
 
     console.log(`      jobs: ${stats.gen} generate, ${stats.mesh} mesh, ${stats.light} light`);

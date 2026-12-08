@@ -19,6 +19,13 @@
  * that is due to load is still missing, so it is meshed once rather than once
  * per neighbour that arrives after it (see _schedule).
  *
+ * Chunks are loaded one ring further out than they are drawn (LOAD_MARGIN):
+ * the chunks at the edge of the render distance are meshed with every
+ * neighbour there, once, and not again when the player moves on. (Meshed with
+ * nothing beyond them, the whole edge row was meshed a second time each time
+ * the player crossed into another chunk: at render distance 16, 33 chunks
+ * meshed twice for every 33 new ones.)
+ *
  * The render layer (world.js) attaches three callbacks:
  *   onMeshReady(cx, cz, geo, light)  — chunk geometry ready (first mesh, re-mesh or edit)
  *   onLightReady(cx, cz, light)      — sky light changed, geometry did not
@@ -41,9 +48,16 @@ const REGION_BITS = 3;
 
 const MAX_DISPATCH = 32;  // max new jobs queued per update() call
 
+// Chunks loaded past the render distance, all round, and never drawn: what the
+// chunks at its edge are meshed against.
+export const LOAD_MARGIN = 1;
+
 const NEIGHBOR_OFFSETS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIAGONAL_OFFSETS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
 const ALL_OFFSETS      = [...NEIGHBOR_OFFSETS, ...DIAGONAL_OFFSETS];
+// How far past its chunk the wood surface reads (WoodMesher's MARGIN): a big log
+// of five reaches four blocks, and a limb's shape is smoothed over its next few.
+const WOOD_EDIT_REACH  = 8;
 
 /**
  * Build the four horizontal neighbour payloads for a mesh job.
@@ -56,12 +70,12 @@ const ALL_OFFSETS      = [...NEIGHBOR_OFFSETS, ...DIAGONAL_OFFSETS];
  *
  * Missing / ungenerated neighbours are omitted; the mesher culls those faces.
  */
-function _collectNeighbors(world, cx, cz, transferList) {
+function _collectNeighbors(world, cx, cz, transferList, take = null) {
     const neighbors = {};
     for (const [ddx, ddz] of NEIGHBOR_OFFSETS) {
         const nc = world.getChunk(cx + ddx, cz + ddz);
         if (!nc?.generated) continue;
-        const snap = nc.snapshot();
+        const snap = nc.snapshot(take);
         neighbors[`${ddx},${ddz}`] = snap;
         transferList.push(snap.palette.buffer, snap.indices.buffer);
     }
@@ -69,12 +83,12 @@ function _collectNeighbors(world, cx, cz, transferList) {
 }
 
 /** Full snapshots of the four diagonal chunks, for sky light. */
-function _collectDiagonals(world, cx, cz, transferList) {
+function _collectDiagonals(world, cx, cz, transferList, take = null) {
     const diagonals = {};
     for (const [ddx, ddz] of DIAGONAL_OFFSETS) {
         const nc = world.getChunk(cx + ddx, cz + ddz);
         if (!nc?.generated) continue;
-        const snap = nc.snapshot();
+        const snap = nc.snapshot(take);
         diagonals[`${ddx},${ddz}`] = snap;
         transferList.push(snap.palette.buffer, snap.indices.buffer);
     }
@@ -96,6 +110,7 @@ export class ChunkManager {
         this.onMeshReady        = null;  // (cx, cz, geo, light) => void
         this.onLightReady       = null;  // (cx, cz, light) => void
         this.onChunkUnload      = null;  // (key) => void
+        this.onChunkHide        = null;  // (key) => void: its mesh goes, its voxels stay (LOAD_MARGIN)
 
         // Track in-flight jobs so we never double-dispatch
         this._pendingGen    = new Map(); // key → token of the generation request in flight
@@ -105,6 +120,10 @@ export class ChunkManager {
         this._gated         = new Map(); // key → chunk held until its neighbours load (_schedule)
 
         this._genToken = 0;
+
+        // Where a snapshot's bytes go (ChunkData.snapshot): a buffer a worker
+        // has given back, if the pool has one (WorkerPool.takeBuffer).
+        this._take = (bytes) => this.pool.takeBuffer?.(bytes) ?? null;
 
         // Cached residency set. Rebuilding it allocates ~500 string keys, so it is
         // recomputed only when the player crosses a chunk boundary or the render
@@ -132,6 +151,11 @@ export class ChunkManager {
         // at a chunk's edge depend on neighbour voxels (including diagonals), so
         // this widens neighbour re-meshing and sends corner columns.
         this.smooth = false;
+
+        // The blocks the wood surface draws (WoodMesher: a 1 for each such id), set by world.js.
+        // It reads WOOD_EDIT_REACH blocks past a chunk, so in a blocky world an edit in a chunk
+        // with wood re-meshes the neighbours within that of it, not just those on its seam.
+        this.woodIds = null;
     }
 
     /**
@@ -228,10 +252,13 @@ export class ChunkManager {
             list.length = 0;
 
             // A square: every chunk within rd of the player's chunk on both
-            // axes, (2rd+1)² in all. The chunk fog in world.js is shaped to
-            // match, so the whole square is visible and its edge never is.
-            for (let dx = -rd; dx <= rd; dx++) {
-                for (let dz = -rd; dz <= rd; dz++) {
+            // axes, (2rd+1)² in all, is drawn. The chunk fog in world.js is
+            // shaped to match, so the whole square is visible and its edge
+            // never is. A ring of LOAD_MARGIN more round it is loaded, and not
+            // drawn: the edge's neighbours (see LOAD_MARGIN).
+            const lr = rd + LOAD_MARGIN;
+            for (let dx = -lr; dx <= lr; dx++) {
+                for (let dz = -lr; dz <= lr; dz++) {
                     const cx = pcx + dx, cz = pcz + dz;
                     const key = WorldState.key(cx, cz);
                     needed.add(key);
@@ -250,6 +277,15 @@ export class ChunkManager {
             // queued ones never run, running ones are discarded on arrival.
             for (const key of [...this._pendingGen.keys()]) {
                 if (!needed.has(key)) this._pendingGen.delete(key);
+            }
+            // A chunk that was drawn and is now in the ring past the render
+            // distance is no longer drawn; it is meshed again if it comes back.
+            for (const [key, chunk] of this.world.chunks) {
+                if (!chunk.meshed || this._drawn(chunk.cx, chunk.cz)) continue;
+                chunk.meshed = false;
+                chunk.dirty = true;
+                this._gated.delete(key);
+                this.onChunkHide?.(key);
             }
 
             // A held chunk may have been waiting on a neighbour that is no
@@ -270,7 +306,8 @@ export class ChunkManager {
             const cx = coords[i], cz = coords[i + 1];
             const key = keys[i >> 1];
             const chunk = this.world.chunks.get(key);
-            if (chunk?.generated && !chunk.dirty) continue;
+            // (In the ring past the render distance a chunk is generated, never meshed.)
+            if (chunk?.generated && (!chunk.dirty || !this._drawn(cx, cz))) continue;
             if (this._pendingGen.has(key) || this._pendingMesh.has(key)) continue;
             // Held for its neighbours; released by their arrival, not by polling,
             // so it must not use up this frame's dispatch budget.
@@ -328,22 +365,42 @@ export class ChunkManager {
             for (const [ddx, ddz] of ALL_OFFSETS) this.markDirty(cx + ddx, cz + ddz);
             return;
         }
-        // Blocky worlds: only the faces on a seam the edit is on.
+        // Blocky worlds: only the faces on a seam the edit is on — or, in a chunk
+        // with wood, the chunks whose wood surface reaches this far (and the
+        // diagonal between two of them).
         const lx = wx & CHUNK_MASK;
         const lz = wz & CHUNK_MASK;
-        const ex = lx < 1 ? -1 : lx >= CHUNK_SIZE - 1 ? 1 : 0;
-        const ez = lz < 1 ? -1 : lz >= CHUNK_SIZE - 1 ? 1 : 0;
+        const reach = this._hasWood(cx, cz) ? WOOD_EDIT_REACH : 1;
+        const ex = lx < reach ? -1 : lx >= CHUNK_SIZE - reach ? 1 : 0;
+        const ez = lz < reach ? -1 : lz >= CHUNK_SIZE - reach ? 1 : 0;
+        const diag = reach > 1 && ex && ez;
         if (ex) this.markDirty(cx + ex, cz);
         if (ez) this.markDirty(cx, cz + ez);
+        if (diag) this.markDirty(cx + ex, cz + ez);
         // Sky light from the edit reaches SKY_MAX blocks — into every neighbour
         // at any position in a 16-wide chunk. Relight the ones not re-meshed above.
         for (const [ddx, ddz] of ALL_OFFSETS) {
-            const remeshed = (ex && ddx === ex && ddz === 0) || (ez && ddz === ez && ddx === 0);
+            const remeshed = (ex && ddx === ex && ddz === 0) || (ez && ddz === ez && ddx === 0) || (diag && ddx === ex && ddz === ez);
             if (!remeshed) this._requestLight(cx + ddx, cz + ddz);
         }
     }
 
+    /** Whether chunk (cx, cz) has any of the blocks the wood surface draws (by its palette). */
+    _hasWood(cx, cz) {
+        const ids = this.woodIds, chunk = ids && this.world.getChunk(cx, cz);
+        if (!chunk) return false;
+        for (const id of chunk._palette) if (ids[id] === 1) return true;
+        return false;
+    }
+
     // ── Internal ──────────────────────────────────────────────────────────────
+
+    /** Is (cx, cz) drawn — within the render distance, not in the ring loaded past it? */
+    _drawn(cx, cz) {
+        if (this._lastPcx === null) return true;
+        const rd = this._lastRD;
+        return Math.abs(cx - this._lastPcx) <= rd && Math.abs(cz - this._lastPcz) <= rd;
+    }
 
     _priority(cx, cz, pcx, pcz) {
         const dx = cx - pcx;
@@ -446,7 +503,8 @@ export class ChunkManager {
         const chunk = this.world.getChunk(cx, cz);
         if (!chunk?.generated) return;
 
-        if (this._pendingMesh.has(key)) {
+        // Not drawn: meshed when it comes within the render distance.
+        if (this._pendingMesh.has(key) || !this._drawn(cx, cz)) {
             chunk.dirty = true;
             return;
         }
@@ -459,13 +517,13 @@ export class ChunkManager {
         // while it waited are included, which is why `dirty` clears here.
         let seq = 0;
         const build = () => {
-            if (this.world.getChunk(cx, cz) !== chunk) return null;
+            if (this.world.getChunk(cx, cz) !== chunk || !this._drawn(cx, cz)) return null;
             chunk.dirty = false;
             const xfer      = [];
-            const self      = chunk.snapshot();
+            const self      = chunk.snapshot(this._take);
             xfer.push(self.palette.buffer, self.indices.buffer);
-            const neighbors = _collectNeighbors(this.world, cx, cz, xfer);
-            const diagonals = _collectDiagonals(this.world, cx, cz, xfer);
+            const neighbors = _collectNeighbors(this.world, cx, cz, xfer, this._take);
+            const diagonals = _collectDiagonals(this.world, cx, cz, xfer, this._take);
             seq = this._lightSeq(chunk);
             return { job: { type: 'meshChunk', cx, cz, chunk: self, neighbors, diagonals }, xfer };
         };
@@ -483,6 +541,8 @@ export class ChunkManager {
 
                 // Stale result — chunk was unloaded or replaced while in flight.
                 if (this.world.getChunk(cx, cz) !== chunk) return;
+                // … or has gone into the ring past the render distance meanwhile.
+                if (!this._drawn(cx, cz)) { chunk.dirty = true; return; }
 
                 chunk.meshed = true;
                 this.onMeshReady?.(cx, cz, geo, this._freshLight(chunk, seq, light));
@@ -515,10 +575,10 @@ export class ChunkManager {
             // Anything asked for before this point is covered by this job.
             this._relight.delete(key);
             const xfer      = [];
-            const self      = chunk.snapshot();
+            const self      = chunk.snapshot(this._take);
             xfer.push(self.palette.buffer, self.indices.buffer);
-            const neighbors = _collectNeighbors(this.world, cx, cz, xfer);
-            const diagonals = _collectDiagonals(this.world, cx, cz, xfer);
+            const neighbors = _collectNeighbors(this.world, cx, cz, xfer, this._take);
+            const diagonals = _collectDiagonals(this.world, cx, cz, xfer, this._take);
             seq = this._lightSeq(chunk);
             return { job: { type: 'lightChunk', cx, cz, chunk: self, neighbors, diagonals }, xfer };
         };
@@ -526,7 +586,7 @@ export class ChunkManager {
             build,
             ({ type, light }) => {
                 this._pendingLight.delete(key);
-                if (this.world.getChunk(cx, cz) !== chunk) { this._relight.delete(key); return; }
+                if (this.world.getChunk(cx, cz) !== chunk || !chunk.meshed) { this._relight.delete(key); return; }
                 const fresh = type === 'error' ? null : this._freshLight(chunk, seq, light);
                 if (fresh) this.onLightReady?.(cx, cz, fresh);
                 if (this._relight.delete(key) || type === 'error') this._requestLight(cx, cz);
@@ -557,6 +617,9 @@ export class ChunkManager {
         const key   = WorldState.key(cx, cz);
         const chunk = this.world.getChunk(cx, cz);
         if (!chunk?.generated) { this._gated.delete(key); return; }
+        // In the ring past the render distance: nothing to draw. It is meshed
+        // (dirty) when the player comes near enough to bring it within it.
+        if (!this._drawn(cx, cz)) { this._gated.delete(key); chunk.dirty = true; chunk._needLight = false; return; }
         if (this._awaitingNeighbours(cx, cz)) { this._gated.set(key, chunk); return; }
         this._gated.delete(key);
 

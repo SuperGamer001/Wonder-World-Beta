@@ -1,0 +1,36 @@
+{
+  "name": "LAGOON",
+  "slot": 79,
+  "since": 5,
+  "variantOf": "WARM_OCEAN",
+  "category": "ocean",
+  "temperature": 0.85,
+  "humidity": 1,
+  "mapColor": "#2aa0c0",
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 1
+      }
+    ],
+    "underwater": {
+      "top": "SHELL_SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 3
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "SAND",
+        "scale": 14,
+        "threshold": 0.3
+      }
+    ]
+  },
+  "structures": {}
+}

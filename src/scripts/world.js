@@ -16,7 +16,7 @@
 
 import * as THREE from 'three';
 
-import { buildRegistryFromGamePack, FLUID_SOURCE } from './engine/BlockRegistry.js';
+import { buildRegistryFromGamePack, FLUID_SOURCE, FLUID_FALL } from './engine/BlockRegistry.js';
 import { facingOf, OPPOSITE, FACING_DIR, LEFT_OF } from './engine/BlockShapes.js';
 import { treeBlocks, TREE_INTO_AIR }         from './workers/StructurePlacer.js';
 import { REACH }                             from './engine/net/OnlineProtocol.js';
@@ -26,27 +26,34 @@ import { WorkerPool }                        from './engine/WorkerPool.js';
 import { ChunkManager }                      from './engine/ChunkManager.js';
 import { WorldClient }                       from './engine/WorldClient.js';
 import { ChunkData, CHUNK_SIZE, CHUNK_SIZE_Y, WORLD_MIN_Y, CHUNK_SHIFT } from './engine/ChunkData.js';
-import { PlayerPhysics }                     from './engine/PlayerPhysics.js';
+import { PlayerPhysics, PLAYER_HALF_W, PLAYER_HEIGHT } from './engine/PlayerPhysics.js';
 import { Inventory }                         from './engine/Inventory.js';
 import { raycast }                           from './engine/Raycast.js';
 import { WaterSimulator }                    from './engine/WaterSimulator.js';
 import { EntityManager }                     from './engine/EntityManager.js';
 import { CraftingSystem }                    from './engine/CraftingSystem.js';
-import { SmoothTerrain, gentleRadius }       from './engine/SmoothShape.js';
+import { SmoothTerrain, gentleRadius, SMOOTH_DEEP } from './engine/SmoothShape.js';
 import { Geography }                         from './workers/Geography.js';
-import { BiomeSet }                          from './workers/Biomes.js';
+import { BiomeSet, biomesOf }                from './workers/Biomes.js';
+import { Geography as GeographyV2 }          from './workers/legacy/v2/Geography.js';
+import { BiomeSet as BiomeSetV2 }            from './workers/legacy/v2/Biomes.js';
 import { normaliseFlat }                     from './engine/FlatWorld.js';
 import { ShadowMapper, SHADOW_LAYER, SHADOW_GLSL } from './Shadows.js';
 import { SKY_MAX, SKY_FALLOFF, SKY_MIN, SUN_AMBIENT, SUN_TOP } from './engine/Sun.js';
 import { MESH_VERT_GLSL, NO_LAYER }          from './engine/MeshFormat.js';
 import { Particles, PARTICLE_LEVELS }        from './Particles.js';
+import { Explosions }                       from './Explosions.js';
 import { Atmosphere }                        from './Atmosphere.js';
-import { ATMOS_GLSL, OUTPUT_GLSL, CLOUD_VEIL_GLSL } from './AtmosGLSL.js';
+import { ATMOS_GLSL, OUTPUT_GLSL, CLOUD_VEIL_GLSL, UNDER_GLSL, UNDER_LENS } from './AtmosGLSL.js';
+import { UnderwaterView }                    from './Underwater.js';
 import { PostFX }                            from './PostFX.js';
 import { FarTerrain, MASK as FAR_MASK }      from './FarTerrain.js';
 import { SectionVisibility, sectionOf, SECTIONS, SECTION_SIZE } from './engine/Visibility.js';
 import { EDIT_EMPTY }                        from './workers/FarTiles.js';
 import { BLOCK_TEX_LAYERS, BLOCK_FACE_MAP, blockTextureLayers } from './engine/BlockTextures.js';
+import { assetUrl } from './engine/Assets.js';
+import { makeStructure, packStructure, unpackStructure, solidCount, toBase64, fromBase64, StructureError, STRUCT_MOST, STRUCT_REACH } from './engine/StructureFile.js';
+import './GamePacks.js';        // window.__wwPacks, for main.js (not a module)
 import { sound, blockSoundFamily }           from './Sound.js';
 import { GameSounds }                        from './GameSounds.js';
 import { PlayerModel, DEFAULT_SKIN }         from './PlayerModel.js';
@@ -74,6 +81,8 @@ const SAVE_TRICKLE_MS = 1000;    // between the few chunks saved as the game goe
 const SAVE_TRICKLE_MOST = 64;    // … at most this many each time: a region's worth (7 MB, a few milliseconds)
 let _trickleAt = 0;
 const CAMERA_HEIGHT = 1.6;
+// Rings on the water (_ripple): how many the shader draws at once, how long one lasts, how fast it spreads.
+const RIPPLE_N = 12, RIPPLE_LIFE = 2.4, RIPPLE_SPEED = 1.3;
 const INTERACT_REACH = 4.5;
 const SEA_LEVEL    = 64;                              // matches TerrainGenerator
 const WORLD_MAX_Y  = WORLD_MIN_Y + CHUNK_SIZE_Y - 1;  // top of the world
@@ -146,6 +155,16 @@ const chunkMeshes = new Map();
 const chunkGroup = new THREE.Group();
 chunkGroup.matrixAutoUpdate = false;
 chunkGroup.updateMatrixWorld = () => {};
+
+// The chunks' opaque meshes hang here, apart: in the view they are drawn by
+// _drawChunksDirect, not by Three.js, so this group is shown only for the
+// shadow pass (_cullShadowChunks) — and in the view only with the direct path
+// switched off (window.__wwDirectChunks(false)). Left in the scene, Three.js
+// would walk past every one of them on each render() to find it hidden.
+const opaqueGroup = new THREE.Group();
+opaqueGroup.matrixAutoUpdate = false;
+opaqueGroup.updateMatrixWorld = () => {};
+opaqueGroup.visible = false;
 
 // ── What a chunk draw does not need to repeat ────────────────────────────────
 // Every chunk has its own materials (for its light textures), and Three.js
@@ -231,6 +250,9 @@ function _makePrimers() {
         scene.add(mesh);
         _primers.push(mesh);
     }
+    // Straight after the opaque primer — its program in use, every shared
+    // uniform and sampler set — the opaque chunks are drawn (_drawChunksDirect).
+    _primers[0].onAfterRender = (r, s, c, g, material) => _drawChunksDirect(r, material);
 }
 
 function _disposePrimers() {
@@ -373,6 +395,7 @@ ${CHUNK_UNIFORM_GLSL}
 uniform vec3  uTorchColor;       // block light at full strength
 uniform float uTorchFlicker;     // 1 = steady
 uniform vec4  uHandLight;        // light the player holds: xyz camera-relative, w its level (0 = none)
+uniform vec4  uBlast;            // a bomb's flash: xyz camera-relative, w how bright (0 = none; Explosions.js)
 uniform float uGlowBoost;        // how far past white glowing texels go (above 1 with Eye Adaptation)
 uniform vec4  uSelect;           // the block under the crosshair: xyz its low corner, camera-relative; w how brightly it glows (0 = none)
 uniform vec4  uSelectY;          // … how far it may reach under and over its voxel (x, y), and whether faces turned up (z) and down (w) in it are its own (1) or another's (0)
@@ -385,6 +408,7 @@ uniform int   uColorMode;   // 0 none, 1 protanopia, 2 deuteranopia, 3 tritanopi
 ${ATMOS_GLSL}
 ${CLOUD_VEIL_GLSL}
 ${OUTPUT_GLSL}
+${UNDER_GLSL}
 
 in vec3  vColor;
 in vec2  vUV;
@@ -442,6 +466,17 @@ float handLevel(vec3 n) {
     return uHandLight.w - length(vWorldPos - cameraPosition + n * 0.5 - uHandLight.xyz);
 }
 
+// A bomb going off lights what is round it, orange, for a fifth of a second
+// (Explosions.light): falling off with the square of the distance, more on
+// what faces it. Not held back by walls, as nothing of it lasts long enough to see that.
+vec3 blastLight(vec3 n) {
+    if (uBlast.w <= 0.0) return vec3(0.0);
+    vec3 d = uBlast.xyz - (vWorldPos - cameraPosition);
+    float r = length(d);
+    float facing = 0.3 + 0.7 * max(dot(n, d / max(r, 1e-3)), 0.0);
+    return vec3(1.0, 0.6, 0.26) * (uBlast.w * facing / (1.0 + 0.09 * r * r));
+}
+
 ${SHADOW_GLSL}
 
 // Shadows of the clouds: follow the light up to the cloud base and ask how
@@ -497,7 +532,7 @@ vec3 lightingB(vec3 n, vec3 nb) {
         float room = max(1.0 - dot(L, vec3(0.2126, 0.7152, 0.0722)), 0.0);
         L += uTorchColor * (b * shade * room);
     }
-    return L;
+    return L + blastLight(n);
 }
 vec3 lighting(vec3 n) { return lightingB(n, n); }
 
@@ -568,9 +603,13 @@ vec3 applyFog(vec3 c) {
     // is on screen is nearer than the fog begins: for those pixels the fog
     // colour — a normalise and a power — is never needed. (Exactly what the
     // mix below gives for f = 0.)
-    if (uHaze > 0.0 || uFogDensity > 0.0) f = max(f, weatherFog(cameraPosition, r));
-    if (f <= 0.0) return c;
-    return mix(c, fogColorFor(normalize(r)), f);
+    float w = 0.0;
+    if (uHaze > 0.0 || uFogDensity > 0.0) { w = weatherFog(cameraPosition, r); f = max(f, w); }
+    // Into the sky behind it (skyColorFor), or as far as the weather's fog
+    // hides it, into the fog's own colour — as the sky goes too, in fog.
+    if (f > 0.0) { vec3 d = normalize(r); c = mix(c, mix(skyColorFor(d), fogColorFor(d), w), f); }
+    // Seen from under the water (the camera in it, or its lens half in it): through the water (UNDER_GLSL).
+    return uUnder.y > 0.5 ? underFog(c, r) : c;
 }
 
 // Cheap saturate + hue-rotate, matching the previous CSS filter values.
@@ -715,6 +754,27 @@ const CHUNK_TRANSP_FRAG = CHUNK_COMMON + `
 const float TAU = 6.2831853;
 const vec3  LUMA = vec3(0.2126, 0.7152, 0.0722);
 
+// Rings spreading over the surface from whatever swims on it or falls into it
+// (_ripple): each the camera-relative place it began, how far it has spread,
+// and how strong it still is (0: none). x, y: the slope they give the surface
+// at the camera-relative point q; z: how much they whiten it (their crests).
+uniform vec4 uRipples[${RIPPLE_N}];
+vec3 ripples(vec2 q) {
+    vec3 o = vec3(0.0);
+    for (int i = 0; i < ${RIPPLE_N}; i++) {
+        vec4 R = uRipples[i];
+        if (R.w <= 0.0) continue;
+        vec2 d = q - R.xy;
+        float l = length(d), x = l - R.z;
+        if (abs(x) > 0.7 || l < 1e-4) continue;
+        float e = exp(-x * x * 12.0) * R.w;
+        float dh = e * (-24.0 * x * cos(11.0 * x) - 11.0 * sin(11.0 * x));
+        o.xy += d / l * dh * 0.035;
+        o.z += e * max(0.0, cos(11.0 * x)) * 0.5;
+    }
+    return o;
+}
+
 // The sky reflected along R (R.y >= 0): the horizon's colour low down, the
 // zenith's overhead, and the clouds where R meets their underside. Under a
 // roof or in a cave there is no sky to reflect: L, the light there, dimmed.
@@ -799,6 +859,8 @@ vec4 water(vec3 n, vec4 t, float layer) {
         float slope = length(n.xz);
         vec2 flow = slope > 0.02 ? n.xz / slope * (0.8 + 9.0 * slope) : uWind.xy * 0.05;
         vec2 g = waveSlope(p.xz, flow, dist, rough, 1.0 - smoothstep(0.02, 0.1, slope));
+        vec3 rp = ripples((vLocal + uChunkRel).xz);
+        g += rp.xy;
         vec3 wn = normalize(vec3(n.x - g.x, n.y, n.z - g.y));
         float F = 0.02 + 0.98 * pow(1.0 - clamp(dot(wn, V), 0.0, 1.0), 5.0);
         vec3 R = reflect(-V, wn);
@@ -808,6 +870,7 @@ vec4 water(vec3 n, vec4 t, float layer) {
         // White water where it runs fast.
         float foam = smoothstep(0.12, 0.4, slope)
                    * smoothstep(0.4, 0.75, textureLod(uCloudMap, (p.xz - flow * fract(uTime * 0.5) * 2.0) / 8.0, 0.0).r + 0.25 * slope);
+        foam = max(foam, min(rp.z * 0.55, 0.6));
         col = mix(col, L * 0.92, foam * 0.8);
         a = max(a, foam * 0.9);
         float s = glint(n, wn, V, 900.0) * (1.0 - foam);
@@ -856,7 +919,16 @@ void main() {
             fragColor = displayOut(abs(layer - uWaterLayer) < 0.5 ? water(n, t, layer) : ice(n, t));
             return;
         }
-        fragColor = displayOut(vec4(grade(selectGlow(t.rgb * lighting(n), n)), t.a * 0.72));
+        vec3 tc = t.rgb;
+        float ta = t.a * 0.72;
+        if (n.y > 0.3 && abs(layer - uWaterLayer) < 0.5) {
+            // The rings of what swims on it, a lighter line spreading on the water.
+            vec3 rp = ripples((vLocal + uChunkRel).xz);
+            float ring = clamp(rp.z + length(rp.xy) * 4.0, 0.0, 1.0);
+            tc = mix(tc, vec3(0.85, 0.92, 0.95), ring * 0.45);
+            ta = max(ta, ring * 0.85);
+        }
+        fragColor = displayOut(vec4(grade(selectGlow(tc * lighting(n), n)), ta));
     } else {
         fragColor = displayOut(vec4(grade(selectGlow(vColor * lighting(n), n)), 0.72));
     }
@@ -954,6 +1026,31 @@ function _checkWebGL2(canvas) {
 }
 
 /**
+ * Three.js's compileAsync asks each material it is waiting on whether its shader
+ * is ready, every 10 ms — and throws, from a timer nobody can catch, if one was
+ * disposed meanwhile (its program is gone). Leaving a world while its shaders
+ * were still compiling (_prepareShaders) did that: an error on the page, and in
+ * the player's error reports. The same wait, with a material that has gone
+ * counted as done. Every module that compiles through this renderer gets it.
+ */
+function _safeCompileAsync(r) {
+    r.compileAsync = (scene, camera, targetScene = null) => {
+        const waiting = r.compile(scene, camera, targetScene);
+        return new Promise((resolve) => {
+            const check = () => {
+                for (const m of waiting) {
+                    const program = r.properties.get(m).currentProgram;
+                    if (!program || program.isReady()) waiting.delete(m);
+                }
+                if (waiting.size === 0) resolve(scene);
+                else setTimeout(check, 10);
+            };
+            check();
+        });
+    };
+}
+
+/**
  * Chromium silently falls back to the SwiftShader software rasteriser when the
  * GPU is blocklisted. WebGL2 still works, but at a few frames per second, and
  * the player has no way to tell why. Surface it.
@@ -1015,7 +1112,7 @@ async function _buildBlockTextureArray() {
 
     for (let i = 0; i < N; i++) {
         try {
-            const img = await _loadImage(_texLayers[i]);
+            const img = await _loadImage(assetUrl(_texLayers[i]));      // a GamePack's, if one stands in for it
             ctx.clearRect(0, 0, SIZE, SIZE);
             ctx.drawImage(img, 0, 0, SIZE, SIZE);
             const imgData = ctx.getImageData(0, 0, SIZE, SIZE).data;
@@ -1153,12 +1250,15 @@ function _createChunkMaterials(texArray) {
         uTorchColor:   { value: new THREE.Vector3(...TORCH_COLOR) },
         uTorchFlicker: { value: 1 },
         uHandLight:    { value: new THREE.Vector4(0, 0, 0, 0) },
+        uBlast:        { value: new THREE.Vector4(0, 0, 0, 0) },
         uGlowBoost:    { value: 1 },
         uSelect:       { value: new THREE.Vector4(0, 0, 0, 0) },
         uSelectY:      { value: new THREE.Vector4(0, 1, 1, 1) },
         // Graphics → Surfaces (see lightingB, relief and water in the chunk shaders).
         uSurfaces:     { value: _gfx.surfaces === 'simple' ? 0 : 1 },
         uWaterLayer:   { value: _faceMap[_blockReg.getByName('WATER')?.id ?? 5]?.top ?? 5 },
+        // Rings on the water from whatever swims on it (_ripple), camera-relative.
+        uRipples:      { value: Array.from({ length: RIPPLE_N }, () => new THREE.Vector4()) },
         // Texture layer that sways in the wind (leaves).
         uSwayLayer:  { value: BLOCK_FACE_MAP[7]?.top ?? -10 },
         uSwayRange:  { value: new THREE.Vector2(_swayRange[0], _swayRange[1]) },
@@ -1347,6 +1447,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderer.setSize(window.innerWidth, window.innerHeight);
     _applyPixelRatio();
     _warnIfSoftwareRenderer();
+    _safeCompileAsync(renderer);
 
     // Opaque objects front to back. Three.js sorts by material before depth, to
     // save material switches — but every chunk has its own material (for its
@@ -1366,11 +1467,12 @@ document.addEventListener('DOMContentLoaded', () => {
     // Chunk materials are created per chunk once the block texture atlas is
     // built (startWorldLoad → _createChunkMaterials, then _chunkLight).
     scene.add(chunkGroup);
+    scene.add(opaqueGroup);
 
     _shadows = new ShadowMapper(renderer);
     _shadows.setLevel(_gfx.shadows);
     _shadows.onCull = _cullShadowChunks;   // chunks inside the shadow box, not the view
-    _shadows.notMoving = [chunkGroup];
+    _shadows.notMoving = [chunkGroup, opaqueGroup];
     _atmos = new Atmosphere(scene);
     _atmos.setSkyMode(_gfx.sky);
     _atmos.setCloudLevel(_gfx.clouds);
@@ -1380,6 +1482,7 @@ document.addEventListener('DOMContentLoaded', () => {
     _atmos.onStrike = _onLightningStrike;
     _post = new PostFX(renderer);
     _post.setEnabled(_gfx.eyeAdaptation);
+    _underView = new UnderwaterView(_atmos.uniforms);
     if (_gfx.eyeAdaptation && !_post.supported) console.warn('[world] Eye Adaptation needs float render targets; off');
 });
 
@@ -1389,7 +1492,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     const {
         gamepackData = {}, worldId = null, worldSeed = null, worldName = '',
         playerPos = null, gameMode = 'SURVIVAL', terrainStyle = 'blocky', gentle = undefined,
-        daylightCycle = true, weather = 'dynamic', worldGen = 1, flat = null,
+        daylightCycle = true, weatherCycle = null, weather = 'dynamic', jump = null, worldGen = 1, flat = null,
         guest = false, stateKey = '', stateKeyOld = '', workers = 0, online: viaOnline = false, pvp = true,
     } = e.data ?? {};
     // A load takes a few seconds and waits on the network, the workers and the
@@ -1425,9 +1528,12 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     me.energy = 100;
 
     _blockReg = buildRegistryFromGamePack(gamepackData);
+    _connId = _blockReg.getByName('STRUCTURE_CONNECTOR')?.id ?? -1;
+    _connectors.clear();
     _extendBlockTextures(_blockReg);
     _itemReg  = buildItemRegistryFromGamePack(gamepackData);
     _itemToBlock = _buildItemToBlock(gamepackData.blocks ?? []);
+    _oldLogs = _oldLogMap();
 
     worldState = new WorldState();
     if (worldSeed != null) worldState.seed = worldSeed;
@@ -1455,11 +1561,24 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     _entities.lightAt = _lightAt;
     _entities.seen = _mobSeen;      // and only posed where they, or their shadows, can be seen
     _entities.keeper = !_guest;     // the owner's game keeps the mobs that are left behind, with the world
-    _entities.onSound = (name, at, o) => (name === 'step' ? _mobStep(at, o) : sound.play(name, { at, ...o }));
+    _entities.onSound = (name, at, o) => (name === 'step' ? _mobStep(at, o)
+        : !sound.has(name) && name.includes('_f_') ? sound.play(name.replace('_f_', '_'), { at, ...o })      // no woman's voice: the man's
+        : sound.play(name, { at, ...o }));
+    // Mobs in the water, and things dropped into it: rings, splashes, bubbles.
+    _entities.onSwim = _bodySwims;
+    // What the country is where a mob comes into the world: a Quiddle is dressed for it.
+    _entities.placeOf = (x, y, z) => (_atmos?.climateModel ? _atmos.climateModel.at(x, y, z, { temp: 0.5, humidity: 0.5, precipitation: 1, affinity: {}, biome: null }) : null);
+    _entities.onSplash = (x, y, z, strength) => _splash(x, y, z, strength);
     _sounds = new GameSounds();
     _particles = new Particles(scene, (x, y, z) => !!worldState && _pointBlocked(x, y, z));
     _particles.setLevel(_gfx.particles);
     _particles.wind = _atmos.wind;      // debris blows in the weather's wind
+    _particles.waterAt = _pointInWater; // bubbles go at the surface, drops into it
+    _particles.camera = camera;         // bubbles face it
+    _explosions = new Explosions(scene, _atmos.uniforms, (x, y, z) => !!worldState && _pointBlocked(x, y, z));
+    _explosions.scale = _particles.scale;
+    _explosions.wind = _atmos.wind;
+    _explosions.reduce = !!_gfx.reduceMotion;
     _savedAtmos = null;
     _entities.smooth = _smooth;
     await _entities.loadModels();   // mob textures, so the first mob of a kind does not wait for them
@@ -1481,6 +1600,8 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     const texArray = await _buildBlockTextureArray();
     if (stale()) return;
     _createChunkMaterials(texArray);
+    // The mobs and the other players are veiled by the fog, the cloud and the water as the ground is (MobModels.setFog).
+    _entities?.models.setFog(chunkUniforms);
 
     const workerUrl = new URL('./workers/worldWorker.js', import.meta.url);
     // A further pane of a split screen shares the machine's cores with the others.
@@ -1502,9 +1623,11 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     chunkManager = new ChunkManager(worldState, workerPool, _renderDist);
     chunkManager.worldId = worldId;
     chunkManager.smooth  = _terrainStyle === 'smooth';
+    chunkManager.woodIds = _woodIds(_blockReg);
     chunkManager.onMeshReady        = _onMeshReady;
     chunkManager.onLightReady       = _onLightReady;
     chunkManager.onChunkUnload      = _onChunkUnload;
+    chunkManager.onChunkHide        = _onChunkHide;
     chunkManager.onChunkLoaded      = _onChunkLoaded;
 
     if (worldId && _remote) {
@@ -1586,7 +1709,7 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
     // Daylight Cycle and Weather settings from its world.json.
     _atmos.startWorld({
         seed: worldState.seed, biomes: gamepackData.biomes ?? [], world: worldState,
-        saved: _savedAtmos, daylightCycle, weather, worldGen: _worldGen, flat,
+        saved: _savedAtmos, daylightCycle, weatherCycle, weather, jump, worldGen: _worldGen, flat,
     });
 
     await _prepareShaders();
@@ -1665,6 +1788,7 @@ async function _prepareShaders() {
         if (post) _post.begin();
         jobs.push(renderer.compileAsync(scene, camera));
         if (_hands) jobs.push(renderer.compileAsync(_hands.scene, _hands.camera));
+        if (_underView) jobs.push(renderer.compileAsync(_underView.scene, _underView.camera));
         renderer.setRenderTarget(null);
         if (_atmos) jobs.push(_atmos.compileAsync(renderer, camera));
         if (_post) jobs.push(_post.compileAsync());
@@ -1772,12 +1896,16 @@ document.addEventListener('WorldJS_quitWorld', () => {
 
     const client = worldClient;   // capture before nulling so we can flush + close it
     _showInsideBlock(0);
+    // A structure half built is finished first, so that what is saved is all of it, not half.
+    try { _tickStructures(true); } catch (e) { console.error('A structure could not be finished', e); }
     _saveAll(true);               // queues the final chunk save onto the socket
     // … and asks for the world's thumbnail, which is taken right after a frame is drawn: draw one now.
     if (_pendingScreenshotWorldId !== null && renderer && scene) { try { _render(); } catch { /* a world half loaded */ } }
     _savePlayerState();
     _saveChests();
     _saveMobs();
+    _structParts.clear();
+    _structOutline = null;            // the scene goes with the world
     for (const done of [..._chestWaits.values()]) done(null);
     _chatShow({ kind: 'clear' });                 // what was said in this world stays in it
     _otherPos.length = 0;
@@ -1799,6 +1927,8 @@ document.addEventListener('WorldJS_quitWorld', () => {
     _sounds = null;
     _particles?.dispose();
     _particles = null;
+    _explosions?.dispose();
+    _explosions = null;
     _atmos?.endWorld();
     _far?.dispose();
     _far = null;
@@ -1822,6 +1952,7 @@ document.addEventListener('WorldJS_quitWorld', () => {
     _terrainStyle = 'blocky';
     _gentle = 4;
     _worldGen = 1;
+    _oldLogs = null;
 
     // Drop the HUD's cached handles and last-written values so the next world
     // starts from a clean slate rather than skipping writes that look unchanged.
@@ -1945,6 +2076,7 @@ function _worldTick(e) {
     if (result.fallDamage > 0) _applyDamage(result.fallDamage);
     if (result.fellIntoVoid)   _applyDamage(20);
     _tickSounds(dt, result, _physics.crouching);
+    _tickSwimFx(dt, result);
 
     if (_gameMode === 'SURVIVAL') { _survivalTick(dt); _restRegen(dt); }
     _sleepTick(dt);
@@ -1953,8 +2085,10 @@ function _worldTick(e) {
     _sneakHeld = input.sneak;
     _tickWater(dt);
     _tickBlocks(dt);
+    _tickStructures();
     _burn(dt);
     _particles?.update(dt);
+    _explosions?.update(dt, me.position);
     // Mobs are shaded by the same sun or moon as the terrain.
     if (_atmos) _entities.lightDir = _atmos.state.lightDir;
     _entities.update(dt, me.position, _inventory, _gameMode);
@@ -1984,10 +2118,16 @@ function _worldTick(e) {
     // cave, to the surface of a ceiling rising into the voxel over it
     // (SmoothShape, "Half corners"). It is that block that is looked at, on
     // its top (or bottom).
+    // On steep ground a top comes down through the blocks under it
+    // (SmoothShape, "Steep ground"): ground met there is that top's, up to
+    // SMOOTH_DEEP − 1 blocks over.
     if (hit && _smooth && _smooth.isMesh(hit.blockId)) {
-        const d = hit.face.y === 1 && _smooth.isMesh(worldState.getBlock(hit.x, hit.y + 1, hit.z)) ? 1
-            : _smooth.ownerAt(hit.x, hit.y, hit.z, origin.x + _camFwd.x * hit.t, origin.y + _camFwd.y * hit.t, origin.z + _camFwd.z * hit.t);
-        if (d !== 0) { hit.y += d; hit.blockId = worldState.getBlock(hit.x, hit.y, hit.z); hit.face = { x: 0, y: d, z: 0 }; }
+        let d = 0;
+        if (hit.face.y === 1 && _smooth.isMesh(worldState.getBlock(hit.x, hit.y + 1, hit.z))) {
+            d = 1;
+            while (d < SMOOTH_DEEP - 1 && _smooth.isMesh(worldState.getBlock(hit.x, hit.y + d + 1, hit.z))) d++;
+        } else d = _smooth.ownerAt(hit.x, hit.y, hit.z, origin.x + _camFwd.x * hit.t, origin.y + _camFwd.y * hit.t, origin.z + _camFwd.z * hit.t);
+        if (d !== 0) { hit.y += d; hit.blockId = worldState.getBlock(hit.x, hit.y, hit.z); hit.face = { x: 0, y: Math.sign(d), z: 0 }; }
     }
 
     // Mob targeting — check before block so mobs in front of walls are hit correctly.
@@ -2097,7 +2237,9 @@ const _gfx = {
 let _shadows   = null;   // ShadowMapper — lives as long as the renderer
 let _atmos     = null;   // Atmosphere (day cycle, weather, sky, clouds) — likewise
 let _post      = null;   // PostFX (Eye Adaptation + bloom) — likewise
+let _underView = null;   // Underwater — the look of the world with the camera in the water
 let _particles = null;   // Particles — per world
+let _explosions = null;  // Explosions — per world: what a bomb going off looks like
 let _savedAtmos = null;  // the atmosphere part of the loaded player state
 let _paused    = false;  // the pause menu is up: the clock and the weather stand still
 
@@ -2134,6 +2276,7 @@ document.addEventListener('WorldJS_applySettings', (e) => {
     if (s.particles != null) {
         _gfx.particles = s.particles;
         _particles?.setLevel(s.particles);
+        if (_explosions) _explosions.scale = PARTICLE_LEVELS[s.particles] ?? PARTICLE_LEVELS.medium;
         _atmos?.setParticleScale(PARTICLE_LEVELS[s.particles] ?? PARTICLE_LEVELS.medium);
     }
     if (s.weatherVolume != null) { _gfx.weatherVolume = s.weatherVolume; _atmos?.setVolume(s.weatherVolume); }
@@ -2147,7 +2290,7 @@ document.addEventListener('WorldJS_applySettings', (e) => {
     }
     if (typeof s.playerKey === 'string') _playerKey = s.playerKey;
     if (typeof s.playerName === 'string' && s.playerName !== _playerName) { _playerName = s.playerName; _mp?.profile(_playerName, _skin, _playerKey); }
-    if (s.reduceMotion != null)  { _gfx.reduceMotion = !!s.reduceMotion; _atmos?.setReduceMotion(s.reduceMotion); }
+    if (s.reduceMotion != null)  { _gfx.reduceMotion = !!s.reduceMotion; _atmos?.setReduceMotion(s.reduceMotion); if (_explosions) _explosions.reduce = _gfx.reduceMotion; }
     if (s.fogStart != null) {
         _fogStart = s.fogStart;
         _applyViewDistance();
@@ -2164,13 +2307,16 @@ document.addEventListener('WorldJS_applySettings', (e) => {
     }
 });
 
-// World Settings → Daylight Cycle / Weather / Time of Day, applied live.
+// World Settings → Daylight Cycle / Weather Cycle, and the jumps to a Time of
+// Day and a Weather (the cycle carries on from them), applied live.
 document.addEventListener('WorldJS_setAtmosphere', (e) => {
     const d = e.data ?? {};
     if (!_atmos) return;
     if (d.daylightCycle != null) _atmos.setDaylightCycle(d.daylightCycle);
-    if (d.weather != null)       _atmos.setWeatherMode(d.weather, !!d.immediate);
+    if (d.weatherCycle != null)  _atmos.setWeatherCycle(d.weatherCycle);
+    if (d.weather)               _atmos.setWeather(d.weather, !!d.immediate);
     if (Number.isFinite(d.hours)) _atmos.setHours(d.hours);
+    _mpAtmosT = 0;                                          // the others are told at once
 });
 
 document.addEventListener('mousedown', (e) => {
@@ -2308,6 +2454,8 @@ function _updateSelectUniform(dt) {
 function _inDrawn(x, y, z) {
     const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
     const id = worldState.getBlock(bx, by, bz);
+    // (A structure connector is met only while its item is in hand: *Connectors*.)
+    if (id === _connId && !_holdingConnector()) return false;
     const sh = _shapes?.of(id);
     if (sh) {
         // A plant on smooth ground stands on the ground's surface, a little under its own voxel.
@@ -2452,6 +2600,21 @@ function _clearBlock(x, y, z, byWorld = false) {
     return withIt;
 }
 
+/**
+ * The blocks the wood surface draws (WoodMesher), as a 1 for each id: branches
+ * of r 3 and up, and the blocks of wood (`<WOOD>_WOOD`, and a log by name). The
+ * mesher also takes any cube with a trunk's bark and rings, which a pack may
+ * add under another name; an edit beside one of those re-meshes as any does.
+ */
+function _woodIds(reg) {
+    const ids = new Uint8Array(65536);
+    for (const def of reg._byId ?? []) {
+        if (!def) continue;
+        if (def.model === 'branch' ? (def.shape?.r ?? 0) >= 3 : !def.model && /_(WOOD|LOG)$/.test(def.name ?? '')) ids[def.id] = 1;
+    }
+    return ids;
+}
+
 /** Set one block and have its chunk drawn again. `byWorld`: see _worldSet. */
 function _put(x, y, z, id, byWorld = false) {
     if (byWorld) { _worldSet([x, y, z, id]); return; }
@@ -2581,7 +2744,7 @@ function _handlePlacement(hit) {
 }
 
 /** Can a new block go where this one is: air, water, or what water would take (a flower, a torch)? */
-function _replaceable(id) { return id === 0 || _blockReg.isLiquid(id) || _blockReg.get(id).wash; }
+function _replaceable(id) { return id === 0 || _blockReg.isLiquid(id) || _blockReg.get(id).wash || (id === _connId && !_holdingConnector()); }
 /** Can this block hold up what stands on it or hangs from it: anything with a body? */
 function _holds(id) { return id !== 0 && !_blockReg.isNoCollision(id); }
 /** Where the look met the block it is on. */
@@ -2703,6 +2866,39 @@ function _toggleSound(def, to, at, volume) {
     else sound.play(`${blockSoundFamily(def)}_place`, { at, volume: volume * 0.7, pitch: to?.shape?.open ? 0.9 : 1.1 });
 }
 
+// The most curtains one pull opens or shuts (a wall of them, not a town's).
+const CURTAIN_RUN_MOST = 64;
+
+/**
+ * The curtains joined to the one at (x, y, z), which has just been opened or
+ * shut: those beside it in the plane of its wall — along the wall and up and
+ * down — turned the same way and as it was (open or shut), and those beside
+ * them, each set to its own `toggle`. Any colour: a run of curtains is one.
+ */
+function _toggleJoinedCurtains(def, x, y, z, set) {
+    const d = FACING_DIR[def.facing];
+    if (!d) return;
+    const ax = d[1] !== 0 ? 1 : 0, az = d[0] !== 0 ? 1 : 0;      // along the wall
+    const steps = [[ax, 0, az], [-ax, 0, -az], [0, 1, 0], [0, -1, 0]];
+    const open = !!def.shape?.open;
+    const seen = new Set([`${x},${y},${z}`]);
+    const todo = [[x, y, z]];
+    let done = 0;
+    while (todo.length && done < CURTAIN_RUN_MOST) {
+        const [cx, cy, cz] = todo.shift();
+        for (const s of steps) {
+            const nx = cx + s[0], ny = cy + s[1], nz = cz + s[2], key = `${nx},${ny},${nz}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const t = _blockReg.get(worldState.getBlock(nx, ny, nz));
+            if (t?.model !== 'curtain' || t.facing !== def.facing || !!t.shape?.open !== open || !t.use?.toggle) continue;
+            if (!set(nx, ny, nz, t.use.toggle)) continue;
+            todo.push([nx, ny, nz]);
+            if (++done >= CURTAIN_RUN_MOST) break;
+        }
+    }
+}
+
 function _useBlock(def, hit, held, itemDef) {
     const u = def.use, { x, y, z } = hit;
     const at = { x: x + 0.5, y: y + 0.5, z: z + 0.5 };
@@ -2739,6 +2935,9 @@ function _useBlock(def, hit, held, itemDef) {
             const px = x + o[0], py = y + o[1], pz = z + o[2], t = _blockReg.get(worldState.getBlock(px, py, pz));
             if (t.piece === def.piece && t.use?.toggle) set(px, py, pz, t.use.toggle);
         }
+        // A curtain: every curtain hung beside it in the same wall, and beside
+        // those, opens or shuts with it.
+        if (def.model === 'curtain') _toggleJoinedCurtains(def, x, y, z, set);
         _toggleSound(def, _blockReg.getByName(to), at, 0.8);
         _swingArm();
         return true;
@@ -2762,14 +2961,14 @@ function _useBlock(def, hit, held, itemDef) {
         if (!name || !set(x, y, z, name)) return false;
         if (survival) _inventory.removeItem(held.itemId, 1);
         _eatHold = true;                     // the button is still down: that is not a bite of the next one
-        sound.play('glass_place', { at, volume: 0.45 });
+        _playOr('plate_place', 'glass_place', { at, volume: 0.7 }, { at, volume: 0.45 });
         return true;
     }
     if (u.unplate) {
         // … and taken off it again.
         if (!set(x, y, z, u.to)) return false;
         if (survival) give(u.unplate);
-        sound.play('glass_place', { at, volume: 0.35, pitch: 1.2 });
+        _playOr('plate_place', 'glass_place', { at, volume: 0.45, pitch: 1.1 }, { at, volume: 0.35, pitch: 1.2 });
         return true;
     }
     if (u.pot) {
@@ -2787,7 +2986,8 @@ function _useBlock(def, hit, held, itemDef) {
     }
     if (u.light || u.ignite) {
         if (!lights || !set(x, y, z, u.light ?? u.ignite)) return false;
-        sound.play('stone_hit', { at, volume: 0.6, pitch: 1.5 });
+        // Flint and steel strikes; a torch only touches it (and the fire, or the fuse, is heard).
+        if (itemDef?.use === 'ignite') _playOr('flint_strike', 'stone_hit', { at, volume: 0.8 }, { at, volume: 0.6, pitch: 1.5 });
         _swingArm();
         return true;
     }
@@ -2797,10 +2997,18 @@ function _useBlock(def, hit, held, itemDef) {
         if (!cooked || !_itemReg.hasItem(cooked)) return false;
         if (survival) _inventory.removeItem(raw, 1);
         give(cooked);
-        sound.play('sand_step', { at, volume: 0.7, pitch: 1.6 });
+        _playOr('sizzle', 'sand_step', { at, volume: 0.75 }, { at, volume: 0.7, pitch: 1.6 });
         return true;
     }
     return false;
+}
+
+/**
+ * A sound of its own if the game has one, else the one that stood in for it
+ * before it had (a pack may have only the older): `o` for the one, `instead` for the other.
+ */
+function _playOr(name, older, o, instead = o) {
+    return sound.has(name) ? sound.play(name, o) : sound.play(older, instead);
 }
 
 /**
@@ -2820,22 +3028,40 @@ function _useItem(itemDef, hit) {
             window.dispatchEvent(new CustomEvent('ww_openMap'));
             return true;
         case 'bucket': {
-            // Standing water under the crosshair is taken up. (The look goes through water otherwise.)
+            // Water under the crosshair is taken up (the look goes through water
+            // otherwise): a block of a lake or the sea, which fills in again
+            // from its body; a dip in a stream, which is none the less for it;
+            // or a bucketful of loose water, from the block and what is joined
+            // to it (WaterSimulator.scoop). Not a puddle.
             const w = _lookAtWater();
             if (!w) return false;
-            _put(w.x, w.y, w.z, 0);
-            sound.play('water_swim', { at: { x: w.x + 0.5, y: w.y + 0.5, z: w.z + 0.5 }, volume: 0.7 });
+            const plan = _water?.enabled ? _water.scoop(w.x, w.y, w.z)
+                : _blockReg.fluidOf(w.blockId) === FLUID_SOURCE ? [w.x, w.y, w.z, 0] : null;
+            if (!plan) return false;
+            for (let i = 0; i < plan.length; i += 4) _put(plan[i], plan[i + 1], plan[i + 2], plan[i + 3]);
+            _playOr('bucket_fill', 'water_swim', { at: { x: w.x + 0.5, y: w.y + 0.5, z: w.z + 0.5 }, volume: 0.75 });
             swap('bucket', 'water_bucket');
             _swingArm();
             return true;
         }
         case 'pour': {
+            // A bucket is a block of loose water: it runs, levels out and pools,
+            // and is never a spring (WaterSimulator.pour). Poured into a lake or
+            // a stream it is simply part of it. (A world whose blocks have no
+            // loose water gets standing water, as it used to.)
             const src = _blockReg.getByName('WATER');
             if (!hit || hit.within || !src) return false;
             const x = hit.x + hit.face.x, y = hit.y + hit.face.y, z = hit.z + hit.face.z, there = worldState.getBlock(x, y, z);
-            if (!_replaceable(there) || there === src.id) return false;
-            _put(x, y, z, src.id);
-            sound.play('water_splash', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.5 });
+            if (!_replaceable(there)) return false;
+            if (_water?.enabled && _water.looseOk) {
+                const plan = _water.pour(x, y, z);
+                if (!plan) return false;
+                for (let i = 0; i < plan.length; i += 4) _put(plan[i], plan[i + 1], plan[i + 2], plan[i + 3]);
+            } else {
+                if (there === src.id) return false;
+                _put(x, y, z, src.id);
+            }
+            _playOr('bucket_empty', 'water_splash', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.7 }, { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.5 });
             swap('water_bucket', 'bucket');
             _swingArm();
             return true;
@@ -2848,7 +3074,7 @@ function _useItem(itemDef, hit) {
             // On something that will hold a flame: ground under it, or something beside it that burns.
             if (!_holds(worldState.getBlock(x, y - 1, z)) && !(_blockReg.get(hit.blockId).flammable > 0)) return false;
             _put(x, y, z, fire.id);
-            sound.play('stone_hit', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.6, pitch: 1.5 });
+            _playOr('flint_strike', 'stone_hit', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.8 }, { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.6, pitch: 1.5 });
             _swingArm();
             return true;
         }
@@ -2856,9 +3082,9 @@ function _useItem(itemDef, hit) {
     return false;
 }
 
-/** The block of standing water the player is looking at, within reach, or null. */
+/** The block of water the player is looking at, within reach, or null. */
 function _lookAtWater() {
-    const water = (id) => _blockReg.fluidOf(id) === FLUID_SOURCE;
+    const water = (id) => _blockReg.fluidOf(id) !== 0;
     const reg = { isTargetable: (id) => water(id) || _blockReg.isTargetable(id), hasModel: (id) => _blockReg.hasModel(id) };
     const hit = raycast(worldState, reg, { x: me.position.x, y: _eyeY(), z: me.position.z }, { x: _camFwd.x, y: _camFwd.y, z: _camFwd.z }, INTERACT_REACH,
         (x, y, z) => water(worldState.getBlock(Math.floor(x), Math.floor(y), Math.floor(z))) || _inDrawn(x, y, z));
@@ -2873,10 +3099,15 @@ let _itemToBlock = new Map();
 
 function _buildItemToBlock(blocks) {
     const map = new Map();
+    // Pass 0: an item that says which block it puts down (`places`: a log puts down its wood's block of wood).
+    for (const it of _itemReg?.getAllItems?.() ?? []) {
+        const def = it.places ? _blockReg.getByName(String(it.places)) : null;
+        if (def) map.set(it.id, def);
+    }
     // Pass 1: canonical name match (gives "dirt" → DIRT even though GRASS drops dirt).
     for (const b of blocks) {
         const def = _blockReg.getByName(b.name);
-        if (def) map.set(b.name.toLowerCase(), def);
+        if (def && !map.has(b.name.toLowerCase())) map.set(b.name.toLowerCase(), def);
     }
     // Pass 2: reverse drops, without overriding a canonical name mapping —
     // nor for an item that is not put down (`placeable: false`: a ball of clay is not clay).
@@ -2931,10 +3162,42 @@ function _waterChanged(x, y, z) {
     if (ex && ez) _waterDirty.add(`${cx + ex},${cz + ez}`);
 }
 
+// Rain gathers in hollows (WaterSimulator.rainOn): while it rains on the
+// player, a few columns round them a second are rained into — a hole dug, a
+// pit, a puddle already there gathers loose water an eighth at a time — by
+// the game whose player is nearest each (_mine), told as any block is.
+const RAIN_REACH = 20, RAIN_TRIES = 8;
+let _rainFillT = 0;
+function _rainFill(dt) {
+    const rain = _atmos?.rainHere ?? 0;
+    if (!_water || rain < 0.2 || dt <= 0) return;
+    _rainFillT += dt * (0.4 + rain);
+    if (_rainFillT < 1) return;
+    _rainFillT = 0;
+    const p = me.position, hm = _atmos.precip?.heightmap;
+    for (let i = 0; i < RAIN_TRIES; i++) {
+        const x = Math.floor(p.x + (Math.random() * 2 - 1) * RAIN_REACH), z = Math.floor(p.z + (Math.random() * 2 - 1) * RAIN_REACH);
+        if (!_mine(x, z)) continue;
+        const top = hm?.heightAt(x + 0.5, z + 0.5);
+        if (top == null || !Number.isFinite(top)) continue;
+        const y = Math.ceil(top - 0.01) - 1, id = worldState.getBlock(x, y, z);
+        // On ground, or on a puddle: not on leaves, glass or anything else rain falls through or off.
+        if (!_blockReg.isLiquid(id) && (_blockReg.isTransparent(id) || id === 0)) continue;
+        const ch = _water.rainOn(x, y, z, false);
+        if (ch) _worldSet(ch);
+    }
+}
+
 function _tickWater(dt, steps = 0) {
     if (!_water) return;
+    if (steps === 0 && !_paused) _rainFill(dt);
     const quiet = _mpApplying;
     _mpApplying = true;                  // not told: every game works the water out
+    // Puddles do not dry while it rains (on the player, which is near enough),
+    // and dry faster in hot, dry country than in cold, wet country.
+    _water.raining = !!(_atmos && _atmos.rainHere > 0.1);
+    const cl = _atmos?.climate;
+    if (cl) _water.dryRate = Math.max(0.3, Math.min(2.2, 1 + 1.6 * (cl.temp - 0.5) + 0.9 * (0.5 - cl.humidity)));
     if (steps > 0) for (let i = 0; i < steps && _water.pending > 0; i++) _water.step();
     else _water.tick(dt);
     _mpApplying = quiet;
@@ -2961,15 +3224,37 @@ window.__wwGrow = (x, y, z) => { const e = _ticking.get(`${x},${y},${z}`); if (e
 /** A block changed, here, by anyone's doing (WorldState.onEdit). */
 function _onBlockEdit(x, y, z, id) {
     _water?.touch(x, y, z);
+    _noteConnector(x, y, z, id);
     const kind = id ? _blockReg.get(id).tick : null;
     const k = `${x},${y},${z}`;
+    if (kind === 'bomb' && !_ticking.has(k)) sound.play('fuse', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.8, reach: 40 });
     if (kind) _ticking.set(k, { x, y, z, id, kind, t: kind === 'bomb' ? (_nextFuse || BOMB_FUSE) : 0.4 + Math.random() });
     else if (_ticking.size) _ticking.delete(k);
 }
 
+// The logs of the worlds made before trees were grown of branches (worldGen 1
+// and 2: their trees and whatever was built of logs) are the wood's block of
+// wood, as they always looked, not round trunks (the user, 2026-12-02: the
+// "special wood block … replaces the logs in all worlds before this update").
+// Swapped in each chunk's palette as it comes (ChunkData.remapIds), before it
+// is drawn: the save keeps what it kept, and every game of the world swaps alike.
+const OLD_LOGS = [['WOOD', 'OAK_WOOD'], ['SPRUCE_LOG', 'SPRUCE_WOOD'], ['BIRCH_LOG', 'BIRCH_WOOD']];
+let _oldLogs = null;
+function _oldLogMap() {
+    if (_worldGen >= 3) return null;
+    const map = new Map();
+    for (const [from, to] of OLD_LOGS) {
+        const a = _blockReg.getByName(from), b = _blockReg.getByName(to);
+        if (a && b) map.set(a.id, b.id);
+    }
+    return map.size ? map : null;
+}
+
 /** A chunk has come: its water goes on from where it was, and what does something in time is noted. */
 function _onChunkLoaded(cx, cz, chunk) {
+    if (_oldLogs) chunk.remapIds(_oldLogs);
     _water?.scanChunk(chunk, cx, cz);
+    _scanConnectors(chunk, cx, cz);
     if (!chunk.paletteHas((id) => !!_blockReg.get(id).tick)) return;
     const lo = Math.max(0, chunk.minFilledY | 0), hi = Math.min(CHUNK_SIZE_Y - 1, chunk.maxFilledY | 0);
     for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let ly = lo; ly <= hi; ly++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
@@ -3023,6 +3308,372 @@ function _worldSetFrom(from, d) {
         worldState.setBlock(x, y, z, id);
         chunkManager?.markEdited(x, z);
     }
+}
+
+// ── Structures (the structure post) ───────────────────────────────────────
+// A structure post (block STRUCTURE_POST, interactType 'structure') copies a
+// box of the world into a structure — the names of its blocks, in runs
+// (engine/StructureFile.js) — which the player can save as a .wwstruct file,
+// and builds a structure, copied or loaded from a file, into the world. Its
+// screen is main.js's (STRUCTURES); this is what that screen asks of the world,
+// through window.__wwStructure.
+//
+// - The structure held (`_struct`) is this game's, and stays across worlds:
+//   copied in one world, it can be built in another.
+// - Building is Creative's (a structure is blocks for nothing), and in a world
+//   others are in, the host's and the operators' only. It goes to every game
+//   as one message, in parts, which each game builds for itself, as each runs
+//   the water: a message a block would be tens of thousands of them.
+// - It is built a few milliseconds a frame (`STRUCT_BUDGET_MS`), and the chunks
+//   it touched are drawn again when it is done.
+// - Not copied: what is in a chest (a chest is built empty, and one built over
+//   is emptied). Not turned: a structure is built the way it was copied.
+
+const STRUCT_BUDGET_MS = 5;          // building: so long a frame at most
+const STRUCT_PART = 40000;           // base64 characters a message, sending one to the others
+const STRUCT_PARTS_MOST = 64;        // … at most this many (2.5 MB, more than any structure packs to)
+const STRUCT_SENDER_REACH = 192;     // a structure from another game is built only this near its player
+let _struct = null;                  // the structure held: copied, or loaded from a file
+const _structJobs = [];              // being built: { s, ids, x0, y0, z0, i, air, touched, changed, unknown, mine }
+const _structParts = new Map();      // a structure coming from another game, by sender and number: { n, parts, got, at, air, t }
+let _structOutline = null;           // the box shown while a post's screen is open
+let _structSent = 0;
+
+const _structTop = () => WORLD_MIN_Y + CHUNK_SIZE_Y - 1;
+
+/** Is every chunk the box touches loaded here? */
+function _structLoaded(x0, z0, w, d) {
+    for (let cx = x0 >> CHUNK_SHIFT; cx <= (x0 + w - 1) >> CHUNK_SHIFT; cx++) {
+        for (let cz = z0 >> CHUNK_SHIFT; cz <= (z0 + d - 1) >> CHUNK_SHIFT; cz++) if (!worldState.getChunk(cx, cz)) return false;
+    }
+    return true;
+}
+
+/** A box's numbers, whole and in reach of the world: { x0, y0, z0, w, h, d }, or the reason it is not one. */
+function _structBox(b) {
+    const v = [b?.x0, b?.y0, b?.z0, b?.w, b?.h, b?.d].map(Number);
+    if (!v.every(Number.isInteger)) return 'The box is not whole blocks.';
+    const [x0, y0, z0, w, h, d] = v;
+    if (w < 1 || h < 1 || d < 1 || w > STRUCT_MOST.w || h > STRUCT_MOST.h || d > STRUCT_MOST.d) return `A structure is at most ${STRUCT_MOST.w} × ${STRUCT_MOST.h} × ${STRUCT_MOST.d} blocks.`;
+    if (y0 < WORLD_MIN_Y || y0 + h - 1 > _structTop()) return 'The box goes out of the world, above or below.';
+    return { x0, y0, z0, w, h, d };
+}
+
+/** What can be said of a structure: its name and size, how many blocks, and any block this game does not know. */
+function _structInfo(s) {
+    if (!s) return null;
+    const unknown = s.palette.filter(n => n !== 'AIR' && !_blockReg?.getByName(n));
+    return { name: s.name, size: [...s.size], offset: [...s.offset], blocks: solidCount(s), unknown };
+}
+
+/** Copy the box into the structure held. */
+function _structCopy(box, name, offset) {
+    const g = _structGrab(box);
+    if (g.error) return g;
+    const { w, h, d, palette, cells } = g;
+    const off = Array.isArray(offset) && offset.length === 3 && offset.every(v => Number.isInteger(v) && Math.abs(v) <= STRUCT_REACH) ? offset : [1, 0, 1];
+    _struct = makeStructure(name || 'Structure', [w, h, d], off, palette, cells);
+    return { ok: true, info: _structInfo(_struct) };
+}
+
+/** What is in the box, as a structure's palette and cells: { w, h, d, palette, cells } or { error }. */
+function _structGrab(box) {
+    if (!worldState || !_blockReg) return { error: 'No world is open.' };
+    const b = _structBox(box);
+    if (typeof b === 'string') return { error: b };
+    const { x0, y0, z0, w, h, d } = b;
+    if (!_structLoaded(x0, z0, w, d)) return { error: 'Part of the box is not loaded yet: come closer to it.' };
+    const palette = [], byName = new Map(), byId = new Map();
+    const cells = new Uint16Array(w * h * d);
+    let i = 0;
+    for (let y = y0; y < y0 + h; y++) for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) {
+        const id = worldState.getBlock(x, y, z);
+        let k = byId.get(id);
+        if (k === undefined) {
+            const n = id === 0 ? 'AIR' : (_blockReg.get(id)?.name ?? 'AIR');
+            k = byName.get(n);
+            if (k === undefined) { k = palette.length; byName.set(n, k); palette.push(n); }
+            byId.set(id, k);
+        }
+        cells[i++] = k;
+    }
+    return { w, h, d, palette, cells };
+}
+
+/**
+ * A structure for the post's screen to show (StructurePreview.js): its size,
+ * its cells, and for each of its palette's names the colour of its top and of
+ * its sides (the textures' averages, as far terrain has them) and what kind of
+ * block it is — 0 air or unknown, 1 a cube, 2 see-through, 3 a shape that is
+ * not a cube (drawn smaller), 4 water.
+ */
+function _structPreview(s) {
+    if (!s) return null;
+    const n = s.palette.length, top = new Float32Array(n * 3), side = new Float32Array(n * 3), kind = new Uint8Array(n);
+    const colour = (id, face, out, k) => {
+        const d = _blockReg.get(id), layer = _faceMap[id]?.[face] ?? -1;
+        let c = (face === 'top' ? d?.topColor : d?.sideColor) ?? d?.color ?? [0.6, 0.6, 0.6];
+        if (layer >= 0 && _texAverages && _texAverages[layer * 3] >= 0) c = [_texAverages[layer * 3], _texAverages[layer * 3 + 1], _texAverages[layer * 3 + 2]];
+        out[k * 3] = c[0]; out[k * 3 + 1] = c[1]; out[k * 3 + 2] = c[2];
+    };
+    for (let k = 0; k < n; k++) {
+        const def = s.palette[k] === 'AIR' ? null : _blockReg.getByName(s.palette[k]);
+        if (!def) continue;
+        colour(def.id, 'top', top, k);
+        colour(def.id, 'side', side, k);
+        kind[k] = def.liquid ? 4 : def.model ? 3 : def.transparent ? 2 : 1;
+    }
+    return { name: s.name, size: [...s.size], cells: s.cells, top, side, kind };
+}
+
+/** May this player build a structure here? Why not, if not. */
+function _structMayBuild() {
+    if (_gameMode !== 'CREATIVE') return 'Building a structure needs Creative mode.';
+    if (_sessionUp() && !_mp.alone && !_mp.isHost && !_opKeys.has(_mp.key)) return 'With others in the world, only the host and operators can build a structure.';
+    return '';
+}
+
+/** Build the structure held with its low corner at `at`. `air`: its air clears what is there. */
+function _structBuild(at, air) {
+    if (!worldState || !_blockReg) return { error: 'No world is open.' };
+    if (!_struct) return { error: 'There is no structure to build: copy one, or load a file.' };
+    const why = _structMayBuild();
+    if (why) return { error: why };
+    const [w, h, d] = _struct.size;
+    const b = _structBox({ x0: at?.[0], y0: at?.[1], z0: at?.[2], w, h, d });
+    if (typeof b === 'string') return { error: b };
+    _structQueue(_struct, b.x0, b.y0, b.z0, !!air, true);
+    if (_sessionUp() && !_mp.alone) {
+        // To the others, in one piece (cut into parts for the way).
+        const id = ++_structSent;
+        packStructure(_struct).then((bytes) => {
+            const b64 = toBase64(bytes), n = Math.ceil(b64.length / STRUCT_PART);
+            if (n > STRUCT_PARTS_MOST || !_mp) return;
+            for (let i = 0; i < n; i++) _mp.all({ t: 'struct', id, i, n, at: [b.x0, b.y0, b.z0], air: !!air, p: b64.slice(i * STRUCT_PART, (i + 1) * STRUCT_PART) });
+        }).catch(() => { /* it is built here, and only here */ });
+    }
+    return { ok: true, info: _structInfo(_struct) };
+}
+
+function _structQueue(s, x0, y0, z0, air, mine) {
+    const unknown = [];
+    const ids = s.palette.map((n) => {
+        if (n === 'AIR') return 0;
+        const def = _blockReg.getByName(n);
+        if (!def) { unknown.push(n); return -1; }
+        return def.id;
+    });
+    _structJobs.push({ s, ids, x0, y0, z0, i: 0, air, touched: new Set(), changed: 0, unknown, mine });
+}
+
+/** A part of a structure another game is building: when all of it has come, it is built here too. */
+function _structPart(mp, from, d) {
+    const p = mp.players.get(from);
+    if (!p || !(from === mp.hostId || _opKeys.has(p.key))) return;          // only the host's and the operators'
+    const n = d?.n, i = d?.i, at = d?.at;
+    if (!Number.isInteger(n) || n < 1 || n > STRUCT_PARTS_MOST || !Number.isInteger(i) || i < 0 || i >= n
+        || typeof d.p !== 'string' || d.p.length > STRUCT_PART || !Array.isArray(at) || at.length !== 3 || !at.every(Number.isInteger)) return;
+    const now = performance.now();
+    for (const [k, e] of _structParts) if (now - e.t > 60000) _structParts.delete(k);
+    const key = `${from}:${d.id}`;
+    let e = _structParts.get(key);
+    if (!e) { if (_structParts.size > 8) return; _structParts.set(key, e = { n, parts: new Array(n), got: 0, at, air: !!d.air, t: now }); }
+    if (e.n !== n || e.parts[i] !== undefined) return;
+    e.parts[i] = d.p; e.got++; e.t = now;
+    if (e.got < n) return;
+    _structParts.delete(key);
+    let bytes;
+    try { bytes = fromBase64(e.parts.join('')); } catch { return; }
+    unpackStructure(bytes).then((s) => {
+        if (!worldState || !_blockReg) return;
+        const [w, h, dd] = s.size;
+        const b = _structBox({ x0: e.at[0], y0: e.at[1], z0: e.at[2], w, h, d: dd });
+        const o = _others?.map.get(from);
+        if (typeof b === 'string' || !o || Math.hypot(b.x0 + w / 2 - o.x, b.z0 + dd / 2 - o.z) > STRUCT_SENDER_REACH) return;
+        _structQueue(s, b.x0, b.y0, b.z0, e.air, false);
+    }).catch(() => { /* not a structure: nothing is built */ });
+}
+
+/** Once a frame: some of whatever structure is being built (`all`: all of every one, now). */
+function _tickStructures(all = false) {
+    if (!_structJobs.length || !worldState) return;
+    if (all) { while (_structJobs.length) _tickStructures(); return; }
+    const until = performance.now() + STRUCT_BUDGET_MS;
+    const job = _structJobs[0];
+    const { s, ids } = job;
+    const [w, , d] = s.size;
+    const n = s.cells.length;
+    const quiet = _mpApplying;
+    _mpApplying = true;                 // the others build it themselves: no block of it is told
+    let i = job.i;
+    try {
+        while (i < n) {
+            const end = Math.min(n, i + 512);
+            for (; i < end; i++) {
+                const id = ids[s.cells[i]];
+                if (id < 0 || (id === 0 && !job.air)) continue;
+                const r = (i / w) | 0;
+                const x = job.x0 + i % w, z = job.z0 + r % d, y = job.y0 + ((r / d) | 0);
+                const was = worldState.getBlock(x, y, z);
+                if (was === id) continue;
+                if (was && _blockReg.get(was)?.interactType === 'chest') { const k = chestKey(x, y, z); if (_chests.has(k)) _setChest(k, null); }
+                worldState.setBlock(x, y, z, id);
+                job.touched.add(`${x >> CHUNK_SHIFT},${z >> CHUNK_SHIFT}`);
+                job.changed++;
+            }
+            if (performance.now() > until) break;
+        }
+    } finally {
+        _mpApplying = quiet;
+    }
+    job.i = i;
+    if (i < n) return;
+    _structJobs.shift();
+    // Drawn again, with their light, and the seams of the chunks beside them.
+    for (const k of job.touched) {
+        const [cx, cz] = k.split(',').map(Number);
+        chunkManager?.markEdited(cx << CHUNK_SHIFT, cz << CHUNK_SHIFT);
+        chunkManager?.markEdited((cx << CHUNK_SHIFT) + CHUNK_SIZE - 1, (cz << CHUNK_SHIFT) + CHUNK_SIZE - 1);
+    }
+    window.dispatchEvent(new CustomEvent('ww_structureBuilt', { detail: { name: s.name, changed: job.changed, unknown: job.unknown, mine: job.mine } }));
+}
+
+/** The box shown while a post's screen is open (null: none). Seen through the ground, so a box under it is seen too. */
+function _structShow(box) {
+    if (!scene) return;
+    const b = box && _structBox(box);
+    if (!b || typeof b === 'string') { if (_structOutline) _structOutline.visible = false; return; }
+    if (!_structOutline) {
+        _structOutline = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+            new THREE.LineBasicMaterial({ color: 0xffc94a, fog: false, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
+        _structOutline.renderOrder = 1e6;
+        _structOutline.frustumCulled = false;
+        scene.add(_structOutline);
+    }
+    _structOutline.visible = true;
+    _structOutline.scale.set(b.w + 0.04, b.h + 0.04, b.d + 0.04);
+    _structOutline.position.set(b.x0 + b.w / 2, b.y0 + b.h / 2, b.z0 + b.d / 2);
+}
+
+window.__wwStructure = {
+    /** Copy the box into the structure held: { ok, info } or { error }. */
+    copy: (box, name, offset) => _structCopy(box, name, offset),
+    /** The structure held, as the bytes of a .wwstruct file. */
+    file: async (game) => (_struct ? packStructure(_struct, { game }) : null),
+    /** A .wwstruct file's bytes, as the structure held: { ok, info } or { error }. */
+    load: async (bytes) => {
+        try { _struct = await unpackStructure(bytes); return { ok: true, info: _structInfo(_struct) }; }
+        catch (e) { return { error: e instanceof StructureError ? e.message : 'It could not be read.' }; }
+    },
+    /** Build the structure held with its low corner at [x, y, z]: { ok, info } or { error }. */
+    build: (at, air = true) => _structBuild(at, air),
+    /** Why building is not allowed here ('' when it is). */
+    mayBuild: () => (worldState ? _structMayBuild() : 'No world is open.'),
+    /** The structure held (its name, size, offset, how many blocks), or null. */
+    held: () => _structInfo(_struct),
+    /** How far the building has got: null when nothing is being built. */
+    building: () => (_structJobs.length ? { done: _structJobs[0].i / _structJobs[0].s.cells.length, queued: _structJobs.length } : null),
+    /** Show a box (or none). */
+    show: (box) => _structShow(box),
+    /** Where the structure held has its connectors, from its low corner: [[x, y, z], …] (64 at most). */
+    heldConnectors: () => _structConnectors(_struct),
+    /** The connectors in the world within r blocks of (x, y, z), nearest first: [[x, y, z], …]. */
+    connectorsNear: (x, y, z, r = 32) => [..._connectors.values()]
+        .map(e => [e.x, e.y, e.z, (e.x - x) ** 2 + (e.y - y) ** 2 + (e.z - z) ** 2])
+        .filter(e => e[3] <= r * r).sort((a, b) => a[3] - b[3]).slice(0, 64).map(e => e.slice(0, 3)),
+    /** For the screen's picture: the structure held ('held'), or what is in a box now. */
+    preview: (what) => {
+        if (what === 'held') return _structPreview(_struct);
+        const g = _structGrab(what);
+        return g.error ? { error: g.error } : _structPreview(makeStructure('Box', [g.w, g.h, g.d], [0, 0, 0], g.palette, g.cells));
+    },
+};
+
+// ── Connectors ──────────────────────────────────────────────────────────────
+//
+// The user, 2026-12-07: "We need an invisible post (until you're holding the
+// item in your hand) that allows pieces of structures to connect". A
+// STRUCTURE_CONNECTOR is a block with nothing drawn and nothing to stop a body
+// (its model, BlockShapes 'connector'). While its item is in hand the
+// connectors round the player are shown — a post of violet glass each
+// (_drawConnectors) — and can be aimed at, mined and built against; otherwise
+// they are not there to the eye or the crosshair, and a block put down where
+// one is takes its place. A structure copied with a connector in it keeps it,
+// and is joined at one: the structure post builds it with that connector on
+// one in the world (main.js: STRUCTURES), so pieces made to meet — a room and
+// a corridor, a tower and its wall — line up exactly.
+
+let _connId = -1;
+const _connectors = new Map();          // "x,y,z" → { x, y, z }: those in the loaded land
+let _connMesh = null, _connShown = -1, _connAt = 0;
+const CONN_REACH = 48, CONN_MOST = 512;
+
+function _holdingConnector() {
+    if (_connId < 0 || !_inventory) return false;
+    const s = _inventory.getHotbar(_hotbarSlot);
+    return s?.itemId === 'structure_connector' || _inventory.offhand?.itemId === 'structure_connector';
+}
+
+function _noteConnector(x, y, z, id) {
+    const k = `${x},${y},${z}`;
+    if (id === _connId && _connId > 0) _connectors.set(k, { x, y, z });
+    else if (_connectors.size) _connectors.delete(k);
+}
+
+function _scanConnectors(chunk, cx, cz) {
+    if (_connId < 0 || !chunk.paletteHas((id) => id === _connId)) return;
+    const lo = Math.max(0, chunk.minFilledY | 0), hi = Math.min(CHUNK_SIZE_Y - 1, chunk.maxFilledY | 0);
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let ly = lo; ly <= hi; ly++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        if (chunk.getVoxel(lx, ly, lz) !== _connId) continue;
+        const x = (cx << CHUNK_SHIFT) + lx, y = ly + WORLD_MIN_Y, z = (cz << CHUNK_SHIFT) + lz;
+        _connectors.set(`${x},${y},${z}`, { x, y, z });
+    }
+}
+
+/** Where a structure has its connectors, from its low corner. */
+function _structConnectors(s) {
+    if (!s) return [];
+    const k = s.palette.indexOf('STRUCTURE_CONNECTOR');
+    if (k < 0) return [];
+    const [w, , d] = s.size, out = [];
+    for (let i = 0; i < s.cells.length && out.length < 64; i++) {
+        if (s.cells[i] !== k) continue;
+        out.push([i % w, Math.floor(i / (w * d)), Math.floor(i / w) % d]);
+    }
+    return out;
+}
+
+/** Once a frame: the connectors round the player, shown while one is in hand. */
+function _drawConnectors() {
+    const show = _holdingConnector() && _connectors.size > 0;
+    if (!show) { if (_connMesh) _connMesh.visible = false; return; }
+    if (!_connMesh) {
+        const geo = new THREE.BoxGeometry(0.34, 0.92, 0.34);
+        geo.translate(0.5, 0.46, 0.5);
+        // Each face shaded by the way it looks (the faces come +x, −x, +y, −y, +z, −z, four corners each).
+        const shade = [0.8, 0.62, 1, 0.45, 0.72, 0.55], col = [];
+        for (const k of shade) for (let v = 0; v < 4; v++) col.push(k, k, k);
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+        _connMesh = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: 0xc8a0ff, vertexColors: true, transparent: true, opacity: 0.85, fog: false }), CONN_MOST);
+        _connMesh.frustumCulled = false;
+        _connMesh.renderOrder = 5;
+        scene.add(_connMesh);
+    }
+    _connMesh.visible = true;
+    const now = performance.now();
+    if (_connShown === _connectors.size && now - _connAt < 500) return;
+    _connShown = _connectors.size; _connAt = now;
+    const p = me.position, m = new THREE.Matrix4();
+    let n = 0;
+    for (const e of _connectors.values()) {
+        if (n >= CONN_MOST) break;
+        if (Math.abs(e.x - p.x) > CONN_REACH || Math.abs(e.y - p.y) > CONN_REACH || Math.abs(e.z - p.z) > CONN_REACH) continue;
+        m.makeTranslation(e.x, e.y, e.z);
+        _connMesh.setMatrixAt(n++, m);
+    }
+    _connMesh.count = n;
+    _connMesh.instanceMatrix.needsUpdate = true;
 }
 
 /** Once a frame: whatever is due among the blocks that do something in time. */
@@ -3151,6 +3802,15 @@ function _boom(x, y, z, r) {
     // No recording of it: the weather's own thunder, made as it happens, for a strike this far off.
     if (!sound.play('explosion', { at: { x, y, z }, reach: 120 })) _atmos?.audio?.thunder(Math.max(4, d));
     const dl = _lightAt(x, y + 1, z);
+    // The ground it throws up: the first block under the middle (what is left of it).
+    let dust = [0.44, 0.38, 0.3];
+    for (let dy = 0; dy < r + 3; dy++) {
+        const id = worldState.getBlock(Math.floor(x), Math.floor(y - dy), Math.floor(z));
+        const def = id ? _blockReg.get(id) : null;
+        if (def && !def.fluid && !def.transparent) { dust = def.topColor ?? def.color ?? dust; break; }
+    }
+    // Fire, sparks, smoke, dust (Explosions.js), and pieces of what was there.
+    _explosions?.blast(x, y, z, r, dl, dust);
     for (let k = 0; k < 7; k++) {
         const g = 0.2 + Math.random() * 0.25;
         _particles?.burst(x + (Math.random() - 0.5) * r, y + (Math.random() - 0.5) * r, z + (Math.random() - 0.5) * r, [g * dl * 1.2, g * dl * 1.1, g * dl]);
@@ -3419,6 +4079,12 @@ function _cut(hours, at) {
  */
 function _fastForward(seconds) {
     _tickWater(0, Math.min(WATER_FAST, Math.ceil(seconds / 0.2)));
+    if (_water) {                         // puddles dry meanwhile (each game its own: not told)
+        const quiet = _mpApplying;
+        _mpApplying = true;
+        _water.dryFor(seconds);
+        _mpApplying = quiet;
+    }
     for (let t = 0; t < seconds; t += 0.5) _tickBlocks(Math.min(0.5, seconds - t));
     _entities?.fastForward(seconds, me.position, _inventory, _gameMode);
 }
@@ -3687,7 +4353,7 @@ function _bodyInVoxel(px, py, pz, x, y, z, half, h, along, yaw) {
     const reach = v * (as + ac);
     return Math.abs(dx * s + dz * c) < along + reach && Math.abs(dx * c - dz * s) < half + reach;
 }
-const PLAYER_HALF = 0.3, PLAYER_TALL = 1.8;     // the player's box (PlayerPhysics.js)
+const PLAYER_HALF = PLAYER_HALF_W, PLAYER_TALL = PLAYER_HEIGHT;     // the player's box (PlayerPhysics.js)
 const STRIKE_HOLD = 0.4;                        // seconds after a blow on a mob before a block can be mined
 let _strikeHold = 0;
 
@@ -3802,7 +4468,7 @@ function _applyDamage(amount) {
     const prot = (_inventory?.totalProtection ?? 0) / 100;
     const actual = Math.max(0, amount * (1 - prot));
     me.health = Math.max(0, me.health - actual);
-    if (actual > 0.5) _sounds?.hurt(actual);
+    if (actual > 0.5) _sounds?.hurt(actual, _skin?.sex === 1);
     _damageFade = Math.min(1, _damageFade + actual / 20);
     if (me.health <= 0) _handleDeath();
     window.dispatchEvent(new CustomEvent('ww_damage', { detail: { amount: actual } }));
@@ -3857,7 +4523,10 @@ function _worldHome() {
 function _goodLandNear(x, z) {
     x = Math.floor(x) || 0; z = Math.floor(z) || 0;
     if (_worldGen < 2 || !worldState) return { x, z };
-    return new Geography(worldState.seed, new BiomeSet(_gamepack?.biomes ?? []), normaliseFlat(_homeFlat)).findSpawn(x, z);
+    // worldGen 2: frozen (legacy/v2/). The biomes the world's version has, each at its place (biomesOf).
+    const defs = _gamepack?.biomes ?? [];
+    const set = _worldGen === 2 ? new BiomeSetV2(biomesOf(defs, 2)) : new BiomeSet(defs, _worldGen);
+    return new (_worldGen === 2 ? GeographyV2 : Geography)(worldState.seed, set, normaliseFlat(_homeFlat)).findSpawn(x, z);
 }
 let _homeFlat = null;             // the world's Flat settings, which the search needs
 let _home = null;                 // the world's spawn, once it has been asked for
@@ -4168,10 +4837,11 @@ function _updatePlayerModel(dt) {
     }
 }
 
-const CROUCH_EYES = 0.3;    // blocks the eyes come down when crouching
+const CROUCH_EYES = 0.35;   // blocks the eyes come down when crouching (or squeezed: PlayerPhysics LOW_HEIGHT)
+const EYE_UNDER_TOP = 0.15; // the eyes are never nearer the top of the body's box than this (the camera's near plane is 0.1)
 let _crouch = 0;            // 0 standing … 1 crouched, eased
 /** How high the player's eyes are: what is looked from, aimed from and drawn from. (Sitting or lying, where the body puts them.) */
-const _eyeY = () => (_rest ? _rest.eye.y : me.position.y + CAMERA_HEIGHT - CROUCH_EYES * _crouch);
+const _eyeY = () => (_rest ? _rest.eye.y : me.position.y + Math.min(CAMERA_HEIGHT - CROUCH_EYES * _crouch, (_physics?.height ?? PLAYER_HEIGHT) - EYE_UNDER_TOP));
 const RESTING = { onGround: true, inWater: false, fallDamage: 0, fellIntoVoid: false };
 const EYE_EASE = 16;        // 1/s: how fast the eyes catch up with feet that stepped (PlayerPhysics.stepped)
 let _eyeEase = 0;           // how far the camera is still off where the feet put it, blocks
@@ -4432,6 +5102,9 @@ function _installMesh(key, { cx, cz, geo, light }, urgent = false) {
     const entry = {
         opaque: null, transparent: null, key, cx, cz,
         box, rel: mats.uniforms.uChunk.value,
+        // The direct path (_drawChunksDirect): the opaque mesh's buffers, the
+        // chunk's light, and that light's textures as the GPU knows them.
+        gl: null, light: mats, glLight: null, glBlock: null, glLightTex: null, glBlockTex: null, dist: 0,
         bytes: _geoBytes(geo),   // on the GPU (diagnostics)
         // What of it the camera could see (engine/Visibility.js, _updateVisibility):
         // where each section's triangles are, which of its faces open space
@@ -4443,7 +5116,9 @@ function _installMesh(key, { cx, cz, geo, light }, urgent = false) {
     };
     _sectionRange(entry);
     if (geo.positions.length > 0) {
-        entry.opaque = _addChunkMesh(_buildGeometry(geo, false), mats.opaque, cx, cz);
+        const d = _buildDirectGeometry(geo);
+        entry.gl = d.gl;
+        entry.opaque = _addChunkMesh(d.geometry, mats.opaque, cx, cz, opaqueGroup);
     }
     if (geo.transparentPositions.length > 0) {
         // Water and ice: skipped in the shadow depth pass by their texture.
@@ -4630,6 +5305,10 @@ async function _loadFarEdits(worldId) {
 
 function _onChunkUnload(key) {
     _summariseEdited(key);
+    if (_connectors.size) {
+        const c = key.indexOf(','), cx = Number(key.slice(0, c)), cz = Number(key.slice(c + 1));
+        for (const [k, e] of _connectors) if ((e.x >> CHUNK_SHIFT) === cx && (e.z >> CHUNK_SHIFT) === cz) _connectors.delete(k);
+    }
     if (_ticking.size) {
         const c = key.indexOf(','), cx = Number(key.slice(0, c)), cz = Number(key.slice(c + 1));
         for (const [k, e] of _ticking) if ((e.x >> CHUNK_SHIFT) === cx && (e.z >> CHUNK_SHIFT) === cz) _ticking.delete(k);
@@ -4640,7 +5319,15 @@ function _onChunkUnload(key) {
     _disposeChunkLight(key);
 }
 
-function _addChunkMesh(geometry, material, cx, cz) {
+/** A chunk has gone into the ring loaded past the render distance (ChunkManager LOAD_MARGIN): no longer drawn, still there. */
+function _onChunkHide(key) {
+    _meshQueue.delete(key);
+    _atmos?.dropColumns(key);
+    _removeMeshes(key);
+    _disposeChunkLight(key);
+}
+
+function _addChunkMesh(geometry, material, cx, cz, group = chunkGroup) {
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.set(cx * CHUNK_SIZE, WORLD_MIN_Y, cz * CHUNK_SIZE);
     // Chunks never move: compose the matrices once, here. Nothing updates them
@@ -4655,7 +5342,7 @@ function _addChunkMesh(geometry, material, cx, cz) {
     // Not composed in the view pass (_chunkModelView).
     mesh.modelViewMatrix.multiplyMatrices = _chunkModelView;
     mesh.normalMatrix.getNormalMatrix     = _chunkNormalMatrix;
-    chunkGroup.add(mesh);
+    group.add(mesh);
     return mesh;
 }
 
@@ -4670,6 +5357,27 @@ function _addChunkMesh(geometry, material, cx, cz) {
 const _cullFrustum = new THREE.Frustum();
 const _cullMatrix  = new THREE.Matrix4();
 const CULL_MARGIN  = 1;   // blocks; covers leaves swaying in the wind (CHUNK_VERT)
+
+// The frustum's six planes as plain numbers (normal xyz, constant), for
+// _boxInView: Frustum.intersectsBox's test, written out. It runs for every
+// chunk on every pass — a thousand and more at render distance 16 — and was
+// the largest thing left on the main thread once the chunks were drawn directly.
+const _planes = new Float64Array(24);
+function _loadPlanes(frustum) {
+    for (let i = 0; i < 6; i++) {
+        const p = frustum.planes[i];
+        _planes[i * 4] = p.normal.x; _planes[i * 4 + 1] = p.normal.y; _planes[i * 4 + 2] = p.normal.z; _planes[i * 4 + 3] = p.constant;
+    }
+}
+/** Is any of `box` on the inner side of every plane (_loadPlanes)? As Frustum.intersectsBox. */
+function _boxInView(box) {
+    const lo = box.min, hi = box.max, P = _planes;
+    for (let i = 0; i < 24; i += 4) {
+        const nx = P[i], ny = P[i + 1], nz = P[i + 2];
+        if (nx * (nx > 0 ? hi.x : lo.x) + ny * (ny > 0 ? hi.y : lo.y) + nz * (nz > 0 ? hi.z : lo.z) + P[i + 3] < 0) return false;
+    }
+    return true;
+}
 
 function _chunkBox(cx, cz, geo) {
     const x0 = cx * CHUNK_SIZE, z0 = cz * CHUNK_SIZE;
@@ -4711,10 +5419,12 @@ function _chunkBox(cx, cz, geo) {
 function _cullShadowChunks(cam, part = 0, parts = 1) {
     _cullMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     _cullFrustum.setFromProjectionMatrix(_cullMatrix, cam.coordinateSystem, cam.reversedDepth);
+    opaqueGroup.visible = true;     // (hidden again for the view: _cullChunks)
+    _loadPlanes(_cullFrustum);
     for (const e of chunkMeshes.values()) {
         if (e.transparent) e.transparent.visible = false;
         if (!e.opaque) continue;
-        const vis = (parts === 1 || ((e.cx & 1) | ((e.cz & 1) << 1)) % parts === part) && _cullFrustum.intersectsBox(e.box);
+        const vis = (parts === 1 || ((e.cx & 1) | ((e.cz & 1) << 1)) % parts === part) && _boxInView(e.box);
         e.opaque.visible = vis;
         if (vis) e.opaque.geometry.setDrawRange(0, Infinity);
     }
@@ -4725,11 +5435,20 @@ function _cullChunks(cam, relTo = null) {
     _cullMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
     _cullFrustum.setFromProjectionMatrix(_cullMatrix, cam.coordinateSystem, cam.reversedDepth);
     const pcx = Math.floor(relTo.x / CHUNK_SIZE), pcz = Math.floor(relTo.z / CHUNK_SIZE);
+    const direct = _direct;
+    opaqueGroup.visible = !direct;
+    _drawList.length = 0;
+    _loadPlanes(_cullFrustum);
     for (const e of chunkMeshes.values()) {
-        const vis = e.opaque !== null && e.drawCount !== 0 && _cullFrustum.intersectsBox(e.viewBox);
+        // The whole chunk's box first: most chunks are out of view, and then
+        // neither its drawn sections (inside the box) nor its water can be.
+        const inView = _boxInView(e.box);
+        const vis = inView && e.opaque !== null && e.drawCount !== 0 && _boxInView(e.viewBox);
         // Water is drawn wherever the chunk is in view.
-        const visT = e.transparent !== null && _cullFrustum.intersectsBox(e.box);
-        if (e.opaque) {
+        const visT = inView && e.transparent !== null;
+        if (direct) {
+            if (vis) _drawList.push(e);
+        } else if (e.opaque) {
             e.opaque.visible = vis;
             if (vis) e.opaque.geometry.setDrawRange(e.drawStart, e.drawCount);
         }
@@ -4742,7 +5461,114 @@ function _cullChunks(cam, relTo = null) {
             if (visT) e.transparent.renderOrder = -1 - Math.abs(e.cx - pcx) - Math.abs(e.cz - pcz);
         }
     }
+    if (!direct) return;
+    // Nearest first, so the GPU can turn away what is hidden before shading it
+    // (Three.js's own opaque sort did the same: setOpaqueSort). And each
+    // chunk's light textures on the GPU now — uploading one in the middle of
+    // the draws would disturb the textures they share.
+    for (const e of _drawList) {
+        const dx = e.cx * CHUNK_SIZE + CHUNK_SIZE / 2 - relTo.x, dz = e.cz * CHUNK_SIZE + CHUNK_SIZE / 2 - relTo.z;
+        e.dist = dx * dx + dz * dz;
+        // (A light texture is never changed once made — a new light is a new texture — so it is looked up once.)
+        const L = e.light, bt = L.blockTex ?? _noBlockLight;
+        if (e.glLightTex !== L.tex) { e.glLight = _glTexture(L.tex); e.glLightTex = L.tex; }
+        if (e.glBlockTex !== bt) { e.glBlock = _glTexture(bt); e.glBlockTex = bt; }
+    }
+    _drawList.sort(_nearestFirst);
 }
+
+function _nearestFirst(a, b) { return a.dist - b.dist; }
+
+/** `tex` as the GPU has it, uploaded first if it has not been (or has changed since). */
+function _glTexture(tex) {
+    const p = renderer.properties.get(tex);
+    if (p.__webglTexture === undefined || p.__version !== tex.version) renderer.initTexture(tex);
+    return p.__webglTexture;
+}
+
+// ── Drawing the chunks ourselves ─────────────────────────────────────────────
+// Drawn through Three.js, every chunk cost the main thread about the same as
+// its draw itself, many times over: Three.js walked the scene to find each
+// mesh, sorted it, looked up its material, program and uniforms, compared its
+// vertex arrays, composed matrices nobody reads, and uploaded the chunk's
+// uniforms one by one — 35 µs a chunk on a low-power laptop CPU, about 60%
+// of the main thread at render distance 16 on a discrete GPU, where nothing
+// else held a frame up. Every chunk runs the same program with the same
+// shared state, and differs only in its vertices, its two light textures and
+// one uniform. So the opaque chunks are drawn here, in one run, straight
+// after the opaque primer has been drawn (its onAfterRender) — with the
+// program in use and everything the chunks share already set by Three.js:
+// per chunk, its vertex array, its light textures (through Three.js's own
+// texture-binding cache, so that stays right), uChunk, and the draw.
+//
+// The shadow pass still draws them through Three.js (opaqueGroup), from the
+// same buffers. Water and ice are drawn by Three.js as before: they are few,
+// and must be sorted with everything else that is blended.
+let _direct = true;               // window.__wwDirectChunks(false): through Three.js, as before
+const _drawList = [];             // the opaque chunks in view, nearest first (_cullChunks)
+const _directStats = { calls: 0, tris: 0 };
+
+/**
+ * Draw the opaque chunks in _drawList. Called by Three.js straight after it
+ * has drawn the opaque primer with `material` — so that program is in use,
+ * with every shared uniform and sampler set.
+ */
+function _drawChunksDirect(r, material) {
+    _directStats.calls = 0; _directStats.tris = 0;
+    if (!_direct || _drawList.length === 0) return;
+    const program = r.properties.get(material).currentProgram;
+    if (!program) return;
+    const gl = r.getContext(), state = r.state;
+    const um = program.getUniforms().map;
+    // The units Three.js put the light samplers on when it set up the primer,
+    // and where uChunk is: this program's, whatever it is (it changes with
+    // the target drawn into: Eye Adaptation).
+    const lightUnit = um.uLight?.cache[0], blockUnit = um.uBlock?.cache[0], chunkAt = um.uChunk?.addr;
+    if (lightUnit === undefined || blockUnit === undefined || !chunkAt) return;
+    const lightSlot = gl.TEXTURE0 + lightUnit, blockSlot = gl.TEXTURE0 + blockUnit;
+    const prog = program.program;
+    let attrs = null;
+    const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    let calls = 0, tris = 0;
+    for (const e of _drawList) {
+        const g = e.gl;
+        if (!g || !e.glLight || !e.glBlock) continue;
+        if (g.prog !== prog) {
+            // Its vertex array for this program (made again if the program
+            // changes, since attribute locations need not stay the same).
+            attrs ??= program.getAttributes();
+            if (g.vao) gl.deleteVertexArray(g.vao);
+            g.vao = gl.createVertexArray();
+            gl.bindVertexArray(g.vao);
+            for (const [name, buffer, size, type, normalised] of g.attribs) {
+                const a = attrs[name];
+                if (!a) continue;
+                gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+                gl.enableVertexAttribArray(a.location);
+                gl.vertexAttribPointer(a.location, size, type, normalised, 0, 0);
+            }
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.index);
+            g.prog = prog;
+        } else {
+            gl.bindVertexArray(g.vao);
+        }
+        state.bindTexture(gl.TEXTURE_3D, e.glLight, lightSlot);
+        state.bindTexture(gl.TEXTURE_3D, e.glBlock, blockSlot);
+        gl.uniform4fv(chunkAt, e.rel);
+        const start = e.drawStart, count = Math.min(e.drawCount, g.count - start);
+        if (count <= 0) continue;
+        gl.drawElements(gl.TRIANGLES, count, g.type, start * g.bytes);
+        calls++;
+        tris += count / 3;
+    }
+    // Back as Three.js left it: it remembers which vertex array it bound.
+    gl.bindVertexArray(prevVao);
+    _directStats.calls = calls;
+    _directStats.tris = tris;
+}
+
+/** Draw the opaque chunks directly (true, the default) or through Three.js (false): for comparing the two. */
+window.__wwDirectChunks = (on) => { _direct = !!on; return _direct; };
 
 /**
  * Cull for the view camera, and give each visible chunk its origin relative to
@@ -4787,6 +5613,61 @@ const _bsCenter = new THREE.Vector3();
 // data, so the CPU copy can go.
 function _releaseArray() { this.array = null; }
 
+/** The WebGL component type of a typed array. */
+function _glTypeOf(gl, a) {
+    return a instanceof Float32Array ? gl.FLOAT : a instanceof Uint8Array ? gl.UNSIGNED_BYTE : a instanceof Int8Array ? gl.BYTE
+         : a instanceof Uint16Array ? gl.UNSIGNED_SHORT : a instanceof Int16Array ? gl.SHORT : gl.UNSIGNED_INT;
+}
+
+/**
+ * An opaque chunk geometry on buffers of our own (see _drawChunksDirect):
+ * `geometry` hands them to Three.js for the shadow pass (GLBufferAttribute —
+ * no second copy on the GPU), and `gl` is what the direct path draws from.
+ * The arrays are not kept: nothing reads a chunk's vertices on the CPU.
+ */
+function _buildDirectGeometry(geo) {
+    const gl = renderer.getContext();
+    const buffer = (target, data) => {
+        const b = gl.createBuffer();
+        gl.bindBuffer(target, b);
+        gl.bufferData(target, data, gl.STATIC_DRAW);
+        return b;
+    };
+    // An index buffer bound while a vertex array is bound becomes part of it:
+    // none may be, or Three.js's last one would draw with this chunk's indices.
+    const prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    gl.bindVertexArray(null);
+    const index = buffer(gl.ELEMENT_ARRAY_BUFFER, geo.indices);
+    gl.bindVertexArray(prevVao);
+    const count = geo.positions.length / 3;
+    const attribs = [
+        // name, buffer, components, type, normalised, bytes a component
+        ['position', buffer(gl.ARRAY_BUFFER, geo.positions), 3, gl.FLOAT, false, 4],
+        ['tint',     buffer(gl.ARRAY_BUFFER, geo.tints),     4, _glTypeOf(gl, geo.tints),   true, geo.tints.BYTES_PER_ELEMENT],
+        ['uv',       buffer(gl.ARRAY_BUFFER, geo.uvs),       2, _glTypeOf(gl, geo.uvs),     true, geo.uvs.BYTES_PER_ELEMENT],
+        ['nrm',      buffer(gl.ARRAY_BUFFER, geo.normals),   4, _glTypeOf(gl, geo.normals), true, geo.normals.BYTES_PER_ELEMENT],
+    ];
+    const idxType = _glTypeOf(gl, geo.indices), idxBytes = geo.indices.BYTES_PER_ELEMENT;
+    const buf = new THREE.BufferGeometry();
+    for (const [name, b, size, type, norm, bytes] of attribs) buf.setAttribute(name, new THREE.GLBufferAttribute(b, type, size, bytes, count, norm));
+    buf.setIndex(new THREE.GLBufferAttribute(index, idxType, 1, idxBytes, geo.indices.length));
+    _setChunkBounds(buf, geo);
+    return {
+        geometry: buf,
+        gl: { attribs, index, type: idxType, bytes: idxBytes, count: geo.indices.length, vao: null, prog: null },
+    };
+}
+
+/** Give back what _buildDirectGeometry made on the GPU. */
+function _disposeDirect(g) {
+    const gl = renderer?.getContext();
+    if (!gl || !g) return;
+    if (g.vao) gl.deleteVertexArray(g.vao);
+    for (const a of g.attribs) gl.deleteBuffer(a[1]);
+    gl.deleteBuffer(g.index);
+    g.vao = null; g.prog = null;
+}
+
 function _buildGeometry(geo, transparent) {
     const buf  = new THREE.BufferGeometry();
     const pos  = transparent ? geo.transparentPositions : geo.positions;
@@ -4811,7 +5692,11 @@ function _buildGeometry(geo, transparent) {
     buf.setAttribute('uv',       new THREE.BufferAttribute(uvs,  2, true).onUpload(_releaseArray));
     buf.setAttribute('nrm',      new THREE.BufferAttribute(nrm,  4, true).onUpload(_releaseArray));
     buf.setIndex(new THREE.BufferAttribute(idx, 1).onUpload(_releaseArray));
+    _setChunkBounds(buf, geo);
+    return buf;
+}
 
+function _setChunkBounds(buf, geo) {
     // Set the bounding sphere from the chunk's known extent instead of letting
     // Three.js derive it lazily, which would scan every position on the main
     // thread the first time the chunk is considered for frustum culling.
@@ -4833,9 +5718,10 @@ function _removeMeshes(key) {
     if (!entry) return;
     for (const mesh of [entry.opaque, entry.transparent]) {
         if (!mesh) continue;
-        chunkGroup.remove(mesh);
+        mesh.parent?.remove(mesh);
         mesh.geometry.dispose();
     }
+    _disposeDirect(entry.gl);
     chunkMeshes.delete(key);
     _visDirty = true;       // what it hid may show now
     _shadows?.invalidate(entry.box);
@@ -4945,6 +5831,8 @@ window.__wwDebug = () => {
         pending:    chunkManager ? chunkManager._pendingGen.size + chunkManager._pendingMesh.size + chunkManager._gated.size : 0,
         queued:     _meshQueue.size,
         meshInstalls: _meshInstalls,
+        // Snapshot buffers handed out again after a worker gave them back (WorkerPool.takeBuffer).
+        recycledBuffers: workerPool?.recycled ?? 0,
         player:    me?.position ? { x: +me.position.x.toFixed(1), y: +me.position.y.toFixed(1), z: +me.position.z.toFixed(1) } : null,
         // The scene pass alone, not the shadow, cloud or post-processing passes
         // (renderer.info resets on every render() call).
@@ -5010,9 +5898,10 @@ window.__wwMemory = () => {
     for (const e of chunkLights.values()) { sky += e.data?.byteLength ?? 0; block += e.block?.data.byteLength ?? 0; }
     for (const e of chunkMeshes.values()) {
         geometry += e.bytes;
-        if (e.opaque?.visible) opaque++;
+        if (!_direct && e.opaque?.visible) opaque++;
         if (e.transparent?.visible) transparent++;
     }
+    if (_direct) opaque = _drawList.length;
     const mb = (b) => +(b / 1048576).toFixed(1);
     return { chunks: worldState?.chunks.size ?? 0, voxelsMB: mb(voxels), skyLightMB: mb(sky), blockLightMB: mb(block),
              geometryMB: mb(geometry),
@@ -5045,6 +5934,50 @@ window.__wwSpawnMob = (type, x, y, z, still = false) => {
 };
 /** Strike the mob nearest a point, as a blow from the player would — for tests. */
 window.__wwHitMob = (x, y, z, damage) => _entities?.hitNearest({ x, y, z }, damage, 2) ?? 0;
+/** Pose the mobs spawned from now on by the GPU (true, the default) or on the CPU (false): for comparing the two. */
+window.__wwGpuPose = (on) => { if (_entities) _entities.gpuPose = !!on; return _entities?.gpuPose ?? null; };
+/**
+ * Each GPU-posed mob in view drawn as it is, and then in its place a twin
+ * posed on the CPU — the same look, the same moment of the same animation —
+ * in two frames drawn one straight after the other (diagnostics: the two
+ * poses must look the same, shadows and all). Per mob: pixels that differ,
+ * the largest difference, and how many pixels the mob covers.
+ */
+window.__wwPoseCheck = () => {
+    if (!_entities || !renderer) return null;
+    const gl = renderer.getContext(), w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    const grab = () => { _render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+    const diff = (a, b) => { let n = 0, most = 0; for (let i = 0; i < a.length; i += 4) { const d = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); if (d > most) most = d; if (d > 6) n++; } return { n, most }; };
+    const update = _atmos?.update;
+    if (_atmos) _atmos.update = () => {};
+    const out = [];
+    try {
+        for (const mob of _entities._mobs.values()) {
+            const inst = mob.inst;
+            if (!inst?.gpu || inst.pending || !inst.mesh.visible) continue;
+            const models = _entities.models;
+            const twin = models.create(inst.name, inst.variant, mob.def.modelScale ?? 1, { skin: mob.def.skin ?? '' });
+            twin.anim = inst.anim; twin.death = inst.death; twin.tint = inst.tint; twin.glow = inst.glow;
+            const l = _entities.lightAt ? _entities.lightAt(mob.pos.x, mob.pos.y + 0.5, mob.pos.z) : 1;
+            const dir = EntityManagerToModel(_entities.lightDir, mob.yaw);
+            models.pose(inst, l, dir); models.pose(twin, l, dir);
+            twin.mesh.position.copy(inst.mesh.position); twin.mesh.rotation.copy(inst.mesh.rotation);
+            twin.mesh.layers.mask = inst.mesh.layers.mask;
+            scene.add(twin.mesh);
+            twin.mesh.visible = false; inst.mesh.visible = false;
+            const none = grab();                                   // neither: what the mob covers
+            inst.mesh.visible = true;
+            const a = grab();                                      // posed by the GPU
+            inst.mesh.visible = false; twin.mesh.visible = true;
+            const b = grab();                                      // posed on the CPU
+            inst.mesh.visible = true;
+            scene.remove(twin.mesh); models.release(twin);
+            out.push({ type: mob.typeId, covers: diff(none, a).n, ...diff(a, b) });
+        }
+    } finally { if (_atmos) _atmos.update = update; }
+    return out;
+};
+function EntityManagerToModel(dir, yaw) { const c = Math.cos(yaw), s = Math.sin(yaw); return [dir[0] * c - dir[2] * s, dir[1], dir[0] * s + dir[2] * c]; }
 /** Strike another player as a blow from this one would (PvP) — for tests. Returns whether there was anyone to strike. */
 window.__wwStrike = (id, damage, far = false) => {
     const o = _otherPos.find(q => q.id === id);
@@ -5120,8 +6053,182 @@ function _updateBlockLightUniforms(dt) {
         : 1 - 0.035 * (0.5 + 0.5 * (Math.sin(t * 7.3) * 0.5 + Math.sin(t * 11.9 + 1.3) * 0.3 + Math.sin(t * 23.1 + 2.1) * 0.2));
     if (!chunkUniforms) return;
     chunkUniforms.uHandLight.value.set(0, HAND_OFFSET_Y, 0, _handLevel);
+    const bl = _explosions?.light, cp = camera?.position;
+    if (bl && bl.w > 0 && cp) chunkUniforms.uBlast.value.set(bl.x - cp.x, bl.y - cp.y, bl.z - cp.z, bl.w);
+    else chunkUniforms.uBlast.value.w = 0;
     chunkUniforms.uTorchFlicker.value = _torchFlicker;
     chunkUniforms.uGlowBoost.value = _post?.active ? GLOW_HDR : 1;
+}
+
+// ── The camera in the water ──────────────────────────────────────────────────
+// The surface of the water over the camera, and what the shaders are told of
+// it (UNDER_GLSL: uUnder, uUnderColor, uCamFwd). The camera has a
+// lens UNDER_LENS in front of it, so it is "in" the water a little before the
+// eye is: with the eyes at the waterline the view is split across it.
+
+const UNDER_WATER = [0.05, 0.22, 0.29];     // the colour of the water, lit by full daylight (display values)
+const _viewFwd = new THREE.Vector3();
+let _underT = 0;
+
+/** The water's surface over the camera's column (world y), or null where the lens is not in water. */
+function _cameraWaterSurface() {
+    if (!worldState || !_blockReg) return null;
+    const p = camera.position, x = Math.floor(p.x), z = Math.floor(p.z);
+    const reach = UNDER_LENS * 0.75;
+    let by = null;
+    for (let y = Math.floor(p.y + reach); y >= Math.floor(p.y - reach); y--) {
+        if (_blockReg.isLiquid(worldState.getBlock(x, y, z))) { by = y; break; }
+    }
+    if (by === null) return null;
+    for (let k = 0; k < 96 && _blockReg.isLiquid(worldState.getBlock(x, by + 1, z)); k++) by++;
+    const top = by + (_blockReg.fluidHeight(worldState.getBlock(x, by, z)) ?? 1);
+    return p.y - top < reach ? top : null;
+}
+
+/** Is the player's head (the eyes) under the water? (Sounds go dull.) */
+function _eyeUnderWater() {
+    if (!worldState) return false;
+    const p = me.position, eye = p.y + CAMERA_HEIGHT;
+    const x = Math.floor(p.x), z = Math.floor(p.z), by = Math.floor(eye);
+    const id = worldState.getBlock(x, by, z);
+    if (!_blockReg.isLiquid(id)) return false;
+    if (_blockReg.isLiquid(worldState.getBlock(x, by + 1, z))) return true;
+    return eye - by < (_blockReg.fluidHeight(id) ?? 1);
+}
+
+// ── Rings and splashes on the water ──────────────────────────────────────────
+// Whatever swims on the water — the player, the others, a mob — leaves rings
+// spreading over its surface (the chunk shader draws them: uRipples, in both
+// Surfaces settings), and whatever goes into it at speed throws up a splash
+// (Particles.splash) and a big ring; under it, bubbles rise (Particles.bubbles).
+
+const _ripples = [];        // { x, z, t, amp }, the newest last
+let _rippleClock = 0;
+let _swimFxT = 0, _bubbleT = 1, _wasWet = false, _lastVy = 0, _lastSurface = NaN;
+const SWIM_FX_REACH = 64;   // blocks from the camera: nothing of the kind is made further off
+
+/** A ring spreading over the water from (x, z), as strong as `amp` (0 … 1.5). */
+function _ripple(x, z, amp) {
+    if (!camera || Math.abs(x - camera.position.x) > SWIM_FX_REACH || Math.abs(z - camera.position.z) > SWIM_FX_REACH) return;
+    _ripples.push({ x, z, t: _rippleClock, amp });
+    if (_ripples.length > 64) _ripples.shift();
+}
+
+/** Something meets the water at (x, y, z) — y its surface — as hard as `strength` (0 … 1): drops thrown up, and a big ring. */
+function _splash(x, y, z, strength) {
+    _ripple(x, z, Math.min(1.5, 0.7 + strength));
+    if (!_particles || !camera || Math.hypot(x - camera.position.x, z - camera.position.z) > SWIM_FX_REACH) return;
+    const l = Math.min(1, _lightAt(x, y + 0.5, z));
+    _particles.splash(x, y, z, strength, [0.42 * l, 0.6 * l, 0.68 * l]);
+}
+
+/** The colour bubbles are, where they are. */
+function _bubbleColour(x, y, z) {
+    const l = Math.min(1, _lightAt(x, y, z));
+    return [0.35 * l, 0.42 * l, 0.48 * l];
+}
+
+/** Is the point in water (under the surface of the block of it there)? For the bubbles and drops. */
+function _pointInWater(x, y, z) {
+    if (!worldState) return false;
+    const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
+    const id = worldState.getBlock(bx, by, bz);
+    if (!_blockReg.isLiquid(id)) return false;
+    return y - by < (_blockReg.fluidHeight(id) ?? 1) || _blockReg.isLiquid(worldState.getBlock(bx, by + 1, bz));
+}
+
+/** The top of the water over (x, y, z) within `reach` blocks, or NaN. */
+function _surfaceOver(x, y, z, reach = 3) {
+    const bx = Math.floor(x), bz = Math.floor(z);
+    let by = Math.floor(y);
+    if (!_blockReg.isLiquid(worldState.getBlock(bx, by, bz))) return NaN;
+    for (let k = 0; k < reach; k++) {
+        if (!_blockReg.isLiquid(worldState.getBlock(bx, by + 1, bz))) return by + (_blockReg.fluidHeight(worldState.getBlock(bx, by, bz)) ?? 1);
+        by++;
+    }
+    return NaN;
+}
+
+/** Another body in the water (a mob, another player): rings as it swims, a splash going in, bubbles from a fish. */
+function _bodySwims(x, y, z, speed, aquatic, entered, h = 1.8) {
+    if (!camera || Math.abs(x - camera.position.x) > SWIM_FX_REACH || Math.abs(z - camera.position.z) > SWIM_FX_REACH) return;
+    const S = _surfaceOver(x, y + 0.2, z, Math.ceil(h) + 1);
+    const atTop = S === S && y + h + 0.4 > S;
+    const size = Math.max(0.35, Math.min(1, h / 1.6));
+    if (atTop) {
+        if (entered > 0) _splash(x, S, z, Math.min(1, entered / 12) * size);
+        else _ripple(x, z, (speed > 0.3 ? 0.22 + 0.1 * Math.min(speed, 3) : 0.12) * size);
+    }
+    if (aquatic && !atTop && Math.random() < 0.3) _particles?.bubbles(x, y + 0.2, z, 2, _bubbleColour(x, y, z));
+}
+
+/** The player's own swimming: a splash going in (and coming out in a leap), rings as they swim, bubbles under the water. */
+function _tickSwimFx(dt, result) {
+    if (!worldState || !_physics) return;
+    const p = me.position, v = _physics.vel, wet = !!result.inWater, S = _physics.surface;
+    if (wet !== _wasWet) {
+        if (wet && _lastVy < -2.5 && !_rest) {
+            const top = _surfaceOver(p.x, p.y + 0.5, p.z, 4);
+            _splash(p.x, top === top ? top : p.y + 0.5, p.z, Math.min(1, -_lastVy / 14));
+        } else if (!wet && v.y > 3 && _lastSurface === _lastSurface) _splash(p.x, _lastSurface, p.z, 0.3);
+        _wasWet = wet;
+    }
+    _lastVy = v.y;
+    _lastSurface = S;
+    if (!wet || _gameMode === 'SPECTATOR') return;
+    const sp = Math.hypot(v.x, v.z);
+    // At the surface: rings as the player swims, and a gentle one now and then floating still.
+    if (S === S && p.y + 1.1 > S - 0.5) {
+        _swimFxT -= dt;
+        if (_swimFxT <= 0) {
+            _swimFxT = sp > 0.6 ? 0.28 : 1.2;
+            _ripple(p.x, p.z, sp > 0.6 ? 0.4 + 0.12 * Math.min(sp, 4) : 0.22);
+            if (sp > 2.5) _particles?.splash(p.x, S, p.z, 0.15, [0.5, 0.65, 0.72]);
+        }
+    }
+    // Under it: a breath of bubbles now and then, and more as the player swims.
+    if (_eyeUnderWater()) {
+        _bubbleT -= dt * (1 + Math.min(3, sp + Math.abs(v.y)));
+        if (_bubbleT <= 0) {
+            _bubbleT = 1.4 + Math.random();
+            const ey = p.y + CAMERA_HEIGHT - 0.2;
+            _particles?.bubbles(p.x - Math.sin(yaw) * 0.35, ey, p.z - Math.cos(yaw) * 0.35, 3 + Math.round(Math.random() * 3), _bubbleColour(p.x, ey, p.z));
+        }
+    }
+}
+
+function _updateRipples(dt) {
+    _rippleClock += dt;
+    while (_ripples.length && _rippleClock - _ripples[0].t > RIPPLE_LIFE) _ripples.shift();
+    const u = chunkUniforms?.uRipples?.value;
+    if (!u || !camera) return;
+    const c = camera.position;
+    let k = 0;
+    for (let i = _ripples.length - 1; i >= 0 && k < RIPPLE_N; i--) {
+        const r = _ripples[i], age = _rippleClock - r.t, f = 1 - age / RIPPLE_LIFE;
+        u[k++].set(r.x - c.x, r.z - c.z, 0.08 + age * RIPPLE_SPEED * (0.75 + 0.25 * Math.min(1, r.amp)), r.amp * f * f);
+    }
+    for (; k < RIPPLE_N; k++) u[k].w = 0;
+}
+
+function _updateUnderwater(dt) {
+    _updateRipples(_paused ? 0 : dt);
+    if (!_atmos) return;
+    const u = _atmos.uniforms, S = _cameraWaterSurface();
+    _underT = (_underT + dt) % 3600;
+    const v = u.uUnder.value;
+    v.set(S === null ? 0 : S - camera.position.y, S === null ? 0 : 1, UNDER_LENS, _underT);
+    if (S !== null) {
+        camera.getWorldDirection(_viewFwd);
+        u.uCamFwd.value.copy(_viewFwd);
+        // The water is as light as the sky light that reaches it, and darker the deeper the camera is.
+        const sky = _skyBrightnessAt(camera.position.x, Math.min(camera.position.y, S - 0.1), camera.position.z);
+        const amb = _atmos.state.ambient, day = (amb[0] * 0.3 + amb[1] * 0.59 + amb[2] * 0.11);
+        const deep = Math.exp(-Math.max(0, S - camera.position.y) / 28);
+        const k = Math.max(0.035, Math.min(1.2, day * sky * deep * 1.15));
+        u.uUnderColor.value.set(UNDER_WATER[0] * k, UNDER_WATER[1] * k, UNDER_WATER[2] * k);
+    }
+    _underView?.update(dt, S !== null && camera.position.y < S + 0.02, !!_gfx.reduceMotion);
 }
 
 function _render() {
@@ -5139,6 +6246,7 @@ function _render() {
     const dt  = _lastRenderMs ? Math.min((now - _lastRenderMs) / 1000, 0.1) : 0;
     _lastRenderMs = now;
     _updateBlockLightUniforms(dt);
+    _drawConnectors();
     _updateSelectUniform(dt);
     if (_atmos) {
         // Sky and fog follow the sky light where the camera is (eased inside the
@@ -5167,6 +6275,7 @@ function _render() {
         _shadows.update(scene, camera.position, _entities?.shadowCasters() ?? null);
     }
     camera.updateMatrixWorld();
+    _updateUnderwater(dt);
     _atmos?.prerender(renderer, camera);
     _updateVisibility(now / 1000);
     _viewChunks(camera);
@@ -5178,8 +6287,11 @@ function _render() {
     _viewPass = true;
     try { renderer.render(scene, camera); }
     finally { _viewPass = false; }
-    _frameStats.calls = renderer.info.render.calls;
-    _frameStats.tris  = renderer.info.render.triangles;
+    // (With the chunks drawn directly, which Three.js does not count.)
+    _frameStats.calls = renderer.info.render.calls + _directStats.calls;
+    _frameStats.tris  = renderer.info.render.triangles + _directStats.tris;
+    // The camera in the water: its wash, light and waterline, and drops on the lens (Underwater.js).
+    if (_underView?.wanted) _underView.render(renderer, camera);
     // The player's hands, over everything (their own camera; not in a screenshot).
     if (!_shooting) _hands?.render(renderer, camera.aspect);
     if (post) {
@@ -5259,12 +6371,15 @@ window.__wwGrabFrame = () => new Promise((resolve) => { _grabFrame = resolve; })
 function _capturePendingScreenshot(worldId) {
     try {
         const src = renderer.domElement;
-        const w = 320;
+        // Big enough for the world list's large card (about a third of the screen across); it was 320.
+        const w = Math.min(960, src.width);
         const h = Math.max(1, Math.round(w * (src.height / src.width)));
         const c = document.createElement('canvas');
         c.width = w; c.height = h;
-        c.getContext('2d').drawImage(src, 0, 0, w, h);
-        const dataUrl = c.toDataURL('image/jpeg', 0.6);
+        const cx = c.getContext('2d');
+        cx.imageSmoothingQuality = 'high';
+        cx.drawImage(src, 0, 0, w, h);
+        const dataUrl = c.toDataURL('image/jpeg', 0.82);
         fetch(`${SERVER_URL}/api/worlds/${worldId}/screenshot`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -5480,6 +6595,9 @@ async function _joinSession(worldId, session = null) {
             case 'wset':                                   // what the world did near a guest's player (the host's to do)
                 _worldSetFrom(from, d);
                 break;
+            case 'struct':                                 // a structure the host or an operator is building (a part of it)
+                _structPart(mp, from, d);
+                break;
             case 'boom':                                   // a bomb went off
                 _boom(d.x + 0.5, d.y + 0.5, d.z + 0.5, d.r);
                 break;
@@ -5560,6 +6678,7 @@ function _mpTick(dt) {
     const mp = _mp;
     if (!mp || mp.id === 0 || !_physics) return;
     if (_others) {
+        _others.onSwim ??= (x, y, z, speed, entered) => _bodySwims(x, y, z, speed, false, entered ? 8 : 0, 1.8);
         _others.update(dt, _lightAt, _atmos?.state.lightDir ?? null, _gfx.shadows !== 'off');
         if (_entities) _entities.others = _others.positions(_otherPos);
     }
@@ -5879,7 +6998,11 @@ function _commandRunner() {
         hours: () => _atmos?.day.hours ?? 12,
         setHours: (h) => { _atmos?.setHours(h); _mpAtmosT = 0; },
         weathers: () => ['dynamic', ...WEATHER_IDS],
-        setWeather: (id) => { _atmos?.setWeatherMode(id); _mpAtmosT = 0; },
+        setWeather: (id) => { _atmos?.setWeather(id); _mpAtmosT = 0; },
+        weatherCycle: () => _atmos?.weather.cycle !== false,
+        // The world's own settings (/settings): main.js has them, as the World Settings screen does.
+        settings: () => window.__wwWorldSettings?.get() ?? null,
+        setSetting: (key, value) => !!window.__wwWorldSettings?.set(key, value),
         mobs: () => [...(_entities?._types.keys() ?? [])],
         summon: (type, x, y, z) => _entities?._spawnMob(type, { x, y, z }) != null,
         entities: () => _entities?.commandList() ?? [],
@@ -6133,6 +7256,10 @@ window.__wwChests = {
             _mp.host({ t: 'chest?', k: key });
         });
     },
+    /** main.js has shown it (its lid goes up) … */
+    opened(x, y, z) { sound.play('chest_open', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.8, vary: 0.06 }); },
+    /** … and put it away again. */
+    closed(x, y, z) { sound.play('chest_close', { at: { x: x + 0.5, y: y + 0.5, z: z + 0.5 }, volume: 0.8, vary: 0.06 }); },
     /** main.js has changed what is in it. */
     changed(x, y, z) {
         const key = chestKey(x, y, z), s = _chests.get(key);
@@ -6288,26 +7415,119 @@ function _otherStep(e, run, landing) {
     sound.play(`${family}_step`, { at: { x: e.x, y: e.y, z: e.z }, volume: ((landing ? 0.6 : 0.42) + 0.22 * run) * (quiet ? SNEAK_STEP : 1), reach: quiet ? SNEAK_REACH : 24 });
 }
 
-/** What the player is doing, for GameSounds: footsteps, splashes and the ambience. */
+// Running water heard near the player (a stream, a fall): the blocks of it
+// within RUN_REACH, looked at every RUN_EVERY seconds on a lattice two blocks
+// apart, each counted less the further off it is.
+const RUN_REACH = 12, RUN_EVERY = 0.5;
+let _running = { flowing: 0, falls: 0 }, _runningT = 0;
+function _runningWater(p) {
+    let flow = 0, fall = 0;
+    const px = Math.floor(p.x), py = Math.floor(p.y), pz = Math.floor(p.z);
+    for (let dx = -RUN_REACH; dx <= RUN_REACH; dx += 2) {
+        for (let dz = -RUN_REACH; dz <= RUN_REACH; dz += 2) {
+            const d2 = dx * dx + dz * dz;
+            if (d2 > RUN_REACH * RUN_REACH) continue;
+            for (let dy = -8; dy <= 5; dy++) {
+                const f = _blockReg.fluidOf(worldState.getBlock(px + dx, py + dy, pz + dz));
+                if (f === 0 || f === FLUID_SOURCE || f === 7) continue;     // standing water, or a pool at its level: still
+                const near = 1 / (1 + (d2 + dy * dy) / 30);
+                if (f >= FLUID_FALL) fall += near; else flow += near;
+            }
+        }
+    }
+    _running.flowing = Math.min(1, flow / 5);
+    _running.falls = Math.min(1, fall / 3);
+}
+
+// Fire heard near the player: the burning blocks and lit campfires kept track
+// of (_ticking) within FIRE_REACH, the nearer the more, one close by all of it.
+const FIRE_REACH = 16;
+let _fireNear = 0;
+function _firesNear(p) {
+    let f = 0;
+    for (const e of _ticking.values()) {
+        if (e.kind !== 'fire' && e.kind !== 'campfire') continue;
+        const dx = e.x + 0.5 - p.x, dy = e.y + 0.5 - (p.y + 1), dz = e.z + 0.5 - p.z, d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < FIRE_REACH * FIRE_REACH) f += 1 / (1 + d2 / 6);
+    }
+    return Math.min(1, f);
+}
+
+// How far up off the ground the player is (the country's sounds fall away
+// below, the wind blows harder): 0 within ALOFT_FROM blocks of the ground, 1
+// at ALOFT_FULL and more. And a long fall's rush of air (WeatherAudio), which
+// comes in after FALL_RUSH_FROM blocks and is all there at FALL_RUSH_FULL.
+const ALOFT_FROM = 6, ALOFT_FULL = 50;
+const FALL_RUSH_FROM = 3, FALL_RUSH_FULL = 30;
+let _fallTop = null, _rush = 0, _expectT = 0;
+const _expectAt = [[0, 0], [48, 0], [-48, 0], [0, 48], [0, -48]];
+const _climateTmp = { temp: 0, humidity: 0, precipitation: 1, affinity: {}, biome: null };
+
+/** Blocks between the player's feet and the ground under them (ALOFT_FULL + 8 at most). */
+function _heightOverGround(p) {
+    const x = Math.floor(p.x), z = Math.floor(p.z), y0 = Math.floor(p.y);
+    for (let dy = 0; dy < ALOFT_FULL + 8; dy++) {
+        const id = worldState.getBlock(x, y0 - dy, z);
+        if (id !== 0) return Math.max(0, p.y - (y0 - dy + 1));
+    }
+    return ALOFT_FULL + 8;
+}
+
+/** What the player is doing, for GameSounds: footsteps, splashes, strokes and the ambience. */
 function _tickSounds(dt, result, sneaking) {
     if (!_sounds || !worldState) return;
     const p = me.position, eye = p.y + CAMERA_HEIGHT;
     const fx = Math.floor(p.x), fz = Math.floor(p.z);
     _nearWaterT -= dt;
     if (_nearWaterT <= 0) { _nearWaterT = 0.75; _nearWater = _waterNearby(p); }
+    _runningT -= dt;
+    if (_runningT <= 0) { _runningT = RUN_EVERY; _runningWater(p); _fireNear = _firesNear(p); }
     let ground = 0;
     if (result.onGround) {
         ground = worldState.getBlock(fx, Math.floor(p.y - 0.2), fz) || worldState.getBlock(fx, Math.floor(p.y - 1.2), fz);
+    }
+    const flying = _gameMode === 'SPECTATOR' || _physics.flying;
+    const over = _heightOverGround(p);
+    const aloft = Math.max(0, Math.min(1, (over - ALOFT_FROM) / (ALOFT_FULL - ALOFT_FROM)));
+    // A mountain top is windy too, however near the ground.
+    const high = Math.max(0, Math.min(1, (p.y - 150) / 110));
+    // The fall: from the highest point since the feet last had something under them.
+    const falling = !result.onGround && !result.inWater && !_physics.climbing && !flying && !_rest;
+    if (!falling) _fallTop = null;
+    else _fallTop = _fallTop === null ? p.y : Math.max(_fallTop, p.y);
+    const fallen = _fallTop === null ? 0 : _fallTop - p.y;
+    const rushWant = falling && _physics.vel.y < -4
+        ? Math.min(1, Math.max(0, (fallen - FALL_RUSH_FROM) / (FALL_RUSH_FULL - FALL_RUSH_FROM))) ** 0.8 : 0;
+    _rush += (rushWant - _rush) * (1 - Math.exp(-dt * (rushWant > _rush ? 6 : 14)));
+    _atmos?.audio?.setAir(_rush, Math.max(aloft, 0.7 * high));
+    // The biomes round the player, so their sounds are decoded before they are wanted.
+    _expectT -= dt;
+    if (_expectT <= 0 && _atmos?.climateModel) {
+        _expectT = 2;
+        const names = new Set();
+        for (const [dx, dz] of _expectAt) {
+            const c = _atmos.climateModel.at(p.x + dx, p.y, p.z + dz, _climateTmp);
+            if (c.biome) names.add(c.biome);
+            if (c.family && c.family !== c.biome) names.add(c.family);
+        }
+        for (const n in _atmos.climate.blend) { names.add(n); names.add(_atmos.climate.families[n] ?? n); }
+        _sounds.expect(names);
     }
     _sounds.tick(dt, {
         x: p.x, y: p.y, z: p.z, eyeY: CAMERA_HEIGHT, yaw,
         speed: Math.hypot(_physics.vel.x, _physics.vel.z), vy: _physics.vel.y,
         onGround: result.onGround, inWater: result.inWater,
-        headInWater: _blockReg.isLiquid(worldState.getBlock(fx, Math.floor(eye), fz)),
-        silent: _gameMode === 'SPECTATOR' || _physics.flying, sneaking,
+        headInWater: _eyeUnderWater(),
+        silent: flying, sneaking,
         ground: ground > 0 ? _blockReg.get(ground) : null,
         skyLight: _skyBrightnessAt(p.x, eye, p.z), sun: _atmos?.state.sunHeight ?? 1,
         rain: _atmos?.rainHere ?? 0, nearWater: _nearWater, paused: _paused,
+        flowing: _running.flowing, falls: _running.falls, fire: _fireNear,
+        aloft: flying || !result.onGround ? aloft : 0,
+        biome: _atmos?.climate?.biome ?? null,
+        family: _atmos?.climate?.family ?? null,
+        blend: _atmos?.climate?.blend ?? null,
+        families: _atmos?.climate?.families ?? null,
     });
 }
 

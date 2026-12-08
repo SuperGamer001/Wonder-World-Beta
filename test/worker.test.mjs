@@ -227,13 +227,17 @@ for (const smooth of [false, true]) {
 
 // Generation through the worker matches the generator it was told to use.
 const { LegacyWorldGen } = await import('../src/scripts/workers/legacy/LegacyTerrainGenerator.js');
-for (const worldGen of [2, undefined]) {
+const { TerrainGenerator: TerrainGeneratorV2 } = await import('../src/scripts/workers/legacy/v2/TerrainGenerator.js');
+const { biomesOf } = await import('../src/scripts/workers/Biomes.js');
+const { WORLD_GEN } = await import('../src/scripts/workers/TerrainGenerator.js');
+for (const worldGen of [WORLD_GEN, 3, 2, undefined]) {
     const label = worldGen ? `worldGen ${worldGen}` : 'a world from before worldGen';
     send({ type: 'init', seed: SEED, blockRegistry: reg.serialize(), biomes, terrain, blockFaceMap: faceMap,
            terrainStyle: 'blocky', worldGen });
     const g = send({ type: 'generateChunk', taskId: 3, cx: 3, cz: -4 });
-    const v2 = worldGen ? new TerrainGenerator(SEED, reg, biomes, terrain).generate(3, -4)
-                        : new LegacyWorldGen(SEED, reg).generate(3, -4);
+    const v2 = worldGen >= 3 ? new TerrainGenerator(SEED, reg, biomes, terrain, null, worldGen).generate(3, -4)
+             : worldGen === 2 ? new TerrainGeneratorV2(SEED, reg, biomesOf(biomes, 2), terrain).generate(3, -4)
+             : new LegacyWorldGen(SEED, reg).generate(3, -4);
     const adopted = new ChunkData(3, -4);
     adopted.adoptCompressed(g.palette, g.indices, g.minY, g.maxY);
     check(`${label}: generateChunk reply matches its generator`,
@@ -270,7 +274,7 @@ for (const worldGen of [2, undefined]) {
     // The current generator samples a far tile as a lattice (farGrid). At step
     // 1 that must be the chunks' own geography, column for column; coarser, it
     // measures gradients across the lattice, so it is close rather than exact.
-    if (worldGen) {
+    if (worldGen === WORLD_GEN) {
         // Where a tile draws its trees as shapes (steps 4 and 8) its ground is
         // the bare ground; elsewhere a forest's canopy is part of the surface.
         const G = new TerrainGenerator(SEED, reg, biomes, terrain), s = {};
@@ -312,7 +316,7 @@ for (const worldGen of [2, undefined]) {
                 if (!cols.has(key)) cols.set(key, G.generate(cx, cz));
                 return cols.get(key)[(wx & 15) + (wy - WORLD_MIN_Y) * CHUNK_SIZE + (wz & 15) * CHUNK_SIZE * CHUNK_SIZE_Y];
             };
-            const woody = new Set(reg.serialize().filter(d => /LOG|WOOD$|LEAVES|CACTUS|MUSHROOM|MOSSY|ANDESITE|PLANKS/.test(d.name)).map(d => d.id));
+            const woody = new Set(reg.serialize().filter(d => /LOG|WOOD$|BRANCH|LEAVES|FRONDS|CACTUS|MUSHROOM|MOSSY|ANDESITE|GRANITE|SANDSTONE|SCORIA|LIMESTONE|RED_EARTH|TRAVERTINE|SULFUR|PLANKS/.test(d.name)).map(d => d.id));
             // Each shape's foot, from its first vertex and the offset in its spare bytes.
             let feet = 0, onTree = 0;
             const seen = new Set();
@@ -324,7 +328,7 @@ for (const worldGen of [2, undefined]) {
                 feet++;
                 const y0 = Math.floor(t.positions[v * 3 + 1]);
                 let hit = false;
-                for (let y = y0 - 8; y <= y0 + 24 && !hit; y++) if (y > WORLD_MIN_Y && y < 319 && woody.has(at(fx, y, fz))) hit = true;
+                for (let y = y0 - 8; y <= y0 + 24 && !hit; y++) if (y > WORLD_MIN_Y && y < WORLD_MIN_Y + CHUNK_SIZE_Y && woody.has(at(fx, y, fz))) hit = true;
                 if (hit) onTree++;
             }
             check(`${label}: … standing where the chunks have them`, feet >= 10 && onTree / feet >= 0.9,

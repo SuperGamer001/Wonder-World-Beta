@@ -1,0 +1,74 @@
+{
+  "name": "BLACK_SAND_BEACH",
+  "slot": 48,
+  "since": 5,
+  "category": "beach",
+  "priority": 3,
+  "temperature": 0.5,
+  "humidity": 0.5,
+  "mapColor": "#2c2a2c",
+  "select": {
+    "temperature": [
+      0.2,
+      1.2
+    ],
+    "humidity": [
+      -1,
+      2
+    ],
+    "slope": [
+      0,
+      0.95
+    ]
+  },
+  "require": {
+    "weirdness": [
+      1.1,
+      10
+    ]
+  },
+  "surface": {
+    "top": "BLACK_SAND",
+    "layers": [
+      {
+        "block": "BLACK_SAND",
+        "depth": 3
+      }
+    ],
+    "stone": "ANDESITE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SCORIA",
+      "layers": [
+        {
+          "block": "SCORIA",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "BLACK_SAND",
+      "layers": [
+        {
+          "block": "BLACK_SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "GRAVEL",
+        "scale": 8,
+        "threshold": 0.72
+      }
+    ]
+  },
+  "structures": {
+    "scoria_boulder": {
+      "frequency": 0.0012
+    }
+  },
+  "weather": {
+    "precipitation": 1
+  }
+}

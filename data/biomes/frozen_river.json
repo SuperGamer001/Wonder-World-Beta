@@ -1,5 +1,6 @@
 {
   "name": "FROZEN_RIVER",
+  "slot": 9,
   "category": "river",
   "temperature": 0.05,
   "humidity": 0.5,

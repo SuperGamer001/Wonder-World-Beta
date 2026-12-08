@@ -1,0 +1,20 @@
+{
+  "id": 1205,
+  "name": "LOOSE_WATER_6",
+  "terrainType": "solid",
+  "transparent": true,
+  "liquid": true,
+  "noCollision": true,
+  "color": [
+    0.1,
+    0.4,
+    0.8
+  ],
+  "hardness": 0,
+  "drops": null,
+  "render": "translucent",
+  "texture": "Water.png",
+  "variant": true,
+  "fluid": 6,
+  "loose": 6
+}

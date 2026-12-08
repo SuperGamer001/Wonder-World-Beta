@@ -1,0 +1,14 @@
+{
+  "id": "stick__acacia_branch_1",
+  "station": "hand",
+  "result": {
+    "itemId": "stick",
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "itemId": "acacia_branch_1",
+      "count": 1
+    }
+  ]
+}

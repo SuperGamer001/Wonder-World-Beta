@@ -1,0 +1,72 @@
+{
+  "name": "GIBBER_PLAINS",
+  "slot": 94,
+  "since": 5,
+  "variantOf": "OUTBACK",
+  "category": "land",
+  "temperature": 0.88,
+  "humidity": 0.19,
+  "mapColor": "#a46a4a",
+  "surface": {
+    "top": "RED_EARTH",
+    "layers": [
+      {
+        "block": "RED_EARTH",
+        "depth": 3
+      },
+      {
+        "block": "RED_SANDSTONE",
+        "depth": 4
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "RED_SANDSTONE",
+      "layers": [
+        {
+          "block": "RED_SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "RED_SAND",
+      "layers": [
+        {
+          "block": "RED_SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "GRAVEL",
+        "scale": 9,
+        "threshold": 0.1
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 10,
+        "threshold": 0.3
+      },
+      {
+        "block": "RED_SAND",
+        "scale": 16,
+        "threshold": 0.6
+      }
+    ]
+  },
+  "structures": {
+    "termite_mound": {
+      "frequency": 0.0008
+    },
+    "sandstone_boulder": {
+      "frequency": 0.0012
+    }
+  },
+  "weather": {
+    "precipitation": 0.25,
+    "dusty": 2
+  }
+}

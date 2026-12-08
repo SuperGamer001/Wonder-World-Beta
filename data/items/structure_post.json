@@ -1,0 +1,8 @@
+{
+  "id": "structure_post",
+  "name": "Structure Post",
+  "type": "resource",
+  "weight": 3,
+  "maxStack": 16,
+  "category": "Tools"
+}

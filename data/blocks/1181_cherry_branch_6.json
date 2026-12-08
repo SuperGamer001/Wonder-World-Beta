@@ -1,0 +1,30 @@
+{
+  "id": 1181,
+  "name": "CHERRY_BRANCH_6",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 6
+  },
+  "textures": {
+    "top": "Cherry_Log_Top.png",
+    "side": "Cherry_Log.png",
+    "bottom": "Cherry_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.38,
+    0.22,
+    0.2
+  ],
+  "hardness": 1.8,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "cherry_branch_6",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

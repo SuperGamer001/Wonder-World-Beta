@@ -27,8 +27,13 @@
  * the CPU at every upload.
  */
 
-/** uv is stored × this. 448 (the world height) × 128 still fits 16 bits; 1/128 of a block is 1/8 of a texel at 16 px. */
-export const UV_SCALE = 128;
+/**
+ * uv is stored × this. The world's height (640, and a few tiles more for the
+ * textures of smooth slopes, which start two up) × 96 still fits 16 bits.
+ * 96 is 3 × 32: every texel edge of a 32-pixel texture is exact, and 1/96 of
+ * a block is a third of a texel. (It was 128 while the world was 448 tall.)
+ */
+export const UV_SCALE = 96;
 
 /** The tint's layer byte for a face with no texture. Layers 0 … 254 are addressable. */
 export const NO_LAYER = 255;

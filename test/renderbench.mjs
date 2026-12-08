@@ -164,6 +164,7 @@ if (process.env.BENCH_UNMIN) {
 // A new data folder has no player yet, and the game would stop to ask for a
 // name (src/players.js). This run is not about that: say who is playing.
 process.env.WW_RELEASE_NOTES = 'none';      // no notes file: "What is New" does not come up over this run
+process.env.WW_SPLASH = '0';                  // no "Press any button to Play" first: straight to the title
 await fetch(`${base}/api/profiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Tester' }) });
 await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playerName: 'Tester' }) });
 await send('Page.navigate', { url: `${base}/game.html` });
@@ -490,7 +491,7 @@ for (const w of want) {
 
 // Noon, sunny, spectator (free flight, no physics pulling the camera around).
 await dispatch('setGameMode', { gameMode: 'SPECTATOR' });
-await dispatch('setAtmosphere', { hours: 12, weather: 'sunny', immediate: true, daylightCycle: false });
+await dispatch('setAtmosphere', { hours: 12, weather: 'sunny', immediate: true, weatherCycle: false, daylightCycle: false });
 
 // Look out over the land from a little above the spawn surface.
 const spawnY = await evalJs(`(async () => {
@@ -511,12 +512,12 @@ for (const [name, preset] of Object.entries(PRESETS)) {
 
 if (run('storm')) {
     await dispatch('applySettings', PRESETS.pro);
-    await dispatch('setAtmosphere', { hours: 16, weather: 'thunderstorm', immediate: true });
+    await dispatch('setAtmosphere', { hours: 16, weather: 'thunderstorm', immediate: true, weatherCycle: false });
     await settle();
     await sleep(1500);
     results.storm = await measure(5000);
     report('pro-thunderstorm', results.storm);
-    await dispatch('setAtmosphere', { hours: 12, weather: 'sunny', immediate: true });
+    await dispatch('setAtmosphere', { hours: 12, weather: 'sunny', immediate: true, weatherCycle: false });
 }
 
 // Mobs: twenty of them standing round the camera at the Normal preset — every

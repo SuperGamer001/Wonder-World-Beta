@@ -1,5 +1,6 @@
 {
   "name": "TUNDRA",
+  "slot": 25,
   "category": "land",
   "temperature": 0.22,
   "humidity": 0.2,

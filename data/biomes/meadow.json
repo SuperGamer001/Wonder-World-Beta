@@ -1,5 +1,6 @@
 {
   "name": "MEADOW",
+  "slot": 11,
   "category": "land",
   "temperature": 0.45,
   "humidity": 0.55,
@@ -71,6 +72,9 @@
     },
     "boulder": {
       "frequency": 0.0002
+    },
+    "cherry_tree": {
+      "frequency": 0.0009
     }
   }
 }

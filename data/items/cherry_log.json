@@ -1,0 +1,10 @@
+{
+  "id": "cherry_log",
+  "name": "Cherry Wood",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "log",
+  "places": "CHERRY_WOOD"
+}

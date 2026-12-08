@@ -1,0 +1,21 @@
+{
+  "id": 1300,
+  "name": "SALT",
+  "terrainType": "mesh",
+  "color": [
+    0.93,
+    0.91,
+    0.87
+  ],
+  "hardness": 0.6,
+  "tool": "shovel",
+  "drops": [
+    {
+      "itemId": "salt",
+      "count": 1
+    }
+  ],
+  "texture": "Salt.png",
+  "blend": 34,
+  "sound": "gravel"
+}

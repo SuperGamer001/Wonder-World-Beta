@@ -1,5 +1,6 @@
 {
   "name": "WARM_OCEAN",
+  "slot": 27,
   "category": "ocean",
   "temperature": 0.85,
   "humidity": 1,

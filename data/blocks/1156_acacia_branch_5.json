@@ -1,0 +1,30 @@
+{
+  "id": 1156,
+  "name": "ACACIA_BRANCH_5",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 5
+  },
+  "textures": {
+    "top": "Acacia_Log_Top.png",
+    "side": "Acacia_Log.png",
+    "bottom": "Acacia_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.42,
+    0.38,
+    0.33
+  ],
+  "hardness": 1.55,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "acacia_branch_5",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

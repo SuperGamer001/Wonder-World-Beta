@@ -13,6 +13,15 @@
  *   pool.dispatch({ type: 'generateChunk', cx, cy, cz }, callback);
  */
 
+const SPARE_MOST = 96;     // buffers kept of each size: more than nine jobs' worth in flight at once
+
+/** The power of two at or above `bytes` (16 KB at least): the sizes takeBuffer hands out. */
+function _sizeClass(bytes) {
+    let s = 16384;
+    while (s < bytes) s *= 2;
+    return s;
+}
+
 export class WorkerPool {
     /**
      * @param {string|URL} workerUrl   — URL of the worker module entry point
@@ -29,6 +38,10 @@ export class WorkerPool {
         this._callbacks = new Map();   // taskId → callback
         this._workers   = [];          // { worker, busy, id }
         this._url       = workerUrl;
+        // Buffers the workers have given back (a reply's `recycle`), by size
+        // class — a power of two — for takeBuffer.
+        this._spare     = new Map();   // bytes → ArrayBuffer[]
+        this.recycled   = 0;           // buffers handed out again (diagnostics)
 
         for (let i = 0; i < n; i++) {
             const w = new Worker(workerUrl, { type: 'module' });
@@ -117,6 +130,31 @@ export class WorkerPool {
         this._flush();
     }
 
+    /**
+     * An ArrayBuffer of at least `bytes` for a job's payload, or null. A
+     * chunk snapshot (about 50–110 KB) used to be a fresh allocation every
+     * time, nine a mesh job, and garbage as soon as the worker had read it:
+     * the worker now hands its input buffers back with its reply (`recycle`),
+     * and they are used again. Allocating was ten times the cost of the copy.
+     */
+    takeBuffer(bytes) {
+        const list = this._spare.get(_sizeClass(bytes));
+        if (list?.length) { this.recycled++; return list.pop(); }
+        return new ArrayBuffer(_sizeClass(bytes));
+    }
+
+    /** Keep `buffers` for takeBuffer (a few dozen of each size at most). */
+    _keep(buffers) {
+        for (const b of buffers) {
+            if (!(b instanceof ArrayBuffer) || b.byteLength === 0) continue;
+            const size = b.byteLength;
+            if (size !== _sizeClass(size)) continue;               // not one of ours
+            let list = this._spare.get(size);
+            if (!list) this._spare.set(size, list = []);
+            if (list.length < SPARE_MOST) list.push(b);
+        }
+    }
+
     /** Cancel all pending (not yet started) tasks. */
     clearQueue() {
         for (const { taskId } of this._queue) this._callbacks.delete(taskId);
@@ -175,10 +213,11 @@ export class WorkerPool {
     }
 
     _onMessage(workerId, e) {
-        const { type, taskId, ...data } = e.data;
+        const { type, taskId, recycle, ...data } = e.data;
 
         // 'ready' is handled during init; skip stray messages
         if (type === 'ready') return;
+        if (recycle) this._keep(recycle);
 
         const entry = this._workers[workerId];
         entry.busy        = false;

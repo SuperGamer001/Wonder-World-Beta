@@ -18,7 +18,7 @@
 
 export const DAY_LENGTH     = 1200;   // real seconds per game day — 20 minutes, as in Minecraft
 export const SUNRISE_HOUR   = 6;
-export const MOON_CYCLE     = 8;      // days from one full moon to the next
+export const MOON_CYCLE     = 8;      // nights from one full moon to the next
 export const SUN_TILT       = 0.44;   // radians the sun's path leans toward +Z (south)
 export const START_HOUR     = 7.5;    // new worlds begin in the early morning
 
@@ -81,18 +81,36 @@ export function sunDirection(time, out = [0, 0, 0]) {
 }
 
 /**
- * Moon phase angle for a day number: π is full (the first night of a world, as
- * in Minecraft), 0 is new. Sky.js lights the moon's disc as a sphere with the
- * sun at this angle behind it, so the terminator is the real shape.
+ * Which night it is: a night runs from the evening of day `day` to the morning
+ * of the next, so the hours after midnight belong to the night before. The
+ * moon's phase goes by the night, and changes only at noon, while the moon is
+ * below the horizon (the user, 2026-12-07: "The Moon phases should only change
+ * based on the night"). It used to go by the day, which turns over at
+ * midnight: the moon changed shape half way through every night.
  */
-export function moonPhaseAngle(day) {
-    const p = ((day % MOON_CYCLE) + MOON_CYCLE) % MOON_CYCLE;
-    return Math.PI - p * (TAU / MOON_CYCLE);
+export function moonNight(day, time) {
+    return time < 0.5 ? day - 1 : day;
 }
 
-/** 0 (new) … 1 (full): the fraction of the disc that is lit. */
-export function moonIllumination(day) {
-    return (1 - Math.cos(moonPhaseAngle(day))) * 0.5;
+/**
+ * Moon phase angle for a night (`moonNight`): π is full, 0 (and 2π) new;
+ * between 0 and π it is waxing, between π and 2π waning. Sky.js lights the
+ * moon's disc as a sphere with the sun at this angle behind it, so the
+ * terminator is the real shape, on the side it should be. Every world goes
+ * through the same nights: the first a half moon, waxing (`FIRST_NIGHT_PHASE`),
+ * the second gibbous, the third full, and so round the cycle — a half moon
+ * waning on the fifth, a new moon on the seventh, a half moon again on the
+ * ninth.
+ */
+export const FIRST_NIGHT_PHASE = 2;   // the first night's place in the cycle (0 new, 4 full)
+export function moonPhaseAngle(night) {
+    const p = (((night + FIRST_NIGHT_PHASE) % MOON_CYCLE) + MOON_CYCLE) % MOON_CYCLE;
+    return p * (TAU / MOON_CYCLE);
+}
+
+/** 0 (new) … 1 (full): the fraction of the disc that is lit on a night. */
+export function moonIllumination(night) {
+    return (1 - Math.cos(moonPhaseAngle(night))) * 0.5;
 }
 
 /**
@@ -115,7 +133,7 @@ export function newSkyState() {
         sunColor: [1, 1, 1],
         glow:    [0, 0, 0],    // sunrise/sunset glow colour × strength
         stars: 0,              // 0 by day … 1 at full night
-        moonPhase: Math.PI,
+        moonPhase: Math.PI / 2,
         moonLight: 1,          // how much of the moon's disc is lit: 0 (new) … 1 (full)
         night: 0,              // 0 day … 1 night — for anything that wants a simple switch
     };
@@ -174,8 +192,9 @@ export class DayCycle {
         lerp3(out.ambient,  a.ambient, b.ambient, t);
         lerp3(out.sunColor, a.sun,     b.sun,     t);
 
-        out.moonPhase = moonPhaseAngle(this.day);
-        const m = moonIllumination(this.day);
+        const night = moonNight(this.day, this.time);
+        out.moonPhase = moonPhaseAngle(night);
+        const m = moonIllumination(night);
         out.moonLight = m;
 
         // The night is as light as the moon makes it (see NEW_MOON_LIGHT): from

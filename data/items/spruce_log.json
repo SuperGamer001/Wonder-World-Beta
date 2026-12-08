@@ -1,9 +1,10 @@
 {
   "id": "spruce_log",
-  "name": "Spruce Log",
+  "name": "Spruce Wood",
   "type": "resource",
   "weight": 1,
   "maxStack": 64,
   "category": "Natural",
-  "group": "log"
+  "group": "log",
+  "places": "SPRUCE_WOOD"
 }

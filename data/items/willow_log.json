@@ -1,0 +1,10 @@
+{
+  "id": "willow_log",
+  "name": "Willow Wood",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "log",
+  "places": "WILLOW_WOOD"
+}

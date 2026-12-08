@@ -1,5 +1,6 @@
 {
   "name": "STONY_PEAKS",
+  "slot": 21,
   "category": "land",
   "temperature": 0.35,
   "humidity": 0.4,

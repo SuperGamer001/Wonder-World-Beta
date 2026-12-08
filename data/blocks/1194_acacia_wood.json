@@ -1,0 +1,25 @@
+{
+  "id": 1194,
+  "name": "ACACIA_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.42,
+    0.38,
+    0.33
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "acacia_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Acacia_Log_Top.png",
+    "side": "Acacia_Log.png",
+    "bottom": "Acacia_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

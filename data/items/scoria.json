@@ -1,0 +1,8 @@
+{
+  "id": "scoria",
+  "name": "Scoria",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "icon": "data/textures/blocks/Scoria.png"
+}

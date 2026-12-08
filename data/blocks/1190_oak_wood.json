@@ -1,0 +1,25 @@
+{
+  "id": 1190,
+  "name": "OAK_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.45,
+    0.3,
+    0.15
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "wood_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Log_Top.png",
+    "side": "Log_Side.png",
+    "bottom": "Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

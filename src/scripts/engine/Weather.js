@@ -20,8 +20,12 @@
  * dust instead. Walking from one climate into another changes the precipitation
  * smoothly, because the form itself is an eased parameter.
  *
- * A fixed mode (World Settings → Weather) holds one type exactly as chosen,
- * with no localisation — pick Snow and it snows in the desert.
+ * A weather chosen by hand (World Settings → Weather, /weather: `set`) comes
+ * exactly as chosen, with no localisation — pick Snow and it snows in the
+ * desert — for as long as that weather lasts, and then the chain carries on
+ * from it (the user, 2026-12-05: "when we change the weather, it will change
+ * to that, but continue the Weather Cycle after the change"). With the
+ * Weather Cycle off (`cycle`) nothing moves on: what it is stays.
  *
  * Tornadoes are an event, not a sky state: a supercell sometimes spawns one.
  */
@@ -189,8 +193,9 @@ function rng(seed) {
 export class WeatherSystem {
     constructor(seed = 1) {
         this.rand     = rng(seed ^ 0x5eed);
-        this.mode     = 'dynamic';     // or a WEATHER id held fixed
-        this.current  = 'sunny';       // generic type (dynamic) or the fixed type
+        this.cycle    = true;          // the chain moves on by itself (World Settings → Weather Cycle)
+        this.forced   = false;         // `current` was chosen by hand: shown as chosen, until the chain moves on
+        this.current  = 'sunny';       // generic type, or the type chosen
         this.local    = 'sunny';       // what it actually is here, after localisation
         this.timer    = 600;           // seconds until the next dynamic change
         this.roll     = 0.5;           // per-event random: sleet vs freezing rain
@@ -214,19 +219,36 @@ export class WeatherSystem {
     get label() { return this.type.label; }
     get tornadoActive() { return this.local === 'tornado'; }
 
-    /** 'dynamic' or a WEATHER id. `immediate` snaps the parameters (world load). */
-    setMode(mode, immediate = false) {
-        if (mode !== 'dynamic' && !WEATHER[mode]) mode = 'dynamic';
-        this.mode = mode;
-        if (mode === 'dynamic') {
+    /**
+     * Change the weather to `id` now, just as chosen, for as long as that
+     * weather lasts; the chain then carries on from it (if `cycle`). 'dynamic'
+     * lets the land decide again (no longer as chosen). `immediate` snaps the
+     * parameters (world load, tests); otherwise it rolls in quickly.
+     */
+    set(id, immediate = false) {
+        if (id !== 'dynamic' && !WEATHER[id]) return;
+        if (id === 'dynamic') {
+            this.forced = false;
             this.current = GENERIC[this.current] ?? this.current;
-            this.timer = this._duration(this.current);
         } else {
-            this.current = mode;
-            this.local = mode;
+            this.forced = true;
+            this.current = this.local = id;
+            this.timer = this._duration(id);
         }
         if (immediate) this.P.set(WEATHER[this.local].target);
         else this._fast = 20;
+    }
+
+    /** World Settings → Weather Cycle: off, the weather stays as it is. */
+    setCycle(on) { this.cycle = !!on; }
+
+    /** What the weather is set to do: 'dynamic' (it changes), or the id it holds. */
+    get mode() { return this.cycle ? 'dynamic' : this.current; }
+
+    /** As before the Weather Cycle: hold one weather (cycle off), or 'dynamic' (cycle on, the land decides). */
+    setMode(mode, immediate = false) {
+        if (mode === 'dynamic') { this.cycle = true; this.set('dynamic', immediate); }
+        else if (WEATHER[mode]) { this.cycle = false; this.set(mode, immediate); }
     }
 
     _duration(id) {
@@ -236,11 +258,18 @@ export class WeatherSystem {
 
     /** Pick the next generic type from the chain, weighted by time and climate. */
     _next(hours, climate) {
-        const from = NEXT[this.current] ?? NEXT.sunny;
+        // (A weather chosen by hand may be one the chain only reaches by localising: go on from its generic type.)
+        const cur = GENERIC[this.current] ?? this.current;
+        const from = NEXT[cur] ?? NEXT.sunny;
         const aff = climate?.affinity ?? {};
         const w = { ...from };
-        if (FAIR.has(this.current) && aff.dusty > 0) w.dusty = (w.dusty ?? 0) + 3 * aff.dusty;
-        if ((FAIR.has(this.current) || this.current === 'cloudy') && aff.ashy > 0) w.ashy = (w.ashy ?? 0) + 1.5 * aff.ashy;
+        if (FAIR.has(cur) && aff.dusty > 0) w.dusty = (w.dusty ?? 0) + 3 * aff.dusty;
+        if ((FAIR.has(cur) || cur === 'cloudy') && aff.ashy > 0) w.ashy = (w.ashy ?? 0) + 1.5 * aff.ashy;
+        // A biome given to mist (a cloud forest, a heath) draws it in more often.
+        if ((FAIR.has(cur) || cur === 'cloudy') && aff.misty > 0) {
+            w.misty = (w.misty ?? 0) + 2 * aff.misty;
+            w.foggy = (w.foggy ?? 0) + aff.misty;
+        }
         const dawn = hours >= 3 && hours <= 9, midday = hours >= 11 && hours <= 17;
         const afternoon = hours >= 13 && hours <= 19;
         let total = 0;
@@ -256,7 +285,7 @@ export class WeatherSystem {
 
     /** The generic type as it is at this climate. */
     localise(id, climate) {
-        if (this.mode !== 'dynamic' || !climate) return id;
+        if (this.forced || !climate) return id;
         if (climate.temp < COLD_TEMP) return COLD_MAP[id] ?? id;
         if (climate.precipitation < DRY_PRECIP) return DRY_MAP[id] ?? id;
         if (climate.temp < MARGINAL_TEMP && (id === 'rain' || id === 'heavy_rain' || id === 'rain_lightning')) {
@@ -280,7 +309,7 @@ export class WeatherSystem {
 
         if (!paused) {
             this.time += dt;
-            if (this.mode === 'dynamic') {
+            if (this.cycle) {
                 // Fog burns off in the middle of the day.
                 const burn = FOGGY.has(this.current) && hours >= 10 && hours <= 17 ? 3 : 1;
                 this.timer -= dt * burn;
@@ -288,6 +317,7 @@ export class WeatherSystem {
                 if (this.timer <= 0) {
                     const prev = this.current;
                     this.current = this._next(hours, ctx.climate);
+                    this.forced = false;
                     this.timer = this._duration(this.current);
                     this.roll = this.rand();
                     this.windTarget += (this.rand() - 0.5) * 1.4;   // fronts shift the wind
@@ -301,7 +331,7 @@ export class WeatherSystem {
         this.local = this.localise(this.current, ctx.climate);
         const T = this.T;
         T.set(WEATHER[this.local].target);
-        if (this.mode === 'dynamic' && ctx.climate) {
+        if (!this.forced && ctx.climate) {
             T[PRECIP] *= Math.min(1, Math.max(0, ctx.climate.precipitation));
             // Thundersnow: a thunderstorm that turned to snow keeps some lightning.
             if (this.local !== this.current && ctx.climate.temp < COLD_TEMP) {
@@ -373,7 +403,7 @@ export class WeatherSystem {
 
     toJSON() {
         return {
-            mode: this.mode, current: this.current, timer: this.timer, roll: this.roll,
+            cycle: this.cycle, forced: this.forced, current: this.current, timer: this.timer, roll: this.roll,
             tornado: this.tornado, wet: this.wet, ice: this.ice,
             windAngle: this.windAngle, windTarget: this.windTarget, P: Array.from(this.P),
         };
@@ -382,6 +412,13 @@ export class WeatherSystem {
     fromJSON(o) {
         if (!o) return;
         if (WEATHER[o.current]) this.current = o.current;
+        if (typeof o.cycle === 'boolean') this.cycle = o.cycle;
+        if (typeof o.forced === 'boolean') this.forced = o.forced;
+        // Saved before the Weather Cycle: a weather held fixed (`mode`) is the cycle off, with that weather as chosen.
+        else if (typeof o.mode === 'string') {
+            this.forced = o.mode !== 'dynamic' && !!WEATHER[o.mode];
+            if (this.forced) { this.current = o.mode; this.cycle = false; }
+        }
         if (Number.isFinite(o.timer)) this.timer = o.timer;
         if (Number.isFinite(o.roll)) this.roll = o.roll;
         if (Number.isFinite(o.tornado)) this.tornado = o.tornado;

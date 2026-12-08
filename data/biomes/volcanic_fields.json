@@ -1,0 +1,88 @@
+{
+  "name": "VOLCANIC_FIELDS",
+  "slot": 36,
+  "since": 4,
+  "category": "land",
+  "priority": 5,
+  "temperature": 0.55,
+  "humidity": 0.3,
+  "mapColor": "#3b3434",
+  "require": {
+    "weirdness": [
+      1.6,
+      10
+    ],
+    "elevation": [
+      72,
+      400
+    ],
+    "temperature": [
+      0.15,
+      2
+    ]
+  },
+  "select": {
+    "temperature": [
+      -1,
+      2
+    ],
+    "humidity": [
+      -1,
+      2
+    ]
+  },
+  "surface": {
+    "top": "VOLCANIC_ASH",
+    "layers": [
+      {
+        "block": "VOLCANIC_ASH",
+        "depth": 2
+      },
+      {
+        "block": "SCORIA",
+        "depth": 4
+      }
+    ],
+    "stone": "ANDESITE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SCORIA",
+      "layers": [
+        {
+          "block": "SCORIA",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "SCORIA",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SCORIA",
+        "scale": 9,
+        "threshold": 0.45
+      },
+      {
+        "block": "GRAVEL",
+        "scale": 20,
+        "threshold": 0.66
+      }
+    ]
+  },
+  "structures": {
+    "scoria_boulder": {
+      "frequency": 0.002
+    }
+  },
+  "weather": {
+    "precipitation": 0.7,
+    "ashy": 1
+  }
+}

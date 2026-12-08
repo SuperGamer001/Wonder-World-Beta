@@ -1,0 +1,10 @@
+{
+  "id": "dark_oak_log",
+  "name": "Dark Oak Wood",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "log",
+  "places": "DARK_OAK_WOOD"
+}

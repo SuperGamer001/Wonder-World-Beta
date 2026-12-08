@@ -1,0 +1,9 @@
+{
+  "id": "jungle_branch_2",
+  "name": "Jungle Thin Branch",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

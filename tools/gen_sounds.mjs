@@ -1,6 +1,12 @@
-// Makes the game's sounds (data/sounds/blocks, entities, ambiant, ui).
+// Makes every one of the game's sounds (data/sounds/blocks, entities,
+// ambiant, ui), all but the music.
 //
-//   node tools/gen_sounds.mjs [name …] [--wav]          (npm run sounds)
+//   node tools/gen_sounds.mjs [name …] [--wav]  (npm run sounds)
+//
+// There are no recordings (the user, 2026-12-05: "Remove the sound recordings
+// (and the credits) and just use the synthesizer. Try to make all the sounds
+// as realistic as possible"; for a day, 12-04 to 12-05, many were CC0
+// recordings cut by a script).
 //
 // Nothing here is a recording, and nothing may sound like a machine either:
 // each sound is built the way the thing itself makes it, at 44.1 kHz, and kept
@@ -331,121 +337,252 @@ function inSpace(x, opts, mix, keep = false) {
 }
 
 // ── Ground and blocks ────────────────────────────────────────────────────────
+//
+// Made the way the thing itself makes its sound (the user, 2026-12-05: no
+// recordings, "make all the sounds as realistic as possible"):
+//
+//   • What is made of many small pieces — sand, gravel, snow, dry leaves, the
+//     crumbs of earth — is many small collisions. `shaker` is Perry Cook's
+//     PhISEM (physically informed stochastic event modelling): while the
+//     ground is pressed it has energy, collisions happen at random as often as
+//     that energy says, each adds a little sound that dies in a millisecond or
+//     two, and that sound is noise through the resonances of the pieces —
+//     retuned a little at every collision, since no grain is like the last.
+//     That is how gravel crunches and sand hushes without either being a
+//     recording or a note.
+//   • What is hard — rock, boards, glass — is struck: a pulse a fraction of a
+//     millisecond long (`snap`, which is what makes it sound hard: the old
+//     made set had none and every hard thing was a dull knock), the thing's
+//     own few notes dying in milliseconds (`ring`), and the weight behind it
+//     (`body`).
+//   • A foot is a heel and then the ball of the foot (`footEnergy`), and a
+//     shoe on hard ground slides a little as it comes down and pushes off
+//     (`scrape`: friction is stick and slip, not a steady hiss).
+//   • Each part is brought to its own level before they are added (`part`),
+//     so the balance is said in decibels and does not hang on how loud each
+//     generator happens to come out.
 
 /**
- * What each kind of ground does under a weight. `knock`: the weight landing
- * [Hz, level]. `hiss`: brushing or sliding [low Hz, high Hz, seconds, level].
- * `grit`: the grains. `modes`: what rings, if it is hard or hollow, and
- * `tone` how cleanly (see `ring`). `top`: nothing above this is kept, and
- * `level` scales how loud its files are — the soft grounds are both duller
- * and quieter than the hard ones.
+ * PhISEM: collisions at random while there is energy. `energy(t)`: 0 … 1 at
+ * `t` seconds; `rate`: collisions a second at full energy; `decay`: how fast
+ * each collision's sound dies (s); `res`: [[Hz, Q, level, spread], …] the
+ * resonances of the pieces, each retuned by `spread` (in octaves, roughly) at
+ * every collision; `size`: how hard a collision is, [least, most].
+ */
+function shaker(r, dur, { energy, rate, decay, res, size = [0.25, 1] }) {
+    const n = secs(dur), out = new Float32Array(n), kd = Math.exp(-1 / (decay * SR));
+    const F = res.map(([f, q]) => ({ c: coefs('bp', f, q), x1: 0, x2: 0, y1: 0, y2: 0 }));
+    let exc = 0;
+    for (let i = 0; i < n; i++) {
+        const e = energy(i / SR);
+        exc *= kd;
+        if (e > 0 && r() < rate * e / SR) {
+            exc += r.range(size[0], size[1]) * Math.sqrt(e);
+            for (let k = 0; k < res.length; k++) {
+                const [f, q, , spread = 0.3] = res[k];
+                F[k].c = coefs('bp', f * Math.exp(r.gauss() * spread * 0.69), q);
+            }
+        }
+        const x = (r() * 2 - 1) * exc;
+        let y = 0;
+        for (let k = 0; k < F.length; k++) {
+            const s = F[k], c = s.c;
+            const v = c[0] * x + c[1] * s.x1 + c[2] * s.x2 - c[3] * s.y1 - c[4] * s.y2;
+            s.x2 = s.x1; s.x1 = x; s.y2 = s.y1; s.y1 = v;
+            y += v * res[k][2];
+        }
+        out[i] = y;
+    }
+    return out;
+}
+/** Up in `a` seconds and dying with time constant `d`; 0 before 0. */
+const pulse = (t, a, d) => (t < 0 ? 0 : t < a ? t / a : Math.exp(-(t - a) / d));
+/** A foot: the heel's weight, then the ball of the foot `gap` later, pushing off; `hold`: how long each presses. */
+const footEnergy = (gap, toe, hold) => (t) => Math.min(1, pulse(t, 0.005, hold) + toe * pulse(t - gap, 0.014, hold * 1.4));
+/**
+ * The first instant of a hard thing striking a hard thing: noise a fraction
+ * of a millisecond long, brightest about `f`.
+ */
+function snap(r, f, width = 0.0004) {
+    const n = secs(width * 3), x = new Float32Array(secs(0.02));
+    for (let i = 0; i < n; i++) x[i] = (r() * 2 - 1) * Math.sin(Math.PI * i / n) ** 2;
+    return filt(filt(x, 'bp', f, 0.7), 'hp', f * 0.25);
+}
+/**
+ * A shoe or a tool sliding on something hard: friction sticks and slips, so
+ * it is noise in little uneven bursts, not a hiss. `env(t)` its strength.
+ */
+function scrape(r, dur, lo, hi, env) {
+    const n = secs(dur), x = band(white(n, r), lo, hi);
+    let g = 0, target = 0, next = 0;
+    for (let i = 0; i < n; i++) {
+        if (i >= next) { target = r() < 0.7 ? r.range(0.3, 1) : r.range(0, 0.15); next = i + secs(r.range(0.0008, 0.003)); }
+        g += (target - g) * 0.08;
+        x[i] *= g * env(i / SR);
+    }
+    return x;
+}
+/** The dull weight of something landing: low noise with no note in it, and a little of one (see `body`). */
+function weight(r, f, decay) {
+    const x = zeros(0.006 + decay * 8);
+    body(x, r, 0, f, decay, 1);
+    return x;
+}
+/** Things ringing (see `ring`), on their own. */
+function rung(r, modes, tone, dur = 0.4) {
+    const x = zeros(dur);
+    ring(x, 0, modes, 1, r, tone);
+    return x;
+}
+/** Add `x` into `out` at `at` seconds, brought to `dB` below a peak of 1 first. */
+function part(out, x, at, dB) {
+    const p = peak(x) || 1;
+    return add(out, x, at, db(dB) / p);
+}
+
+const WOOD_MODES = [[235, 0.04, 0.7], [388, 0.032, 0.6], [640, 0.022, 0.38], [1040, 0.013, 0.2], [1720, 0.007, 0.1]];
+/**
+ * What each kind of ground does. `top`: nothing much above it is kept;
+ * `level`: how loud its files are, against the others.
+ *   thud   [Hz, decay s, dB]   the weight coming down
+ *   grain  a shaker: what its pieces do under a foot (rate, decay, res) and dB
+ *   hold   how long a foot presses it (s): the grains go on that long
+ *   snap   [Hz, dB]  hard ground: the strike itself;  modes, tone: what rings
+ *   scrape [lo Hz, hi Hz, dB]  a sole sliding on it
+ *   swish  [lo Hz, hi Hz, dB]  blades brushing the foot (grass)
  *
- * What each is meant to be, so a change can be judged against it:
- *   grass   a soft press and a brush of blades; no grit to speak of
- *   dirt    a dull, dead thud and a little crumbling — nothing rings
- *   stone   a short hard "tock": a low clack with almost no ring, a scuff of
- *           grit after; struck with a tool, a clack and chips
- *   sand    a hush: the foot sinks, grains slide, and that is all
- *   gravel  stones turning over one another
- *   wood    a hollow knock, a board's few low notes dying in a twentieth of a second
- *   snow    a soft crump as it packs, with a low creak in it
+ * What each is meant to sound like, so a change can be judged against it:
+ *   grass   a soft press and blades brushing the shoe: "fff", and a little crackle
+ *   dirt    a dull, dead thud with crumbs giving way under it
+ *   stone   a short, hard "tk": the heel's strike on rock, a scuff of grit after
+ *   sand    a dry hush that crunches faintly: the foot sinking, grains sliding
+ *   gravel  a crunch: stones grinding over each other, rich and uneven
+ *   wood    a hollow knock: a board's few low notes, gone in a twentieth of a second
+ *   snow    a crump as it packs, squeaky, with a low weight in it
+ *   leaves  a crisp crackle of dry leaves
+ *   glass   a hard, bright tap with a little ring
  */
 const GROUND = {
-    grass:  { knock: [80, 0.55],  hiss: [450, 2000, 0.07, 0.26],  grit: { count: 5,  freq: [900, 2400],  decay: [0.001, 0.003],   gain: 0.05 }, top: 3000, level: 0.72 },
-    dirt:   { knock: [95, 0.9],   hiss: [140, 800, 0.05, 0.3],    grit: { count: 6,  freq: [350, 1300],  decay: [0.002, 0.007],   gain: 0.12 }, top: 2800 },
-    stone:  { knock: [170, 0.5],  hiss: [700, 2600, 0.014, 0.12], grit: { count: 3,  freq: [1200, 3000], decay: [0.001, 0.003],   gain: 0.07 }, top: 5500, tone: 0.75,
-              modes: [[410, 0.009, 0.6], [760, 0.007, 0.5], [1320, 0.005, 0.32], [2150, 0.0035, 0.16]] },
-    sand:   { knock: [72, 0.4],   hiss: [350, 1800, 0.1, 0.4],    grit: { count: 10, freq: [900, 2200],  decay: [0.0008, 0.002],  gain: 0.025 }, top: 2600, level: 0.68 },
-    gravel: { knock: [92, 0.45],  hiss: [700, 3200, 0.05, 0.2],   grit: { count: 34, freq: [900, 3400],  decay: [0.0016, 0.006],  gain: 0.2 },  top: 5000 },
-    wood:   { knock: [150, 0.35], hiss: [500, 1800, 0.01, 0.05],  grit: { count: 1,  freq: [1000, 2200], decay: [0.001, 0.003],   gain: 0.04 }, top: 5000, tone: 0.85,
-              modes: [[235, 0.04, 0.7], [388, 0.032, 0.6], [640, 0.022, 0.38], [1040, 0.013, 0.2], [1720, 0.007, 0.1]] },
-    snow:   { knock: [68, 0.45],  hiss: [250, 1400, 0.11, 0.4],   grit: { count: 14, freq: [450, 1500],  decay: [0.0012, 0.004],  gain: 0.05 }, top: 2400, level: 0.68, squeak: true },
-    leaves: { knock: [70, 0.15],  hiss: [900, 3600, 0.09, 0.3],   grit: { count: 22, freq: [1300, 4000], decay: [0.0006, 0.002],  gain: 0.1 },  top: 4200, level: 0.8 },
-    glass:  { knock: [165, 0.3],  hiss: [1800, 5000, 0.012, 0.1], grit: { count: 2,  freq: [2500, 5000], decay: [0.001, 0.002],   gain: 0.06 }, top: 6000, tone: 0.5,
-              modes: [[1730, 0.03, 0.45], [3240, 0.022, 0.3], [4650, 0.014, 0.18], [2480, 0.02, 0.2]] },
+    grass:  { top: 7500, level: 0.78, thud: [72, 0.03, -6], hold: 0.06, swish: [1300, 6000, -4],
+              grain: { rate: 1300, decay: 0.0011, res: [[2600, 1.6, 1, 0.4], [5200, 2, 0.5, 0.3], [1300, 1.4, 0.35, 0.3]], dB: -8 } },
+    dirt:   { top: 5500, thud: [86, 0.03, 0], hold: 0.05, scrape: [250, 1600, -14],
+              grain: { rate: 650, decay: 0.0022, res: [[700, 1.6, 1, 0.4], [1700, 1.8, 0.5, 0.4]], dB: -7 } },
+    stone:  { top: 9000, thud: [150, 0.008, -12], hold: 0.025, snap: [2600, 0], scrape: [1800, 6500, -11], tone: 0.4,
+              modes: [[1950, 0.004, 0.5], [3300, 0.003, 0.4], [5200, 0.002, 0.25], [820, 0.006, 0.35]],
+              grain: { rate: 450, decay: 0.0008, res: [[3200, 2, 1, 0.4], [5600, 2, 0.5, 0.3]], dB: -15 } },
+    sand:   { top: 8000, level: 0.82, thud: [62, 0.03, -11], hold: 0.08,
+              grain: { rate: 7000, decay: 0.0005, res: [[1500, 0.9, 1, 0.5], [3400, 1.1, 0.6, 0.4], [700, 1, 0.45, 0.3]], dB: 0 } },
+    gravel: { top: 8500, thud: [88, 0.025, -7], hold: 0.075,
+              grain: { rate: 2400, decay: 0.0018, res: [[1000, 2.4, 1, 0.5], [2300, 2.4, 0.7, 0.5], [4300, 2.2, 0.35, 0.4]], size: [0.1, 1], dB: 0 } },
+    wood:   { top: 8000, thud: [125, 0.018, -6], hold: 0.03, snap: [1900, -2], scrape: [700, 3500, -17], tone: 0.85, modes: WOOD_MODES,
+              grain: { rate: 120, decay: 0.002, res: [[1200, 2, 1, 0.3]], dB: -22 } },
+    snow:   { top: 6500, level: 0.8, thud: [60, 0.04, -7], hold: 0.1, squeak: true,
+              grain: { rate: 1100, decay: 0.0026, res: [[650, 3, 1, 0.25], [1450, 3.5, 0.8, 0.25], [2900, 3, 0.4, 0.25]], dB: 0 } },
+    leaves: { top: 8500, level: 0.85, thud: [68, 0.02, -12], hold: 0.09,
+              grain: { rate: 3800, decay: 0.0008, res: [[2300, 1.2, 1, 0.5], [4900, 1.5, 0.6, 0.4], [1100, 1, 0.3, 0.3]], dB: 0 } },
+    glass:  { top: 9500, thud: [160, 0.008, -12], hold: 0.02, snap: [4200, 0], tone: 0.5,
+              modes: [[1730, 0.03, 0.45], [3240, 0.022, 0.3], [4650, 0.014, 0.18], [2480, 0.02, 0.2]],
+              grain: { rate: 80, decay: 0.001, res: [[5000, 2, 1, 0.3]], dB: -22 } },
 };
+
+/**
+ * What a ground does when something meets it once: the weight, the strike,
+ * what rings, the pieces under it, a slide. `e`: the energy (a foot's, a
+ * tool's), `w`: how hard, `len`: how long to make room for.
+ */
+function meet(name, r, { e, w = 1, len = 0.5, hold = 1, k = 1, ringK = 1, grainK = 1 }) {
+    const g = GROUND[name], out = zeros(len);
+    part(out, weight(r, g.thud[0] * k, g.thud[1]), 0.003, g.thud[2] + 20 * Math.log10(w));
+    if (g.snap) part(out, snap(r, g.snap[0] * k * r.range(0.9, 1.1)), 0.003, g.snap[1] + 20 * Math.log10(w));
+    if (g.modes) part(out, rung(r, g.modes.map(([f, d, a]) => [f * k * r.range(0.97, 1.03), d * ringK, a]), g.tone), 0.003, -4 + 20 * Math.log10(w));
+    if (g.grain) {
+        const gr = shaker(r, len, { ...g.grain, rate: g.grain.rate * grainK, energy: e });
+        part(out, gr, 0, g.grain.dB + 20 * Math.log10(w));
+    }
+    if (g.scrape) part(out, scrape(r, Math.min(len, 0.2), g.scrape[0], g.scrape[1], (t) => pulse(t - 0.004, 0.01, 0.03 * hold)), 0, g.scrape[2] + 20 * Math.log10(w));
+    if (g.swish) {
+        const sw = shape(filt(white(secs(0.25), r), 'bp', (t) => lerp(g.swish[0], g.swish[1], Math.min(1, t / 0.12)), 0.9), (t) => pulse(t, 0.02, 0.05 * hold));
+        part(out, sw, 0, g.swish[2] + 20 * Math.log10(w));
+    }
+    // Snow packs with a squeak: a band of noise sliding up, as crystals grind.
+    if (g.squeak) {
+        const f0 = r.range(420, 600), d = r.range(0.12, 0.2);
+        const sq = shape(filt(white(secs(d), r), 'bp', (t) => f0 + 900 * t, 3), (t) => Math.sin(Math.PI * clamp(t / d, 0, 1)) ** 1.5);
+        part(out, sq, 0.015, -12 + 20 * Math.log10(w));
+    }
+    return out;
+}
 
 /** One foot coming down: the heel, then the ball of the foot a moment after. */
 function step(name, r) {
-    const g = GROUND[name], out = zeros(0.5), k = r.range(0.92, 1.08);
-    const gap = r.range(0.055, 0.085);
-    for (const [at, w] of [[0.004, 1], [0.004 + gap, r.range(0.5, 0.7)]]) {
-        body(out, r, at, g.knock[0] * k * (w < 1 ? 1.25 : 1), g.modes ? 0.012 : 0.022, g.knock[1] * w * (g.modes ? 0.5 : 0.6));
-        hiss(out, r, at, g.hiss[0], g.hiss[1], 0.008 + g.hiss[2] * 0.35, g.hiss[2], g.hiss[3] * w * 1.5);
-        grains(out, r, at + 0.004, { ...g.grit, count: Math.round(g.grit.count * w), spread: 0.02 + g.hiss[2] * 1.3, gain: g.grit.gain * w * 1.5 });
-        // A sole is soft: it sets a floor ringing far less than a tool does.
-        if (g.modes) ring(out, at, g.modes.map(([f, d, a]) => [f * k * r.range(0.97, 1.03), d * 0.8, a]), 0.3 * w, r, g.tone);
-    }
-    // Snow packs under the foot with a low creak: a band of noise sliding up a little.
-    if (g.squeak) {
-        const f0 = r.range(420, 560);
-        const sq = shape(filt(white(secs(0.18), r), 'bp', (t) => f0 + 700 * t, 2.2), (t) => Math.sin(Math.PI * clamp(t / 0.18, 0, 1)) ** 1.5);
-        add(out, sq, 0.012, 0.3);
+    const g = GROUND[name], gap = r.range(0.06, 0.1), k = r.range(0.92, 1.08);
+    const out = meet(name, r, { e: footEnergy(gap, r.range(0.45, 0.7), g.hold), k, len: 0.45, ringK: 0.8 });
+    // The ball of the foot on hard ground: a second, softer strike.
+    if (g.snap) {
+        part(out, snap(r, g.snap[0] * k * 1.15), gap, g.snap[1] - r.range(7, 10));
+        if (g.modes) part(out, rung(r, g.modes.map(([f, d, a]) => [f * k * 1.05, d * 0.7, a]), g.tone), gap, -12);
     }
     return [out];
 }
 
-/** A tool or a hand striking it, once. */
+/** A tool striking it once. */
 function hit(name, r) {
-    const g = GROUND[name], out = zeros(0.5), k = r.range(0.9, 1.1);
-    body(out, r, 0.003, g.knock[0] * 1.3 * k, g.modes ? 0.01 : 0.018, g.knock[1] * 0.8);
-    hiss(out, r, 0.003, g.hiss[0], g.hiss[1], 0.004, g.hiss[2] * 0.6, g.hiss[3] * 1.5);
-    grains(out, r, 0.006, { ...g.grit, count: Math.round(g.grit.count * 0.7) + 2, spread: 0.05 + g.hiss[2] * 0.6, gain: g.grit.gain * 1.7 });
-    if (g.modes) ring(out, 0.003, g.modes.map(([f, d, a]) => [f * k, d * 1.4, a]), 0.6, r, g.tone);
-    // Rock under a pick: the clack, and chips coming away after it.
+    const g = GROUND[name], k = r.range(0.9, 1.1);
+    const out = meet(name, r, { e: (t) => pulse(t, 0.002, g.hold * 0.6), w: 1, k: k * 1.15, len: 0.45, ringK: 1.5, hold: 0.6 });
+    // Rock under a pick: the steel rings a moment, and chips fly off it.
     if (name === 'stone') {
-        ring(out, 0.003, [[1180 * k, 0.012, 0.3], [1900 * k, 0.008, 0.2]], 0.5, r, 0.6);
-        grains(out, r, 0.02, { count: 6, spread: 0.12, freq: [900, 2600], decay: [0.0015, 0.005], gain: 0.09 });
+        part(out, rung(r, [[2450 * k, 0.03, 1], [4150 * k, 0.02, 0.6], [6350 * k, 0.012, 0.3]], 0.3), 0.003, -14);
+        part(out, shaker(r, 0.3, { energy: (t) => pulse(t - 0.01, 0.003, 0.05), rate: 900, decay: 0.0012, res: [[2600, 2, 1, 0.4], [4800, 2, 0.5, 0.3], [1300, 2, 0.4, 0.3]] }), 0, -9);
     }
     return [out];
 }
 
 /** It gives way: a crack, and what it was made of falling in. */
 function breakUp(name, r) {
-    const g = GROUND[name], out = zeros(0.9), k = r.range(0.92, 1.08);
-    body(out, r, 0.004, g.knock[0] * k, g.modes ? 0.016 : 0.026, g.knock[1] * 0.9);
-    hiss(out, r, 0.004, g.hiss[0], g.hiss[1], 0.005, g.hiss[2] * 1.2, g.hiss[3] * 1.8);
+    const g = GROUND[name], k = r.range(0.92, 1.08);
+    // What gives way goes on giving way for a while: more energy, for longer, than a step.
+    const e = (t) => Math.min(1, pulse(t, 0.003, 0.05) + 0.55 * pulse(t - 0.04, 0.03, 0.16));
+    const out = meet(name, r, { e, w: 1, k: k * 0.95, len: 0.9, ringK: 1.6, grainK: name === 'stone' ? 3 : 1.4 });
     if (name === 'glass') {
         // Shards: each rings on its own note, and they land over a third of a second.
-        for (let i = 0; i < 22; i++) {
-            const f = r.log(1500, 5500), t = 0.004 + 0.34 * r() ** 1.8;
-            ring(out, t, [[f, r.range(0.015, 0.07), 1], [f * 1.9, 0.01, 0.25]], r.range(0.05, 0.16), r);
+        for (let i = 0; i < 24; i++) {
+            const f = r.log(1500, 6500), t = 0.004 + 0.34 * r() ** 1.8;
+            part(out, rung(r, [[f, r.range(0.015, 0.07), 1], [f * 1.9, 0.01, 0.25]], 0.2, 0.3), t, -r.range(8, 20));
+            if (r() < 0.5) part(out, snap(r, f * 1.3), t, -r.range(12, 22));
         }
-        hiss(out, r, 0.003, 2000, 7000, 0.0015, 0.03, 0.4);
+    } else if (name === 'wood') {
+        // Wood splits: a few sharp cracks along the grain, then the pieces knocking together.
+        for (let i = 0; i < 5; i++) {
+            const t = 0.004 + 0.09 * r(), f = r.range(700, 1600);
+            part(out, snap(r, f * 1.5, 0.0006), t, -r.range(3, 9));
+            part(out, rung(r, [[f, 0.006, 1], [f * 2.3, 0.003, 0.4]], 0.6, 0.1), t, -r.range(8, 14));
+        }
+        for (let i = 0; i < 6; i++) {
+            const f = r.range(240, 620), t = 0.06 + 0.3 * r();
+            part(out, rung(r, [[f, 0.025, 1], [f * 1.7, 0.016, 0.5]], 0.85, 0.2), t, -r.range(9, 16));
+            part(out, snap(r, 1600), t, -r.range(14, 20));
+        }
     } else {
-        if (g.modes) ring(out, 0.004, g.modes.map(([f, d, a]) => [f * k * 0.9, d * 1.8, a]), 0.55, r, g.tone);
-        if (name === 'wood') {
-            // Wood splits: a few sharp cracks along the grain, then the pieces knocking together.
-            for (let i = 0; i < 4; i++) {
-                const t = 0.004 + 0.09 * r(), f = r.range(700, 1500);
-                ring(out, t, [[f, 0.006, 1], [f * 2.3, 0.003, 0.4]], r.range(0.15, 0.35), r, 0.6);
-            }
-            for (let i = 0; i < 5; i++) {
-                const f = r.range(240, 620);
-                ring(out, 0.05 + 0.28 * r(), [[f, 0.025, 1], [f * 1.7, 0.016, 0.5]], r.range(0.08, 0.2), r, 0.85);
-            }
-        } else {
-            const debris = { ...g.grit, count: Math.round(g.grit.count * 1.6) + 12, gain: g.grit.gain * 1.8 };
-            grains(out, r, 0.01, { ...debris, spread: 0.3, early: 1.3 });
-            // The pieces are heavier than grit: a few low knocks as they settle.
-            for (let i = 0; i < 4; i++) body(out, r, 0.03 + 0.2 * r(), g.knock[0] * r.range(1.2, 2.2), 0.01, g.knock[1] * r.range(0.12, 0.3));
-            // Rock comes apart in lumps that clack on one another.
-            if (name === 'stone') for (let i = 0; i < 5; i++) {
-                const f = r.range(500, 1500);
-                ring(out, 0.04 + 0.25 * r(), [[f, 0.007, 1], [f * 1.8, 0.004, 0.4]], r.range(0.1, 0.25), r, 0.7);
+        // The heavier pieces settle: a few low knocks, and on rock a clack as lumps meet.
+        for (let i = 0; i < 5; i++) {
+            const t = 0.04 + 0.28 * r();
+            part(out, weight(r, g.thud[0] * r.range(1.3, 2.4), 0.01), t, g.thud[2] - r.range(8, 14));
+            if (name === 'stone') {
+                const f = r.range(600, 1800);
+                part(out, snap(r, f * 2), t, -r.range(6, 12));
+                part(out, rung(r, [[f, 0.007, 1], [f * 1.8, 0.004, 0.4]], 0.7, 0.1), t, -r.range(10, 16));
             }
         }
+        // Grass tears up by its roots.
+        if (name === 'grass') part(out, scrape(r, 0.25, 900, 4500, (t) => pulse(t - 0.01, 0.03, 0.08)), 0, -6);
     }
     return [out];
 }
 
-/** Set down: one firm knock of the stuff, without the roll of a footstep. */
+/** Set down: one firm meeting, without the roll of a foot. */
 function place(name, r) {
-    const g = GROUND[name], out = zeros(0.4), k = r.range(0.9, 1.06);
-    body(out, r, 0.003, g.knock[0] * 0.85 * k, g.modes ? 0.014 : 0.024, g.knock[1] * 0.9);
-    hiss(out, r, 0.003, g.hiss[0], g.hiss[1], 0.005, g.hiss[2] * 0.5, g.hiss[3] * 1.1);
-    grains(out, r, 0.006, { ...g.grit, count: Math.round(g.grit.count * 0.4) + 1, spread: 0.04, gain: g.grit.gain * 1.3 });
-    if (g.modes) ring(out, 0.003, g.modes.map(([f, d, a]) => [f * k * 0.85, d * 1.2, a]), 0.5, r, g.tone);
+    const g = GROUND[name], k = r.range(0.9, 1.06);
+    const out = meet(name, r, { e: (t) => pulse(t, 0.003, g.hold * 0.8), w: 1, k: k * 0.88, len: 0.4, ringK: 1.2, hold: 0.7 });
     return [out];
 }
 
@@ -748,12 +885,15 @@ function chicken(r, kind, take) {
  * A Quiddle, without words. Idle: "hm", "hm?", "hm-hm", a small sigh. Hurt:
  * "ah!", "ow", "oof".
  */
-function person(r, kind, take) {
-    const k = r.range(0.92, 1.22), out = zeros(1);
-    const HUM = [[250, 80, 1], [1050, 180, 0.07], [2300, 300, 0.02]], AH = [[720, 120, 1], [1180, 140, 0.6], [2600, 260, 0.2]];
-    const UH = [[560, 110, 1], [1000, 130, 0.5], [2500, 260, 0.15]], OO = [[340, 90, 1], [820, 120, 0.5], [2300, 260, 0.08]];
-    const hum = (at, o, gain = 1) => add(out, voice(r, { jitter: 0.01, shimmer: 0.05, breath: 0.03, tilt: 2.5, formants: () => HUM, env: held(0.2, 0.45), ...o }), at, gain);
-    const cry = (at, o, gain = 1) => add(out, voice(r, { rough: 0.25, jitter: 0.03, shimmer: 0.12, breath: 0.2, tilt: 4, env: held(0.08, 0.5), ...o }), at, gain);
+function person(r, kind, take, woman = false) {
+    // A woman's voice: the larynx about an octave less a third higher, the throat a sixth shorter, more breath in it.
+    const k = r.range(0.92, 1.22) * (woman ? 1.72 : 1), out = zeros(1), fk = woman ? 1.17 : 1;
+    const F = (set) => set.map(([f, bw, a]) => [f * fk, bw * (woman ? 1.12 : 1), a]);
+    const HUM = F([[250, 80, 1], [1050, 180, 0.07], [2300, 300, 0.02]]), AH = F([[720, 120, 1], [1180, 140, 0.6], [2600, 260, 0.2]]);
+    const UH = F([[560, 110, 1], [1000, 130, 0.5], [2500, 260, 0.15]]), OO = F([[340, 90, 1], [820, 120, 0.5], [2300, 260, 0.08]]);
+    const air = woman ? 1.5 : 1;
+    const hum = (at, o, gain = 1) => add(out, voice(r, { jitter: 0.01, shimmer: 0.05, breath: 0.03 * air, tilt: 2.5, formants: () => HUM, env: held(0.2, 0.45), ...o }), at, gain);
+    const cry = (at, o, gain = 1) => add(out, voice(r, { rough: woman ? 0.15 : 0.25, jitter: 0.03, shimmer: 0.12, breath: 0.2 * air, tilt: 4, env: held(0.08, 0.5), ...o }), at, gain);
     if (kind === 'idle') {
         if (take === 1) hum(0.005, { dur: r.range(0.32, 0.45), f0: through(132 * k, 140 * k, 112 * k) });
         else if (take === 2) hum(0.005, { dur: r.range(0.34, 0.46), f0: through(118 * k, 122 * k, 168 * k) });
@@ -778,28 +918,12 @@ function person(r, kind, take) {
 
 // ── Things the player does ───────────────────────────────────────────────────
 
-function playerHurt(r, take) {
-    const out = person(r, 'hurt', take)[0], full = zeros(1);
-    add(full, out, 0.01, 0.9);
-    thump(full, 0.002, 95, 1.2, 0.035, 0.6);                 // the blow landing
-    hiss(full, r, 0.002, 300, 2000, 0.003, 0.03, 0.3);
+function playerHurt(r, take, woman = false) {
+    const out = person(r, 'hurt', take, woman)[0], full = zeros(1);
+    part(full, out, 0.01, 0);
+    part(full, weight(r, 95, 0.03), 0.002, -5);                // the blow landing
+    part(full, snap(r, 1300, 0.001), 0.002, -12);
     return [full];
-}
-function fall(r) {
-    const out = zeros(0.6);
-    thump(out, 0.003, 58, 1.5, 0.06, 1);
-    thump(out, 0.02, 110, 0.6, 0.03, 0.4);
-    hiss(out, r, 0.003, 200, 1600, 0.005, 0.06, 0.45);      // clothes and limbs
-    grains(out, r, 0.01, { count: 8, spread: 0.12, freq: [700, 2400], decay: [0.001, 0.004], gain: 0.1 });
-    return [out];
-}
-function eat(r) {
-    // One bite, heard from inside the head: a crunch with the top taken off it.
-    const out = zeros(0.4);
-    grains(out, r, 0.004, { count: 20, spread: 0.11, early: 1.2, freq: [500, 2600], decay: [0.001, 0.005], gain: 0.26 });
-    hiss(out, r, 0.004, 250, 1700, 0.012, 0.05, 0.35);
-    thump(out, 0.006, 130, 0.5, 0.02, 0.3);
-    return [out];
 }
 function pickup(r) {
     // A small thing caught in the hand and dropped in a pouch: cloth, and a soft pat.
@@ -814,13 +938,6 @@ function swing(r) {
     const n = secs(0.3), k = r.range(0.9, 1.1);
     const x = filt(white(n, r), 'bp', (t) => (420 + 1200 * Math.sin(Math.PI * clamp(t / 0.22, 0, 1)) ** 2) * k, 1.3);
     return [shape(x, (t) => Math.sin(Math.PI * clamp(t / 0.24, 0, 1)) ** 2)];
-}
-function punch(r) {
-    const out = zeros(0.4), k = r.range(0.9, 1.1);
-    thump(out, 0.002, 100 * k, 1.4, 0.032, 1);
-    hiss(out, r, 0.002, 400, 2800, 0.003, 0.022, 0.5);       // the slap of it
-    thump(out, 0.004, 190 * k, 0.8, 0.013, 0.35);
-    return [out];
 }
 function bowDraw(r) {
     // Wood and string taking the strain: creaks, closer together as it tightens.
@@ -1102,6 +1219,319 @@ function underwater(r) {
     return looped(st.map(c => filt(c, 'lp', 900)));
 }
 
+// ── The ambience of each kind of country ─────────────────────────────────────
+//
+// GameSounds plays these by the biome the player is in (BIOME_AMBIENCE there):
+// a jungle by day and by night, frogs in a swamp, cicadas in the dry heat, a
+// dry wind over sand and a cold one over snow, wind in the pines, gulls over a
+// shore, owls in a wood at night, the ground of a volcanic field rumbling —
+// and, wherever water runs, a stream or the roar of a fall. Kept as soft and
+// as far off as the birds are (see the notes above `birds`): nothing above a
+// few kilohertz to speak of, and everything heard through the air of a place.
+
+/** A wind that comes in gusts: noise through a band that opens with each gust. */
+function gusts(c, r, { lo, hi, rate, depth = 0.6, gain = 1 }) {
+    const x = pink(c.length, r), y = brown(c.length, r);
+    const a = r.range(0, TAU), b = r.range(0, TAU);
+    const g = (t) => clamp(0.5 + 0.35 * Math.sin(TAU * rate * t + a) + 0.25 * Math.sin(TAU * rate * 2.7 * t + b), 0, 1);
+    const w = filt(x, 'bp', (t) => lo + (hi - lo) * g(t), 0.7);
+    const body = filt(y, 'lp', (t) => 120 + 260 * g(t));
+    for (let i = 0; i < c.length; i++) {
+        const t = i / SR, e = 1 - depth + depth * g(t);
+        c[i] += (w[i] * 0.9 + body[i] * 0.5) * e * gain;
+    }
+}
+
+/** A call made of notes: [[seconds, f(u), level, sharp]] one after another, through `cut`. */
+function phrase(r, notes, cut = 3200, buzz = 0) {
+    let len = 0.1;
+    for (const [d] of notes) len += d + 0.05;
+    const out = zeros(len);
+    let t = 0;
+    for (const [d, f, g, sharp = 1.6, gap = 0.05] of notes) {
+        const w = whistle(r, d, f, { sharp, vib: buzz ? 0.02 : 0.006, vibHz: buzz || 20 });
+        add(out, w, t, g);
+        t += d + gap;
+    }
+    return filt(out, 'lp', cut, 0.6);
+}
+
+function jungle(r) {
+    const len = 16, st = stereo(len + 2);
+    // The air itself hums: insects everywhere, a soft drone with a shimmer in it.
+    st.forEach((c, e) => {
+        const hum = filt(pink(c.length, r), 'bp', 2600, 1.2);
+        const lowHum = filt(pink(c.length, r), 'bp', 900, 1.5);
+        const ph = r.range(0, TAU);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR;
+            c[i] += hum[i] * 0.035 * (0.7 + 0.3 * Math.sin(TAU * 0.13 * t + ph + e)) * (0.8 + 0.2 * Math.sin(TAU * 47 * t))
+                  + lowHum[i] * 0.02;
+        }
+    });
+    // Calls: a whooping bird, a falling trill, a knocking one, all a good way off.
+    for (let t = r.range(0, 1.5); t < len - 1.5; t += r.range(1.2, 3.4)) {
+        const kind = r.pick(['whoop', 'trill', 'knock', 'whoop', 'chatter']);
+        let call;
+        if (kind === 'whoop') {
+            const f = r.range(700, 1100);
+            call = phrase(r, [[0.22, (u) => f * (1 + 0.5 * u), 1, 1.3, 0.12], [0.26, (u) => f * 1.4 * (1 + 0.35 * u), 0.9, 1.3]], 2400);
+        } else if (kind === 'trill') {
+            const f = r.range(1600, 2400), notes = [];
+            for (let k = 0; k < 9; k++) notes.push([0.05, () => f * (1 - k * 0.05), 0.8 - k * 0.05, 2, 0.025]);
+            call = phrase(r, notes, 3000);
+        } else if (kind === 'knock') {
+            call = zeros(0.6);
+            for (let k = 0; k < 4; k++) ring(call, k * 0.11, [[r.range(500, 700), 0.02, 1]], 0.5, r, 1);
+            call = filt(call, 'lp', 1800);
+        } else {
+            const f = r.range(1300, 1900), notes = [];
+            for (let k = 0; k < 5; k++) notes.push([0.07, (u) => f * (1 + 0.2 * Math.sin(Math.PI * u)), 0.7, 1.5, 0.04]);
+            call = phrase(r, notes, 2800, 30);
+        }
+        placeAt(st, call, t, r.range(-0.9, 0.9), r.range(0.04, 0.1));
+    }
+    // Water dripping off leaves.
+    for (let t = r.range(0, 1); t < len; t += r.range(0.6, 2.2)) {
+        const d = zeros(0.15);
+        bubble(d, 0, r.log(700, 1500), r.range(0.03, 0.06), 1);
+        placeAt(st, d, t, r.range(-1, 1), r.range(0.01, 0.03));
+    }
+    return looped(wetStereo(st, { t60: 1.6, damp: 0.65 }, 1.1), 2);
+}
+
+/** One frog's call: a pulse train through the throat's note. */
+function croak(r, { f, pulses, rate, dur, rough = 0.3 }) {
+    const out = zeros(dur + 0.05), n = out.length;
+    for (let p = 0; p < pulses; p++) {
+        const at = p / rate, m = secs(Math.min(0.9 / rate, dur - at));
+        if (m <= 0) break;
+        const o = Math.round(at * SR);
+        let ph = r() * TAU;
+        for (let i = 0; i < m && i + o < n; i++) {
+            const t = i / m;
+            ph += TAU * f * (1 + 0.05 * (1 - t)) / SR;
+            const v = Math.sin(ph) + rough * Math.sin(2 * ph + 0.5) + rough * 0.5 * Math.sin(3 * ph);
+            out[i + o] += v * Math.sin(Math.PI * t) ** 1.5;
+        }
+    }
+    return filt(out, 'lp', f * 4, 0.7);
+}
+
+function jungleNight(r) {
+    const len = 14, st = stereo(len + 2);
+    // A chorus of tree frogs and insects that never stops.
+    for (let k = 0; k < 7; k++) {
+        const f = r.range(1100, 2200), every = r.range(0.35, 0.9), pan = r.range(-0.95, 0.95), near = r.range(0.2, 0.8);
+        const call = croak(r, { f, pulses: Math.round(r.range(2, 4)), rate: r.range(18, 30), dur: 0.14, rough: 0.15 });
+        for (let t = r.range(0, every); t < len + 1; t += every * r.range(0.9, 1.1)) {
+            if (r() < 0.12) { t += every * r.range(1, 4); continue; }
+            placeAt(st, call, t, pan, 0.05 * near);
+        }
+    }
+    st.forEach((c) => add(c, filt(pink(c.length, r), 'bp', 3000, 1.4), 0, 0.03));
+    // Now and then something large calls far off: a low hoot.
+    for (let t = r.range(1, 4); t < len - 1; t += r.range(4, 7)) {
+        const f = r.range(300, 380);
+        placeAt(st, phrase(r, [[0.3, (u) => f * (1 - 0.06 * u), 1, 1.2, 0.15], [0.35, (u) => f * 0.94 * (1 - 0.06 * u), 0.8, 1.2]], 900), t, r.range(-0.8, 0.8), 0.05);
+    }
+    return looped(wetStereo(st, { t60: 1.4, damp: 0.7 }, 1.0), 2);
+}
+
+function frogs(r) {
+    const len = 14, st = stereo(len + 2);
+    // Big frogs: a low, rough call, slow.
+    for (let k = 0; k < 3; k++) {
+        const f = r.range(130, 210), pan = r.range(-0.9, 0.9), near = r.range(0.4, 1);
+        for (let t = r.range(0, 3); t < len; t += r.range(2.5, 5.5)) {
+            const call = croak(r, { f, pulses: Math.round(r.range(6, 10)), rate: r.range(14, 22), dur: r.range(0.4, 0.6), rough: 0.6 });
+            placeAt(st, call, t, pan, 0.12 * near);
+        }
+    }
+    // Small ones: peeps all round, each in its own time.
+    for (let k = 0; k < 6; k++) {
+        const f = r.range(1800, 2600), every = r.range(0.6, 1.4), pan = r.range(-1, 1), near = r.range(0.15, 0.6);
+        const peep = phrase(r, [[0.07, (u) => f * (0.9 + 0.15 * u), 1, 1.8]], 3200);
+        for (let t = r.range(0, every); t < len + 1; t += every * r.range(0.85, 1.15)) placeAt(st, peep, t, pan, 0.04 * near);
+    }
+    // Something drops into the water.
+    for (let t = r.range(2, 6); t < len - 1; t += r.range(4, 8)) {
+        const d = zeros(0.3);
+        bubble(d, 0, r.log(300, 600), 0.08, 1);
+        hiss(d, r, 0, 300, 1800, 0.003, 0.03, 0.3);
+        placeAt(st, d, t, r.range(-0.8, 0.8), 0.04);
+    }
+    return looped(wetStereo(st, { t60: 1.2, damp: 0.7 }, 0.9), 2);
+}
+
+function cicadas(r) {
+    const len = 16, st = stereo(len + 2);
+    // Each cicada swells, holds and dies away; several, a long way apart, out of step.
+    for (let k = 0; k < 5; k++) {
+        const pan = r.range(-0.95, 0.95), near = r.range(0.25, 0.9), f = r.range(3000, 3900), am = r.range(110, 190);
+        for (let t = r.range(0, 6); t < len; t += r.range(5, 11)) {
+            const dur = r.range(3, 6), x = filt(white(secs(dur), r), 'bp', f, 3.5);
+            shape(x, (u) => smooth(u / 0.8) * smooth((dur - u) / 1.5) * (0.55 + 0.45 * Math.sin(TAU * am * u)) ** 2);
+            placeAt(st, filt(x, 'lp', 4200, 0.6), t, pan, 0.22 * near);
+        }
+    }
+    st.forEach((c) => add(c, filt(pink(c.length, r), 'lp', 500), 0, 0.01));      // a breath of hot air under them
+    return looped(wetStereo(st, { t60: 0.9, damp: 0.75 }, 0.6), 2);
+}
+
+function desertWind(r) {
+    const len = 16, st = stereo(len + 2);
+    st.forEach((c) => gusts(c, r, { lo: 220, hi: 900, rate: 0.07, depth: 0.7, gain: 0.8 }));
+    // Sand on the wind: a fine hiss that rises with the gusts.
+    st.forEach((c, e) => {
+        const s = filt(white(c.length, r), 'bp', 2400, 0.8), ph = r.range(0, TAU);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR, g = Math.max(0, Math.sin(TAU * 0.07 * t + ph + e * 0.4)) ** 3;
+            c[i] += s[i] * 0.02 * g;
+        }
+    });
+    return looped(st, 2);
+}
+
+function coldWind(r) {
+    const len = 16, st = stereo(len + 2);
+    st.forEach((c) => gusts(c, r, { lo: 300, hi: 1300, rate: 0.09, depth: 0.65, gain: 0.75 }));
+    // It whistles round the rocks: a hollow note that wanders and comes and goes.
+    st.forEach((c, e) => {
+        const ph = r.range(0, TAU), x = white(c.length, r);
+        const w = filt(x, 'bp', (t) => 620 + 160 * Math.sin(TAU * 0.11 * t + ph) + 70 * Math.sin(TAU * 0.37 * t), 14);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR, g = Math.max(0, Math.sin(TAU * 0.06 * t + ph + e)) ** 2;
+            c[i] += w[i] * 0.5 * g;
+        }
+    });
+    return looped(st, 2);
+}
+
+function pines(r) {
+    const len = 16, st = stereo(len + 2);
+    // Wind through needles: a soft, even rush that swells and sighs away.
+    st.forEach((c, e) => {
+        const x = filt(band(pink(c.length, r), 280, 2600), 'peak', 900, 0.8, 4), ph = r.range(0, TAU);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR, g = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(TAU * 0.075 * t + ph + e * 0.5)) ** 2;
+            c[i] += x[i] * 0.8 * g;
+        }
+    });
+    // A trunk creaks as it sways.
+    for (let t = r.range(2, 5); t < len - 1; t += r.range(5, 9)) {
+        const d = zeros(1);
+        creak(d, r, 0, r.range(0.4, 0.8), r.range(30, 45), r.range(18, 28), [[160, 0.04, 1], [260, 0.03, 0.5]], 0.5);
+        placeAt(st, filt(d, 'lp', 1200), t, r.range(-0.8, 0.8), 0.05);
+    }
+    return looped(wetStereo(st, { t60: 1.5, damp: 0.7 }, 0.5), 2);
+}
+
+function gulls(r) {
+    const len = 16, st = stereo(len + 2);
+    st.forEach((c) => gusts(c, r, { lo: 260, hi: 800, rate: 0.08, depth: 0.5, gain: 0.25 }));
+    // Gulls far out over the water: a falling cry, often two or three together.
+    for (let t = r.range(0.5, 2); t < len - 1.5; t += r.range(1.8, 4.5)) {
+        const pan = r.range(-0.95, 0.95), near = r.range(0.3, 1), f = r.range(1500, 2000);
+        const n = Math.round(r.range(1, 3)), notes = [];
+        for (let k = 0; k < n; k++) notes.push([r.range(0.25, 0.4), (u) => f * (1.15 - 0.45 * u * u), 1, 1.2, r.range(0.08, 0.2)]);
+        // A gull's voice is rough: a little of its own note's harmonics, and a buzz.
+        let call = phrase(r, notes, 3000, 55);
+        call = soften(call, 1.6);
+        placeAt(st, call, t, pan, 0.07 * near);
+    }
+    return looped(wetStereo(st, { t60: 0.8, damp: 0.6 }, 0.7), 2);
+}
+
+function owls(r) {
+    const len = 18, st = stereo(len + 2);
+    // An owl across the wood: hoo … hoo-hoo, low and round.
+    for (let t = r.range(1, 3); t < len - 2.5; t += r.range(5, 9)) {
+        const f = r.range(380, 460), pan = r.range(-0.9, 0.9);
+        const call = phrase(r, [[0.35, (u) => f * (1 + 0.04 * Math.sin(Math.PI * u)), 1, 1.1, 0.5],
+            [0.18, () => f * 0.97, 0.7, 1.1, 0.08], [0.45, (u) => f * 0.97 * (1 - 0.04 * u), 0.85, 1.1]], 1100);
+        placeAt(st, call, t, pan, 0.08);
+    }
+    // … and the crickets, fewer and further.
+    const cr = crickets(r);
+    st.forEach((c, i) => add(c, cr[i], 0, 0.5));
+    return looped(wetStereo(st, { t60: 1.8, damp: 0.7 }, 1.1), 2);
+}
+
+function volcanic(r) {
+    const len = 16, st = stereo(len + 2);
+    // The ground rumbles: low noise that rises and falls slowly.
+    st.forEach((c, e) => {
+        const x = filt(brown(c.length, r), 'lp', 90, 0.9), ph = r.range(0, TAU);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR;
+            c[i] += x[i] * 2.4 * (0.6 + 0.4 * Math.sin(TAU * 0.05 * t + ph + e));
+        }
+    });
+    // Steam hissing out of a vent, now and then.
+    for (let t = r.range(1, 4); t < len - 2; t += r.range(3, 7)) {
+        const d = zeros(2.5);
+        hiss(d, r, 0, 900, 3200, 0.3, 0.6, 0.6);
+        placeAt(st, d, t, r.range(-0.9, 0.9), 0.06);
+    }
+    // Crackle: stones and cinders settling.
+    for (let t = 0.2; t < len; t += r.range(0.15, 0.8)) {
+        const d = zeros(0.05);
+        hiss(d, r, 0, 500, 1800, 0.0005, 0.004, 1);
+        placeAt(st, d, t, r.range(-1, 1), r.range(0.005, 0.02));
+    }
+    return looped(wetStereo(st, { t60: 1.2, damp: 0.6 }, 0.6), 2);
+}
+
+/** A stream over stones: a babble of small gurgles over a soft rush. */
+function stream(r) {
+    const len = 12, st = stereo(len + 1.5);
+    st.forEach((c, e) => {
+        const rush = filt(band(pink(c.length, r), 250, 2400), 'peak', 700, 0.8, 3), ph = r.range(0, TAU);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR;
+            c[i] += rush[i] * 0.45 * (0.8 + 0.2 * Math.sin(TAU * 0.3 * t + ph + e));
+        }
+    });
+    for (let t = 0; t < len + 1; t += r.range(0.012, 0.06)) {
+        const b = zeros(0.1);
+        bubble(b, 0, r.log(350, 1600), r.range(0.015, 0.05), 1);
+        placeAt(st, b, t, r.range(-1, 1), r.range(0.01, 0.05));
+    }
+    return looped(st.map(c => filt(c, 'lp', 4200, 0.6)));
+}
+
+/** The roar of falling water: broad, steady, heavy at the bottom, with spray. */
+function waterfall(r) {
+    const len = 12, st = stereo(len + 1.5);
+    st.forEach((c, e) => {
+        const roar = filt(band(pink(c.length, r), 60, 3800), 'peak', 300, 0.7, 5);
+        const low = filt(brown(c.length, r), 'lp', 160);
+        const ph = r.range(0, TAU);
+        for (let i = 0; i < c.length; i++) {
+            const t = i / SR;
+            c[i] += (roar[i] * 0.9 + low[i] * 0.6) * (0.9 + 0.1 * Math.sin(TAU * 0.41 * t + ph + e));
+        }
+    });
+    for (let t = 0; t < len + 1; t += r.range(0.01, 0.04)) {
+        const b = zeros(0.08);
+        bubble(b, 0, r.log(250, 900), r.range(0.02, 0.05), 1);
+        placeAt(st, b, t, r.range(-1, 1), r.range(0.01, 0.04));
+    }
+    return looped(st.map(c => filt(c, 'lp', 4500, 0.6)));
+}
+
+/** A stroke under water: the push of an arm through it, dull and slow, and a few bubbles let go. */
+function waterStroke(r) {
+    const out = zeros(0.9);
+    const push = shape(filt(brown(secs(0.9), r), 'lp', (t) => 180 + 520 * Math.sin(Math.PI * clamp(t / 0.55, 0, 1)), 1.4),
+        (t) => smooth(t / 0.12) * Math.exp(-Math.max(0, t - 0.3) / 0.2));
+    add(out, push, 0, 2.2);
+    add(out, shape(filt(pink(secs(0.6), r), 'bp', 420, 1.2), (t) => Math.sin(Math.PI * clamp(t / 0.5, 0, 1)) ** 2), 0.05, 0.5);
+    for (let k = 0; k < 5; k++) bubble(out, 0.15 + r() * 0.5, r.log(220, 700), r.range(0.04, 0.09), r.range(0.05, 0.14));
+    return [filt(out, 'lp', 1400)];
+}
+
 // ── Rain ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -1157,6 +1587,237 @@ function rain(r, heavy) {
     return looped(st.map(c => filt(band(c, 140, 4600), 'lp', 5200, 0.6)), fold);
 }
 
+// ── Things in the world ──────────────────────────────────────────────────────
+
+/** A value wandering between 0 and 1, about `hz` times a second, smoothly. */
+function wander(r, n, hz) {
+    const out = new Float32Array(n), step = Math.max(2, Math.round(SR / hz));
+    let a = r(), b = r();
+    for (let i = 0; i < n; i++) {
+        const j = i % step;
+        if (j === 0 && i) { a = b; b = r(); }
+        out[i] = lerp(a, b, smooth(j / step));
+    }
+    return out;
+}
+const toRms = (x, target) => { const k = target / (rms(x) || 1); for (let i = 0; i < x.length; i++) x[i] *= k; return x; };
+
+/**
+ * A hard landing: the body's weight meeting the ground — low, felt more than
+ * heard — the knees and soles taking it a moment after, and the ground
+ * crunching under the feet: grit and stones grinding as the weight comes on.
+ */
+function landCrunch(r) {
+    const out = zeros(0.8), k = r.range(0.9, 1.1);
+    part(out, weight(r, 48 * k, 0.07), 0.004, -5);
+    part(out, weight(r, 120 * k, 0.025), 0.014, -9);
+    part(out, shaker(r, 0.5, { energy: (t) => pulse(t - 0.004, 0.006, 0.075), rate: 3200, decay: 0.0016,
+        res: [[900, 2.2, 1, 0.5], [2100, 2.2, 0.7, 0.5], [4000, 2, 0.35, 0.4]], size: [0.1, 1] }), 0, 0);
+    part(out, scrape(r, 0.15, 400, 2500, (t) => pulse(t - 0.004, 0.01, 0.04)), 0, -15);    // clothes and gear
+    return [out];
+}
+
+/** Hurt by a fall: the body hitting the ground, limbs and clothes after it, a little grit. */
+function fall(r) {
+    const out = zeros(0.6);
+    part(out, weight(r, 55, 0.06), 0.003, 0);
+    part(out, weight(r, 110, 0.03), 0.02, -7);
+    part(out, scrape(r, 0.2, 250, 2000, (t) => pulse(t - 0.003, 0.006, 0.05)), 0, -11);
+    part(out, shaker(r, 0.3, { energy: (t) => pulse(t - 0.01, 0.005, 0.04), rate: 1500, decay: 0.0015, res: [[1000, 2, 1, 0.4], [2200, 2, 0.5, 0.4]] }), 0, -12);
+    return [out];
+}
+
+/**
+ * A bite, heard from inside the head: the teeth going through and two or
+ * three chews, each a crunch of the food breaking (a shaker), the jaw's weight
+ * under it, and the top taken off — bone carries the low part, not the air.
+ */
+function eat(r) {
+    const out = zeros(0.65);
+    let t = 0.004;
+    for (let c = 0, n = Math.round(r.range(2, 3)); c < n; c++) {
+        const w = c === 0 ? 0 : -r.range(4, 7);
+        part(out, shaker(r, 0.2, { energy: (tt) => pulse(tt, 0.008, 0.035), rate: 4500, decay: 0.0012,
+            res: [[1100, 1.3, 1, 0.5], [2400, 1.6, 0.6, 0.4], [480, 1.2, 0.6, 0.3]] }), t, w);
+        part(out, weight(r, 140, 0.015), t, w - 9);
+        t += r.range(0.13, 0.18);
+    }
+    return [filt(out, 'lp', 3200)];
+}
+
+/** A blow landing on someone: the weight of it, the slap, cloth. */
+function punch(r) {
+    const out = zeros(0.4), k = r.range(0.9, 1.1);
+    part(out, weight(r, 95 * k, 0.03), 0.002, 0);
+    part(out, snap(r, 1400 * k, 0.0012), 0.002, -6);
+    part(out, shape(band(white(secs(0.05), r), 500, 3000), (t) => pulse(t, 0.002, 0.012)), 0.002, -10);
+    part(out, scrape(r, 0.1, 300, 2000, (t) => pulse(t, 0.005, 0.02)), 0.004, -16);
+    return [out];
+}
+
+/**
+ * A fire, from a few metres: the low roar of the flames lapping (its
+ * loudness wandering a few times a second), a flutter of the flames above it,
+ * a soft hiss of gas, and the crackle — wood splitting in the heat — in
+ * little clusters, now and then a log snapping.
+ */
+function fire(r) {
+    const len = 10, fold = 1.5, st = stereo(len + fold), n = st[0].length;
+    st.forEach((c) => {
+        const lap = toRms(filt(filt(brown(n, r), 'lp', 320, 0.7), 'hp', 70, 0.7), 1), flutter = toRms(band(pink(n, r), 250, 1100), 1), gas = toRms(band(white(n, r), 2500, 6000), 1);
+        const w1 = wander(r, n, 2.5), w2 = wander(r, n, 7), w3 = wander(r, n, 1.2);
+        for (let i = 0; i < n; i++) c[i] += 0.1 * (lap[i] * (0.35 + 0.35 * w1[i]) + flutter[i] * (0.2 + 0.45 * w2[i]) + gas[i] * (0.05 + 0.06 * w3[i]));
+    });
+    for (let t = 0; t < len + fold;) {
+        const pan = r.range(-0.8, 0.8);
+        let tt = t;
+        for (let k = 0, m = Math.round(r.range(1, 6)); k < m; k++) {
+            const x = snap(r, r.log(1200, 5000), r.range(0.0002, 0.0008));
+            placeAt(st, x, tt, clamp(pan + r.range(-0.1, 0.1), -1, 1), r.range(0.3, 1.4) * (k === 0 ? 1 : 0.6) / (peak(x) || 1) * 0.6);
+            tt += r.range(0.004, 0.03);
+        }
+        if (r() < 0.12) {
+            const f = r.range(600, 1400), x = zeros(0.15);
+            part(x, snap(r, 2200, 0.0008), 0, 0);
+            part(x, rung(r, [[f, 0.01, 1], [f * 2.2, 0.006, 0.4]], 0.5, 0.15), 0, -6);
+            placeAt(st, x, tt, pan, r.range(0.25, 0.45));
+        }
+        t += -Math.log(1 - r()) / 7;
+    }
+    return looped(st.map(c => filt(c, 'lp', 7500, 0.6)), fold);
+}
+
+/** A fuse burning down: powder spitting — a hiss in uneven spurts — and tiny crackles; it flares as it is lit. */
+function fuse(r) {
+    const len = 3.4, n = secs(len), out = new Float32Array(n);
+    const h = toRms(band(white(n, r), 1800, 7500), 1), lo = toRms(band(pink(n, r), 300, 1500), 1);
+    const sp = wander(r, n, 35), sp2 = wander(r, n, 9);
+    for (let i = 0; i < n; i++) {
+        const t = i / SR, flare = 1 + 1.5 * Math.exp(-t / 0.12), on = smooth(t / 0.01) * smooth((len - t) / 0.08);
+        out[i] = (h[i] * (0.2 + 0.8 * sp[i] ** 1.6) * 0.5 + lo[i] * (0.3 + 0.7 * sp2[i]) * 0.2) * flare * on;
+    }
+    for (let t = 0.02; t < len - 0.05; t += -Math.log(1 - r()) / 25) part(out, snap(r, r.log(2000, 6000), 0.0002), t, -r.range(2, 12));
+    return [out];
+}
+
+/**
+ * A bomb going off, from a little way off: the shock (a crack with
+ * everything in it), the boom — the air pushed out and falling back, low
+ * noise and one slow swing of pressure, not a note — the roar of the
+ * fireball, its top falling as it burns out, then what was thrown up coming
+ * down for two seconds, and the country round giving it all back, long and dark.
+ */
+function explosion(r) {
+    const len = 4, out = zeros(len), k = r.range(0.9, 1.1);
+    part(out, snap(r, 1500, 0.0015), 0.002, -2);
+    part(out, shape(filt(white(secs(0.03), r), 'lp', 5000), (t) => pulse(t, 0.0005, 0.006)), 0.002, -4);
+    part(out, shape(filt(filt(brown(secs(2), r), 'lp', 110 * k, 0.8), 'lp', 160 * k), (t) => pulse(t, 0.006, 0.35)), 0.002, 0);
+    const sub = zeros(1);
+    for (let i = 0, ph = 0; i < sub.length; i++) { const t = i / SR; ph += TAU * 38 * k * (1 - 0.3 * Math.min(1, t)) / SR; sub[i] = Math.sin(ph) * pulse(t, 0.004, 0.16); }
+    part(out, sub, 0.003, -5);
+    const ph0 = r() * TAU;
+    part(out, shape(filt(pink(secs(2.5), r), 'lp', (t) => 300 + 2600 * Math.exp(-t / 0.35), 0.7),
+        (t) => pulse(t, 0.015, 0.45) * (0.75 + 0.25 * Math.sin(TAU * 13 * t + ph0))), 0.004, 0);
+    part(out, shaker(r, len, { energy: (t) => (t < 0.25 ? 0 : Math.exp(-(t - 0.25) / 0.7)), rate: 900, decay: 0.002,
+        res: [[800, 2, 1, 0.5], [1900, 2, 0.6, 0.5], [3800, 2, 0.3, 0.4]], size: [0.05, 1] }), 0, -11);
+    for (let i = 0; i < 12; i++) part(out, weight(r, r.range(70, 200), 0.015), 0.35 + 1.8 * r() ** 1.4, -r.range(14, 24));
+    return [inSpace(out, { t60: 2.6, damp: 0.75 }, 0.55)];
+}
+
+/** Steel struck down a flint: a short bright scrape, sparks spitting off it, the steel ringing a moment. */
+function flintStrike(r) {
+    const out = zeros(0.4), k = r.range(0.92, 1.08), d = r.range(0.03, 0.06);
+    part(out, scrape(r, d + 0.02, 2500 * k, 9000, (t) => pulse(t, 0.002, d * 0.5)), 0, 0);
+    part(out, snap(r, 3500 * k), 0.001, -3);
+    part(out, rung(r, [[3150 * k, 0.03, 1], [5300 * k, 0.02, 0.6], [7400 * k, 0.012, 0.3]], 0.2), 0.002, -14);
+    for (let i = 0, n = Math.round(r.range(5, 11)); i < n; i++) part(out, snap(r, r.log(3000, 8000), 0.00015), 0.01 + 0.18 * r() ** 1.5, -r.range(10, 22));
+    return [out];
+}
+
+/**
+ * A bucket dipped and filled: the rim meeting the water (a slap, the metal
+ * ringing a moment, damped by the water), the water pouring in — a gush, and
+ * gulps of air leaving, each higher than the last as the air space shrinks.
+ */
+function bucketFill(r) {
+    const out = zeros(1.2), k = r.range(0.94, 1.06);
+    part(out, splash(r, false)[0], 0, -4);
+    part(out, rung(r, [[420 * k, 0.06, 1], [980 * k, 0.045, 0.6], [1650 * k, 0.03, 0.4], [2600 * k, 0.02, 0.2]], 0.6, 0.3), 0.004, -10);
+    part(out, shape(filt(pink(secs(0.8), r), 'bp', (t) => 900 + 600 * t, 0.9), (t) => smooth(t / 0.05) * smooth((0.75 - t) / 0.3)), 0.06, -8);
+    for (let i = 0; i < 9; i++) {
+        const x = zeros(0.1);
+        bubble(x, 0, (260 + i * 70) * k * r.range(0.92, 1.08), r.range(0.03, 0.06), 1);
+        part(out, x, 0.08 + i * r.range(0.06, 0.09), -r.range(4, 10));
+    }
+    return [out];
+}
+
+/** A bucket emptied: the water leaving in a gush, air gulping back in, and the sheet of it landing and spattering. */
+function bucketEmpty(r) {
+    const len = 1.5, out = zeros(len), k = r.range(0.94, 1.06);
+    part(out, shape(filt(pink(secs(0.9), r), 'bp', (t) => 700 - 200 * t, 0.8), (t) => smooth(t / 0.08) * smooth((0.85 - t) / 0.35)), 0.01, -6);
+    for (let i = 0; i < 6; i++) {
+        const x = zeros(0.1);
+        bubble(x, 0, r.range(180, 380) * k, r.range(0.04, 0.07), 1);
+        part(out, x, 0.05 + i * r.range(0.08, 0.12), -r.range(6, 12));
+    }
+    part(out, shaker(r, len, { energy: (t) => (t < 0.12 ? 0 : smooth((t - 0.12) / 0.06) * Math.exp(-Math.max(0, t - 0.6) / 0.25)), rate: 2500, decay: 0.0012,
+        res: [[900, 1.2, 1, 0.4], [2300, 1.4, 0.6, 0.4], [4500, 1.5, 0.25, 0.3]] }), 0, -3);
+    part(out, weight(r, 90, 0.04), 0.13, -10);
+    return [out];
+}
+
+/** Meat over the fire: fat spitting — a dense, fine crackle over a hiss — and a pop now and then. */
+function sizzle(r) {
+    const len = 1.6, out = zeros(len);
+    const e = (t) => smooth(t / 0.04) * (0.55 + 0.45 * Math.exp(-t / 0.3)) * smooth((len - t) / 0.4);
+    part(out, shaker(r, len, { energy: e, rate: 3000, decay: 0.0005, res: [[3500, 1.5, 1, 0.4], [6000, 2, 0.6, 0.3], [1800, 1.2, 0.35, 0.3]] }), 0, 0);
+    part(out, shape(band(white(secs(len), r), 3500, 9000), e), 0, -12);
+    for (let i = 0; i < 7; i++) part(out, snap(r, r.log(1500, 4000), 0.0006), 0.05 + r() * (len - 0.4), -r.range(4, 12));
+    return [out];
+}
+
+/** A wooden chest: a box, so it rings lower and longer than a board. */
+const CHEST = [[190, 0.05, 1], [320, 0.04, 0.8], [520, 0.03, 0.55], [860, 0.02, 0.3], [1400, 0.012, 0.15]];
+/**
+ *   open   the hasp lifting, the hinges turning as the lid comes up, air into
+ *          the box, and the lid falling back against its stop
+ *   close  the lid swinging down, meeting the box — a hollow knock, the box
+ *          ringing — and the hasp dropping just after
+ */
+function chestSound(open, r) {
+    const out = zeros(0.9), k = r.range(0.94, 1.06), wood = (s = 1) => CHEST.map(([f, d, a]) => [f * k * s, d, a]);
+    if (open) {
+        latch(out, r, 0.004, 1900 * k, 0.25);
+        creak(out, r, 0.03, r.range(0.22, 0.3), r.range(55, 70), r.range(90, 120), wood(2.2), 0.06);
+        hiss(out, r, 0.04, 200, 1200, 0.1, 0.1, 0.04);
+        const at = r.range(0.33, 0.4);
+        part(out, weight(r, 110 * k, 0.02), at, -10);
+        part(out, rung(r, wood(1.1), 0.85), at, -12);
+    } else {
+        hiss(out, r, 0.003, 150, 900, 0.05, 0.06, 0.06);
+        const at = 0.06;
+        part(out, weight(r, 85 * k, 0.035), at, -2);
+        part(out, rung(r, wood(), 0.85, 0.5), at, -4);
+        part(out, snap(r, 1700, 0.0008), at, -8);
+        latch(out, r, at + r.range(0.03, 0.05), 1700 * k, 0.3);
+    }
+    return [out];
+}
+
+/** A plate set down: glazed clay on wood — a clack, a short bright ring, and a smaller clack as it settles flat. */
+function platePlace(r) {
+    const out = zeros(0.6), k = r.range(0.94, 1.06);
+    const plate = [[1260 * k, 0.12, 1], [2950 * k, 0.08, 0.7], [4900 * k, 0.05, 0.45], [6900 * k, 0.03, 0.25], [2050 * k, 0.06, 0.3]];
+    part(out, snap(r, 3000 * k, 0.0003), 0.002, 0);
+    part(out, rung(r, plate, 0.3, 0.6), 0.002, -6);
+    part(out, weight(r, 170, 0.01), 0.002, -8);
+    const at = r.range(0.018, 0.03);
+    part(out, snap(r, 3400 * k, 0.0003), at, -8);
+    part(out, rung(r, plate.slice(0, 2), 0.3, 0.4), at, -14);
+    return [out];
+}
+
 // ── Writing them out ─────────────────────────────────────────────────────────
 
 function wav(chans) {
@@ -1182,6 +1843,14 @@ function finish(c, top, air, room) {
 }
 
 let written = 0, bytes = 0;
+const _cleared = new Set();
+/** The takes of `base` already in `folder` go, the first time this run writes one of it. */
+function clearTakes(folder, name) {
+    const base = name.replace(/_\d+$/, '');
+    if (_cleared.has(folder + '/' + base) || !fs.existsSync(folder)) return;
+    _cleared.add(folder + '/' + base);
+    for (const f of fs.readdirSync(folder)) if (f.replace(/\.(ogg|wav)$/, '').replace(/_\d+$/, '') === base) fs.unlinkSync(path.join(folder, f));
+}
 /**
  * Make one sound and write it. `level` is its peak, 0 … 1 — or `rms` its
  * loudness, for a loop, which is steady and is heard as that; `loop` keeps its
@@ -1200,6 +1869,7 @@ function emit(dir, name, make, { level = 0.5, rms: loud = 0, loop = false, quali
     }
     const folder = path.join(OUT, dir);
     fs.mkdirSync(folder, { recursive: true });
+    clearTakes(folder, name);
     const wavPath = path.join(folder, `${name}.wav`), oggPath = path.join(folder, `${name}.ogg`);
     fs.writeFileSync(wavPath, wav(chans));
     let file = wavPath;
@@ -1213,7 +1883,7 @@ function emit(dir, name, make, { level = 0.5, rms: loud = 0, loop = false, quali
 
 for (const g of Object.keys(GROUND)) {
     const { top, level: k = 1 } = GROUND[g];
-    for (let i = 1; i <= 4; i++) emit('blocks', `${g}_step_${i}`, (r) => step(g, r), { level: 0.42 * k, top });
+    for (let i = 1; i <= 6; i++) emit('blocks', `${g}_step_${i}`, (r) => step(g, r), { level: 0.42 * k, top });
     for (let i = 1; i <= 3; i++) emit('blocks', `${g}_hit_${i}`, (r) => hit(g, r), { level: 0.48 * k, top });
     for (let i = 1; i <= 2; i++) emit('blocks', `${g}_break_${i}`, (r) => breakUp(g, r), { level: 0.58 * k, top });
     for (let i = 1; i <= 2; i++) emit('blocks', `${g}_place_${i}`, (r) => place(g, r), { level: 0.48 * k, top });
@@ -1223,6 +1893,7 @@ for (const kind of ['door_open', 'door_close', 'gate_open', 'gate_close']) {
 }
 for (let i = 1; i <= 2; i++) emit('blocks', `water_splash_${i}`, (r) => splash(r, true), { level: 0.6, top: 5000 });
 for (let i = 1; i <= 3; i++) emit('blocks', `water_swim_${i}`, (r) => splash(r, false), { level: 0.4, top: 4500 });
+for (let i = 1; i <= 3; i++) emit('blocks', `water_stroke_${i}`, waterStroke, { level: 0.42, top: 1800, air: 0 });
 
 // Out of doors, a voice has a field round it: more air, and longer.
 const VOICES = { cow, sheep, pig, chicken };
@@ -1233,18 +1904,32 @@ for (const [name, fn] of Object.entries(VOICES)) {
 }
 for (let i = 1; i <= 4; i++) emit('entities', `quiddle_idle_${i}`, (r) => person(r, 'idle', i), { level: 0.4, ...SPOKEN });
 for (let i = 1; i <= 3; i++) emit('entities', `quiddle_hurt_${i}`, (r) => person(r, 'hurt', i), { level: 0.55, ...SPOKEN });
+for (let i = 1; i <= 4; i++) emit('entities', `quiddle_f_idle_${i}`, (r) => person(r, 'idle', i, true), { level: 0.4, ...SPOKEN, top: 6500 });
+for (let i = 1; i <= 3; i++) emit('entities', `quiddle_f_hurt_${i}`, (r) => person(r, 'hurt', i, true), { level: 0.55, ...SPOKEN, top: 6500 });
 for (let i = 1; i <= 3; i++) emit('entities', `player_hurt_${i}`, (r) => playerHurt(r, i), { level: 0.58, top: 5000 });
+for (let i = 1; i <= 3; i++) emit('entities', `player_f_hurt_${i}`, (r) => playerHurt(r, i, true), { level: 0.58, top: 6500 });
+for (let i = 1; i <= 3; i++) emit('entities', `land_crunch_${i}`, landCrunch, { level: 0.62, top: 6500 });
 for (let i = 1; i <= 2; i++) emit('entities', `fall_${i}`, fall, { level: 0.62 });
 for (let i = 1; i <= 3; i++) emit('entities', `eat_${i}`, eat, { level: 0.45, top: 3200, air: 0 });
 for (let i = 1; i <= 2; i++) emit('entities', `pickup_${i}`, pickup, { level: 0.34, top: 4500 });
 for (let i = 1; i <= 3; i++) emit('entities', `swing_${i}`, swing, { level: 0.32, top: 4500 });
-for (let i = 1; i <= 3; i++) emit('entities', `punch_${i}`, punch, { level: 0.58, top: 4500 });
+for (let i = 1; i <= 3; i++) emit('entities', `punch_${i}`, punch, { level: 0.58, top: 6000 });
 for (let i = 1; i <= 4; i++) emit('entities', `hoof_step_${i}`, (r) => footfall('hoof', r), { level: 0.5, top: 3200 });
 for (let i = 1; i <= 4; i++) emit('entities', `trotter_step_${i}`, (r) => footfall('trotter', r), { level: 0.36, top: 3800 });
 for (let i = 1; i <= 3; i++) emit('entities', `chicken_step_${i}`, (r) => footfall('chicken', r), { level: 0.2, top: 3600 });
 emit('entities', 'bow_draw', bowDraw, { level: 0.36, top: 4500 });
 for (let i = 1; i <= 2; i++) emit('entities', `bow_shoot_${i}`, bowShoot, { level: 0.5, top: 4500 });
 for (let i = 1; i <= 2; i++) emit('entities', `arrow_hit_${i}`, arrowHit, { level: 0.55, top: 4500 });
+
+emit('blocks', 'fuse_1', fuse, { level: 0.42, top: 8000, air: 0.15 });
+for (let i = 1; i <= 2; i++) emit('blocks', `explosion_${i}`, explosion, { level: 0.85, top: 7000, air: 0 });
+for (let i = 1; i <= 3; i++) emit('blocks', `flint_strike_${i}`, flintStrike, { level: 0.42, top: 10000, air: 0.2 });
+for (let i = 1; i <= 2; i++) emit('blocks', `bucket_fill_${i}`, bucketFill, { level: 0.5, top: 6500 });
+for (let i = 1; i <= 2; i++) emit('blocks', `bucket_empty_${i}`, bucketEmpty, { level: 0.5, top: 6500 });
+for (let i = 1; i <= 2; i++) emit('blocks', `sizzle_${i}`, sizzle, { level: 0.4, top: 9500, air: 0.1 });
+emit('blocks', 'chest_open_1', (r) => chestSound(true, r), { level: 0.45, top: 6000, air: 0.25, room: 0.3 });
+emit('blocks', 'chest_close_1', (r) => chestSound(false, r), { level: 0.5, top: 6000, air: 0.25, room: 0.3 });
+for (let i = 1; i <= 2; i++) emit('blocks', `plate_place_${i}`, platePlace, { level: 0.42, top: 9000, air: 0.2 });
 
 emit('ui', 'click', click, { level: 0.3, top: 4500, air: 0.15, room: 0.15 });
 
@@ -1253,6 +1938,19 @@ emit('ambiant', 'crickets', crickets, { rms: 0.025, loop: true });
 emit('ambiant', 'cave', cave, { level: 0.7, loop: true });
 emit('ambiant', 'water', water, { level: 0.5, loop: true });
 emit('ambiant', 'underwater', underwater, { level: 0.75, loop: true });
+emit('ambiant', 'jungle', jungle, { rms: 0.03, loop: true });
+emit('ambiant', 'jungle_night', jungleNight, { rms: 0.03, loop: true });
+emit('ambiant', 'frogs', frogs, { rms: 0.03, loop: true });
+emit('ambiant', 'cicadas', cicadas, { rms: 0.025, loop: true });
+emit('ambiant', 'desert_wind', desertWind, { rms: 0.05, loop: true });
+emit('ambiant', 'cold_wind', coldWind, { rms: 0.05, loop: true });
+emit('ambiant', 'pines', pines, { rms: 0.04, loop: true });
+emit('ambiant', 'gulls', gulls, { rms: 0.025, loop: true });
+emit('ambiant', 'owls', owls, { rms: 0.025, loop: true });
+emit('ambiant', 'volcanic', volcanic, { rms: 0.06, loop: true });
+emit('ambiant', 'fire', fire, { rms: 0.05, loop: true });
+emit('ambiant', 'stream', stream, { rms: 0.06, loop: true });
+emit('ambiant', 'waterfall', waterfall, { rms: 0.08, loop: true });
 emit('ambiant', 'rain_light', (r) => rain(r, false), { rms: 0.055, loop: true, quality: 5 });
 emit('ambiant', 'rain_heavy', (r) => rain(r, true), { rms: 0.11, loop: true, quality: 5 });
 

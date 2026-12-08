@@ -1,0 +1,64 @@
+{
+  "name": "SHELL_SHALLOWS",
+  "slot": 50,
+  "since": 5,
+  "category": "ocean",
+  "priority": 2,
+  "temperature": 0.66,
+  "humidity": 0.5,
+  "mapColor": "#4aa0b8",
+  "select": {
+    "temperature": [
+      0.48,
+      0.85
+    ],
+    "humidity": [
+      -1,
+      2
+    ],
+    "elevation": [
+      52,
+      64
+    ]
+  },
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "underwater": {
+      "top": "SHELL_SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        },
+        {
+          "block": "GRAVEL",
+          "depth": 1
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "SAND",
+        "scale": 12,
+        "threshold": 0.45
+      },
+      {
+        "block": "CLAY",
+        "scale": 20,
+        "threshold": 0.7
+      }
+    ]
+  },
+  "structures": {},
+  "weather": {
+    "precipitation": 1
+  }
+}

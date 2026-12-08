@@ -1,5 +1,6 @@
 {
   "name": "FOREST",
+  "slot": 7,
   "category": "land",
   "temperature": 0.58,
   "humidity": 0.56,

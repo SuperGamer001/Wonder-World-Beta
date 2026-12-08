@@ -1,0 +1,75 @@
+{
+  "name": "CHALK_DOWNS",
+  "slot": 41,
+  "since": 5,
+  "category": "land",
+  "priority": 2,
+  "temperature": 0.44,
+  "humidity": 0.51,
+  "mapColor": "#9cc27a",
+  "select": {
+    "temperature": [
+      0.4,
+      0.48
+    ],
+    "humidity": [
+      0.44,
+      0.58
+    ],
+    "elevation": [
+      80,
+      125
+    ],
+    "slope": [
+      0,
+      0.7
+    ]
+  },
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 1
+      }
+    ],
+    "stone": "CHALK",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "CHALK",
+      "layers": [
+        {
+          "block": "CHALK",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "CHALK",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "CHALK",
+        "scale": 12,
+        "threshold": 0.66
+      }
+    ]
+  },
+  "structures": {
+    "oak_tree": {
+      "frequency": 0.0005
+    },
+    "scrub_bush": {
+      "frequency": 0.002
+    }
+  },
+  "weather": {
+    "precipitation": 1
+  }
+}

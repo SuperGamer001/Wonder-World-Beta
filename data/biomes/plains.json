@@ -1,5 +1,6 @@
 {
   "name": "PLAINS",
+  "slot": 14,
   "category": "land",
   "temperature": 0.6,
   "humidity": 0.35,
@@ -63,6 +64,9 @@
     },
     "house": {
       "frequency": 0.00015
+    },
+    "cherry_tree": {
+      "frequency": 0.0002
     }
   }
 }

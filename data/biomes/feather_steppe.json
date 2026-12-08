@@ -1,0 +1,67 @@
+{
+  "name": "FEATHER_STEPPE",
+  "slot": 80,
+  "since": 5,
+  "variantOf": "STEPPE",
+  "category": "land",
+  "temperature": 0.4,
+  "humidity": 0.16,
+  "mapColor": "#c8bc70",
+  "surface": {
+    "top": "DRY_GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "COARSE_DIRT",
+      "layers": [
+        {
+          "block": "STONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "DRY_GRASS",
+        "scale": 16,
+        "threshold": 0.1
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 10,
+        "threshold": 0.75
+      }
+    ]
+  },
+  "structures": {
+    "boulder": {
+      "frequency": 0.0005
+    },
+    "tor": {
+      "frequency": 0.0006
+    }
+  },
+  "weather": {
+    "precipitation": 0.5,
+    "dusty": 0.5
+  }
+}

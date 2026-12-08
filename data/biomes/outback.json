@@ -1,0 +1,92 @@
+{
+  "name": "OUTBACK",
+  "slot": 42,
+  "since": 5,
+  "category": "land",
+  "priority": 1.5,
+  "temperature": 0.88,
+  "humidity": 0.19,
+  "mapColor": "#b85a32",
+  "select": {
+    "temperature": [
+      0.78,
+      1.2
+    ],
+    "humidity": [
+      0.12,
+      0.26
+    ],
+    "elevation": [
+      58,
+      94
+    ]
+  },
+  "surface": {
+    "top": "RED_EARTH",
+    "layers": [
+      {
+        "block": "RED_EARTH",
+        "depth": 3
+      },
+      {
+        "block": "RED_SANDSTONE",
+        "depth": 4
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "RED_SANDSTONE",
+      "layers": [
+        {
+          "block": "RED_SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "RED_SAND",
+      "layers": [
+        {
+          "block": "RED_SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "DRY_GRASS",
+        "scale": 9,
+        "threshold": 0.4
+      },
+      {
+        "block": "RED_SAND",
+        "scale": 18,
+        "threshold": 0.5
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 7,
+        "threshold": 0.75
+      }
+    ]
+  },
+  "structures": {
+    "termite_mound": {
+      "frequency": 0.003
+    },
+    "acacia_tree": {
+      "frequency": 0.0005
+    },
+    "scrub_bush": {
+      "frequency": 0.001
+    },
+    "sandstone_boulder": {
+      "frequency": 0.0006
+    }
+  },
+  "weather": {
+    "precipitation": 0.25,
+    "dusty": 2
+  }
+}

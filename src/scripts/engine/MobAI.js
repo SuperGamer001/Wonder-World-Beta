@@ -23,6 +23,11 @@
  */
 
 import { MobNav, NONE } from './MobNav.js';
+import { waterCurrent } from './WaterSimulator.js';
+import {
+    WATER_SINK_SPEED, WATER_DRAG, WATER_SWIM_SPEED, WATER_SWIM_ACCEL, FLOAT_BOB, FLOAT_BOB_HZ, FLOAT_SPRING,
+    FLOAT_TAKE, FLOAT_REACH, WATER_LEAP, WATER_CLIMB, LEAP_TIME, SURFACE_LOOK,
+} from './PlayerPhysics.js';
 
 export const MOB_GRAVITY = -18;                  // m/s²
 const TERMINAL    = -30;
@@ -33,11 +38,17 @@ const SNAP_DOWN   = 0.6;                         // … and stay on one going do
 export const WALK = 0.5, RUN = 1.25;             // of the mob's `speed`
 const TURN_RATE = 9;                             // rad/s the body turns toward where it is going
 const ACCEL = 10;                                // 1/s: how quickly it reaches the speed it wants
+const SETTLE = 0.02;                             // m/s: coming to a stop, slower than this is stopped
 const SEARCHES_PER_FRAME = 2;                    // path searches, across all mobs
 const LOOK_RANGE = 8;                            // blocks: notices the player this close
 const SAFE_MARGIN = 0.5;                         // blocks past its own deepest drop before a fall hurts (_landed)
 const FALL_HURT = 1;                             // health a block past that
 const MELEE_RANGE = 1.9;
+// Swimming: a land mob swims as the player does (PlayerPhysics), always
+// making for the surface, and floats there with this share of its height
+// under the water (an entity's `swimLine`; a Quiddle's is the player's, the
+// eyes at the waterline). It leaps out at a bank, or climbs out swimming into one.
+const SWIM_LINE = 0.75;
 
 const MOVING = 0, ARRIVED = 1, STUCK = 2;
 
@@ -300,8 +311,13 @@ export class MobAI {
     }
 
     _jump(mob) {
-        if (mob.onGround) { mob.vel.y = MOB_JUMP_VEL; mob.onGround = false; }
-        else if (mob.inWater) mob.vel.y = Math.max(mob.vel.y, 5.5);    // out onto the bank
+        if (mob.onGround) { mob.vel.y = MOB_JUMP_VEL; mob.onGround = false; return; }
+        // Floating at the surface: a leap out of the water, high enough to land on a bank (as the player's).
+        if (mob.inWater && mob.floating && !(mob.leapT > 0)) {
+            mob.vel.y = Math.sqrt(2 * -MOB_GRAVITY * WATER_LEAP);
+            mob.leapT = LEAP_TIME;
+            mob.floating = false;
+        }
     }
 
     /** Ease the mob's horizontal speed toward `speed` along (dx, dz), and turn it that way. */
@@ -309,6 +325,10 @@ export class MobAI {
         const k = 1 - Math.exp(-ACCEL * dt);
         mob.vel.x += (dx * speed - mob.vel.x) * k;
         mob.vel.z += (dz * speed - mob.vel.z) * k;
+        // Coming to a stop, it stops: an ease never gets there, and a mob
+        // standing about at a millionth of a block a second was moved, and
+        // tested against the world, on every frame (_physics).
+        if (speed === 0 && Math.abs(mob.vel.x) < SETTLE && Math.abs(mob.vel.z) < SETTLE) mob.vel.x = mob.vel.z = 0;
         mob.wantSpeed = speed;
         if (speed > 0.05) this._face(mob, dx, dz, dt);
     }
@@ -379,23 +399,60 @@ export class MobAI {
 
     _physics(mob, dt) {
         const def = mob.def, pos = mob.pos, vel = mob.vel, nav = this.nav;
+        // At rest — on dry ground, still, nothing pushing it — and nothing has
+        // changed in or beside its chunk since it came to rest (WorldState's
+        // changeSeq and changeLog): it is where it was, standing on what it
+        // stood on. Most mobs stand about most of the time, and testing each
+        // against the ground every frame, against smooth ground's triangles,
+        // was most of what their bodies cost. (A world without the count — a
+        // test's — never rests.)
+        const seq = this.world.changeSeq;
+        if (mob.restAt >= 0 && vel.x === 0 && vel.y === 0 && vel.z === 0 && !mob.pushX && !mob.pushZ &&
+            (mob.restAt === seq || this._quietNear(pos, mob.restAt, seq))) {
+            mob.restAt = seq;
+            mob.blocked = false;
+            mob.blockedT = 0;
+            return;
+        }
         const hw = (def.width ?? 0.8) / 2, h = def.height ?? 1.4;
         // A door or a gate that has shut on it where it stands is walked out of (PlayerPhysics._shutOn).
         this._shutOn(pos, hw, h);
         const cx = Math.floor(pos.x), cz = Math.floor(pos.z);
         const feetWet = nav.liquid(cx, Math.floor(pos.y + 0.15), cz);
         mob.inWater = feetWet;
+        // Running water carries it the way it runs, a fall down (waterCurrent).
+        const cur = this._cur ?? (this._cur = { x: 0, y: 0, z: 0 });
+        if (feetWet && this.reg.serialize) waterCurrent(this.world, this.reg, pos.x, pos.y + 0.15, pos.z, cur);
+        else { cur.x = 0; cur.y = 0; cur.z = 0; }
 
+        // The surface of the water over it (NaN: none, or deeper than SURFACE_LOOK).
+        const S = feetWet && !mob.body.swims ? this._waterSurface(pos) : NaN;
+        mob.floating = false;
+        if (mob.leapT > 0) mob.leapT -= dt;
         if (mob.body.swims) {
             if (feetWet) {
                 // Weightless under water; never out through the surface.
                 if (vel.y > 0 && !nav.liquid(cx, Math.floor(pos.y + h + 0.35), cz)) vel.y = Math.min(vel.y, -0.3);
             } else vel.y = Math.max(vel.y + MOB_GRAVITY * dt, TERMINAL);
+        } else if (mob.leapT > 0) {
+            // Leaping or climbing out: the water does not hold it back for a moment.
+            vel.y = Math.max(vel.y + MOB_GRAVITY * dt, TERMINAL);
         } else if (feetWet) {
-            // Float: rise while the chest is under, settle once it is clear.
-            const deep = nav.liquid(cx, Math.floor(pos.y + h * 0.62), cz);
-            const k = 1 - Math.exp(-5 * dt);
-            vel.y += ((deep ? 2.4 : -0.8) - vel.y) * k;
+            // Swimming as the player does holding jump: near the surface, held
+            // there by a spring with its own waterline just at the surface,
+            // bobbing a little; deeper, the water's drag toward sinking, and a
+            // stroke up against it. A fall in the water pulls it down.
+            mob.swimT = (mob.swimT ?? 0) + dt;
+            const line = h * (def.swimLine ?? SWIM_LINE);
+            const floatY = S - line + FLOAT_BOB * Math.sin((mob.swimT + (mob.id ?? 0) * 0.37) * Math.PI * 2 * FLOAT_BOB_HZ);
+            if (S === S && pos.y > floatY - FLOAT_TAKE && cur.y >= 0) {
+                const want = Math.max(-2, Math.min(WATER_SWIM_SPEED, (floatY - pos.y) * FLOAT_SPRING));
+                vel.y += (want - vel.y) * (1 - Math.exp(-12 * dt));
+                mob.floating = pos.y > floatY - FLOAT_REACH && !mob.onGround;
+            } else {
+                vel.y += (WATER_SINK_SPEED + cur.y - vel.y) * (1 - Math.exp(-WATER_DRAG * dt));
+                vel.y = Math.min(vel.y + WATER_SWIM_ACCEL * dt, WATER_SWIM_SPEED);
+            }
         } else {
             vel.y = Math.max(vel.y + MOB_GRAVITY * dt, TERMINAL);
         }
@@ -405,8 +462,9 @@ export class MobAI {
 
         // Pushed by the bodies it stands in (EntityManager._push): a velocity
         // on top of the one it walks with, for this step only.
-        let mx = vel.x + (mob.pushX || 0), mz = vel.z + (mob.pushZ || 0);
+        let mx = vel.x + (mob.pushX || 0) + cur.x, mz = vel.z + (mob.pushZ || 0) + cur.z;
         mob.pushX = mob.pushZ = 0;
+        if (cur.y < 0 && mob.body.swims) vel.y += (cur.y - vel.y) * (1 - Math.exp(-3 * dt));
 
         // Never off an edge deeper than it would drop — walking, or pushed.
         const sp = Math.hypot(mx, mz);
@@ -418,15 +476,16 @@ export class MobAI {
         }
 
         // Horizontal, an axis at a time.
+        const climb = feetWet && !mob.body.swims && S === S && !(mob.leapT > 0);
         const nx = pos.x + mx * dt;
         if (mx !== 0) {
             if (!this._collides(nx, pos.y, pos.z, hw, h)) pos.x = nx;
-            else if (!this._stepUp(mob, nx, pos.z, hw, h)) { vel.x = 0; mob.blocked = true; }
+            else if (!this._stepUp(mob, nx, pos.z, hw, h) && !(climb && this._climbOut(mob, nx, pos.z, hw, h, S))) { vel.x = 0; mob.blocked = true; }
         }
         const nz = pos.z + mz * dt;
         if (mz !== 0) {
             if (!this._collides(pos.x, pos.y, nz, hw, h)) pos.z = nz;
-            else if (!this._stepUp(mob, pos.x, nz, hw, h)) { vel.z = 0; mob.blocked = true; }
+            else if (!this._stepUp(mob, pos.x, nz, hw, h) && !(climb && this._climbOut(mob, pos.x, nz, hw, h, S))) { vel.z = 0; mob.blocked = true; }
         }
 
         // Vertical.
@@ -454,6 +513,62 @@ export class MobAI {
 
         mob.blockedT = mob.blocked && (mob.wantSpeed ?? 0) > 0.05 ? mob.blockedT + dt : 0;
         this._through.length = 0;          // (it was this mob's: no other collision test goes by it)
+        // Come to rest (see the top): until the world changes, or it moves.
+        mob.restAt = typeof seq === 'number' && mob.onGround && !feetWet && !mob.body.swims &&
+            vel.y === 0 && mx === 0 && mz === 0 ? seq : -1;
+    }
+
+    /**
+     * The surface of the water a body is in: the top of the column of water
+     * over its feet, at its block's own water height; NaN when there is more
+     * than SURFACE_LOOK blocks of it over them (PlayerPhysics._waterSurface).
+     */
+    _waterSurface(pos) {
+        const bx = Math.floor(pos.x), bz = Math.floor(pos.z), reg = this.reg, world = this.world;
+        let by = Math.floor(pos.y + 0.15);
+        if (!reg.isLiquid(world.getBlock(bx, by, bz))) return NaN;
+        for (let k = 0; k < SURFACE_LOOK; k++) {
+            if (!reg.isLiquid(world.getBlock(bx, by + 1, bz))) return by + (reg.fluidHeight?.(world.getBlock(bx, by, bz)) ?? 1);
+            by++;
+        }
+        return NaN;
+    }
+
+    /**
+     * Swimming into the bank (PlayerPhysics._climbOut): ground in the way whose
+     * top is within WATER_CLIMB of the feet and not well under the surface,
+     * with room over it — the mob is thrown up just over it, and walks on as
+     * it comes up. Returns whether.
+     */
+    _climbOut(mob, nx, nz, hw, h, S) {
+        const pos = mob.pos, top = pos.y + WATER_CLIMB;
+        if (this._collides(nx, top, nz, hw, h) || this._collides(pos.x, top, pos.z, hw, h)) return false;
+        let lo = pos.y, hi = top;          // lo blocked, hi clear
+        for (let i = 0; i < 10; i++) {
+            const mid = (lo + hi) * 0.5;
+            if (this._collides(nx, mid, nz, hw, h)) lo = mid; else hi = mid;
+        }
+        if (hi < S - 0.6) return false;
+        mob.vel.y = Math.max(mob.vel.y, Math.sqrt(2 * -MOB_GRAVITY * (hi - pos.y + 0.12)));
+        mob.leapT = LEAP_TIME;
+        return true;
+    }
+
+    /**
+     * Have changes `since` … `seq` (WorldState.changeLog: the chunk of each of
+     * the last few hundred) all been away from the chunk at `pos` and the
+     * eight round it? A body is less than a block wide, so nothing further off
+     * can be under it. A log that has gone round since says nothing: no.
+     */
+    _quietNear(pos, since, seq) {
+        const log = this.world.changeLog;
+        if (!log || !(seq - since <= (log.length >> 1))) return false;
+        const cx = Math.floor(pos.x) >> 4, cz = Math.floor(pos.z) >> 4, n = log.length >> 1;
+        for (let s = since; s < seq; s++) {
+            const k = (s % n) * 2;
+            if (Math.abs(log[k] - cx) <= 1 && Math.abs(log[k + 1] - cz) <= 1) return false;
+        }
+        return true;
     }
 
     /**

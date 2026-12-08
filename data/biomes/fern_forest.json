@@ -1,0 +1,92 @@
+{
+  "name": "FERN_FOREST",
+  "slot": 33,
+  "since": 4,
+  "category": "land",
+  "priority": 1,
+  "temperature": 0.4,
+  "humidity": 0.82,
+  "mapColor": "#4f9a3c",
+  "select": {
+    "temperature": [
+      0.34,
+      0.47
+    ],
+    "humidity": [
+      0.7,
+      1.2
+    ],
+    "elevation": [
+      58,
+      140
+    ]
+  },
+  "surface": {
+    "top": "MOSS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "STONE",
+      "layers": [
+        {
+          "block": "STONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "GRASS",
+        "scale": 15,
+        "threshold": 0.3
+      },
+      {
+        "block": "PODZOL",
+        "scale": 11,
+        "threshold": 0.55
+      },
+      {
+        "block": "MUD",
+        "scale": 9,
+        "threshold": 0.74
+      }
+    ]
+  },
+  "structures": {
+    "tree_fern": {
+      "frequency": 0.018
+    },
+    "jungle_tree": {
+      "frequency": 0.0035
+    },
+    "dark_oak_tree": {
+      "frequency": 0.003
+    },
+    "boulder": {
+      "frequency": 0.0005
+    }
+  },
+  "weather": {
+    "precipitation": 1.4,
+    "misty": 0.8
+  }
+}

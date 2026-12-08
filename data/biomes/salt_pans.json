@@ -1,0 +1,61 @@
+{
+  "name": "SALT_PANS",
+  "slot": 83,
+  "since": 5,
+  "variantOf": "SALT_FLATS",
+  "category": "land",
+  "temperature": 0.92,
+  "humidity": 0.04,
+  "mapColor": "#e0d8c8",
+  "surface": {
+    "top": "SALT",
+    "topDepth": 2,
+    "layers": [
+      {
+        "block": "CLAY",
+        "depth": 3
+      },
+      {
+        "block": "SAND",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SALT",
+    "steep": {
+      "top": "SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "CLAY",
+      "layers": [
+        {
+          "block": "CLAY",
+          "depth": 3
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "CLAY",
+        "scale": 14,
+        "threshold": 0.45
+      },
+      {
+        "block": "MUD",
+        "scale": 10,
+        "threshold": 0.68
+      }
+    ]
+  },
+  "structures": {},
+  "weather": {
+    "precipitation": 0.08,
+    "dusty": 0.8
+  }
+}

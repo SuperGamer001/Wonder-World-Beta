@@ -77,6 +77,34 @@ export function makeAnimState(seed = Math.random()) {
 // ── Skinning ─────────────────────────────────────────────────────────────────
 
 /**
+ * The same, in a vertex shader (MobModels: a mob posed on the GPU; Shadows:
+ * its shadow). poseMatrices' numbers go into a texture as they are — three
+ * texels a bone, a row of its matrix each — and each vertex follows its bone,
+ * or two mixed by `share`, as MobModels.pose does on the CPU. `posedBy` gives
+ * the posed position (in blocks) and the rows it was posed by, for the normal.
+ */
+export const GPU_POSE_PARS = /* glsl */`
+attribute vec2 bone;            // the bone a vertex follows, and a second (−1: none)
+attribute float share;          // how much of it follows the second
+uniform highp sampler2D uBones; // each bone's 3 × 4 matrix, a row a texel
+uniform float uMobScale;        // the model's pixels to blocks, and its own size
+vec3 posedBy(out vec4 r0, out vec4 r1, out vec4 r2) {
+    int a = int(bone.x) * 3;
+    r0 = texelFetch(uBones, ivec2(a, 0), 0);
+    r1 = texelFetch(uBones, ivec2(a + 1, 0), 0);
+    r2 = texelFetch(uBones, ivec2(a + 2, 0), 0);
+    if (bone.y >= 0.0) {
+        int b = int(bone.y) * 3;
+        float w = share, u = 1.0 - w;
+        r0 = r0 * u + texelFetch(uBones, ivec2(b, 0), 0) * w;
+        r1 = r1 * u + texelFetch(uBones, ivec2(b + 1, 0), 0) * w;
+        r2 = r2 * u + texelFetch(uBones, ivec2(b + 2, 0), 0) * w;
+    }
+    return vec3(dot(r0.xyz, position) + r0.w, dot(r1.xyz, position) + r1.w, dot(r2.xyz, position) + r2.w) * uMobScale;
+}
+`;
+
+/**
  * The matrix of every bone for a pose: `out` gets 12 numbers per bone, a 3 × 4
  * row-major transform from where the model stands at rest (px) to where the
  * pose puts it (px) — the identity for a bone nothing has moved. Parents come

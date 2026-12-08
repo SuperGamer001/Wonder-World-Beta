@@ -1,0 +1,74 @@
+{
+  "name": "OLIVE_GROVES",
+  "slot": 84,
+  "since": 5,
+  "variantOf": "SCRUBLAND",
+  "category": "land",
+  "temperature": 0.64,
+  "humidity": 0.3,
+  "mapColor": "#7e9a5c",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "LIMESTONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "LIMESTONE",
+      "layers": [
+        {
+          "block": "LIMESTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        },
+        {
+          "block": "GRAVEL",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "LIMESTONE",
+        "scale": 7,
+        "threshold": 0.7
+      },
+      {
+        "block": "DRY_GRASS",
+        "scale": 14,
+        "threshold": 0
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 9,
+        "threshold": 0.58
+      }
+    ]
+  },
+  "structures": {
+    "olive_tree": {
+      "frequency": 0.015
+    },
+    "scrub_bush": {
+      "frequency": 0.006
+    },
+    "house": {
+      "frequency": 0.00002
+    }
+  },
+  "weather": {
+    "precipitation": 0.6
+  }
+}

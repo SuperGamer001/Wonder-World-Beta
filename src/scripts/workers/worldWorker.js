@@ -4,9 +4,10 @@
  * Each worker in the pool handles two message types:
  *
  *   init { seed, blockRegistry, biomes, blockFaceMap, terrainStyle, gentle, terrain, worldGen, farPalette, flat }
- *     → Initialises the generator and the GreedyMesher. worldGen ≥ 2 builds
+ *     → Initialises the generator and the GreedyMesher. worldGen ≥ 3 builds
  *       TerrainGenerator (with the world settings in `terrain`); older worlds
- *       get LegacyWorldGen, the generator they were made with.
+ *       get the generator they were made with: worldGen 2 the frozen copy in
+ *       legacy/v2/, none (1) LegacyWorldGen.
  *     → terrainStyle 'smooth' also creates a SmoothMesher; anything else meshes
  *       exactly as a blocky world always has.
  *     → Responds with { type: 'ready' }.
@@ -59,6 +60,8 @@
 import { BlockRegistry }     from '../engine/BlockRegistry.js';
 import { TerrainGenerator }  from './TerrainGenerator.js';
 import { LegacyWorldGen }    from './legacy/LegacyTerrainGenerator.js';
+import { TerrainGenerator as TerrainGeneratorV2 } from './legacy/v2/TerrainGenerator.js';
+import { biomesOf }          from './Biomes.js';
 import { buildFarTile }      from './FarTiles.js';
 import { GreedyMesher }      from './GreedyMesher.js';
 import { SmoothMesher }      from './SmoothMesher.js';
@@ -104,10 +107,12 @@ function handleInit({ seed, blockRegistry: serialisedReg, biomes, blockFaceMap, 
 
     // A world keeps the generator it was made with: worlds from before the
     // current one (no worldGen) go on generating their old terrain, so what the
-    // player has not explored yet still matches what they have.
-    generator = (worldGen ?? 1) >= 2
-        ? new TerrainGenerator(seed, reg, biomes, terrain, flat)   // flat: a Flat world's settings, or null
-        : new LegacyWorldGen(seed, reg);
+    // player has not explored yet still matches what they have — and has the
+    // biomes its version had, each at its place (Biomes.js biomesOf).
+    const gen = worldGen ?? 1;
+    generator = gen >= 3 ? new TerrainGenerator(seed, reg, biomes, terrain, flat, gen)     // flat: a Flat world's settings, or null
+              : gen === 2 ? new TerrainGeneratorV2(seed, reg, biomesOf(biomes, 2), terrain, flat)
+              : new LegacyWorldGen(seed, reg);
     generator.setFarPalette(farPalette);
     mesher    = new GreedyMesher(reg, blockFaceMap ?? {});
     // gentle: the world's gentle-ground radius (SmoothShape gentleRadius).
@@ -302,6 +307,21 @@ function handleFarTile({ taskId, x0, z0, step, cells, edits }) {
     );
 }
 
+/**
+ * The buffers a job's snapshots came in, to hand back with the reply: they
+ * have been expanded into this worker's own scratch, and the main thread
+ * copies the next snapshots into them (WorkerPool.takeBuffer) rather than
+ * allocating more.
+ */
+function _inputBuffers(chunk, neighbors, diagonals) {
+    const out = new Set();
+    for (const snap of [chunk, ...Object.values(neighbors ?? {}), ...Object.values(diagonals ?? {})]) {
+        const b = snap?.indices?.buffer;
+        if (b && b.byteLength > 0) out.add(b);
+    }
+    return [...out];
+}
+
 function handleLight({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     if (!mesher) {
         console.error('[worldWorker] lightChunk called before init');
@@ -309,7 +329,8 @@ function handleLight({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     }
     const voxelView = _expand(chunk, _selfVoxels);
     const light = _light(voxelView, chunk, neighbors, diagonals, _expandNeighbours(neighbors));
-    self.postMessage({ type: 'chunkLit', taskId, cx, cz, light }, _lightTransferList(light));
+    const recycle = _inputBuffers(chunk, neighbors, diagonals);
+    self.postMessage({ type: 'chunkLit', taskId, cx, cz, light, recycle }, [..._lightTransferList(light), ...recycle]);
 }
 
 function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
@@ -330,7 +351,16 @@ function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     // slopes reach into them, and flowing water's corners do.
     const fluids = mesher.hasFluids(chunk.palette);
     let diagonalViews = null;
-    if (smoother || fluids) {
+    // (Round leaves too: a crown's corner at the chunk's corner reads them; and the wood, drawn as
+    // one surface, is read some blocks round the chunk: here, beside it, and round its corners.)
+    // The levels any of the nine chunks has anything on, where one of them has wood.
+    let wood = null;
+    for (const snap of [chunk, ...Object.values(neighbors ?? {}), ...Object.values(diagonals ?? {})]) {
+        if (!snap || !mesher.hasWood(snap.palette)) continue;
+        if (!wood) wood = { lo: snap.minY | 0, hi: snap.maxY | 0 };
+        else { wood.lo = Math.min(wood.lo, snap.minY | 0); wood.hi = Math.max(wood.hi, snap.maxY | 0); }
+    }
+    if (smoother || fluids || wood || mesher.hasRound(chunk.palette)) {
         diagonalViews = {};
         for (const key of Object.keys(diagonals ?? {})) {
             const snap = diagonals[key], buf = _nbrVoxels[key];
@@ -342,9 +372,9 @@ function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     // smooth pass instead of the greedy one.
     const smoothCtx = smoother ? smoother.prepare(voxelView, neighbourViews, diagonalViews, yRange) : null;
 
-    // Torches and lanterns are drawn from their models, if the palette has any.
+    // Torches, branches and the rest are drawn from their models, and leaves grow their sprigs, if the palette has any.
     const models = mesher.hasModels(chunk.palette);
-    const geo   = mesher.meshGroup(voxelView, neighbourViews, ALL_FACES, yRange, smoothCtx, models, fluids ? { fluids, diagonals: diagonalViews } : null);
+    const geo   = mesher.meshGroup(voxelView, neighbourViews, ALL_FACES, yRange, smoothCtx, models, { fluids, diagonals: diagonalViews, cx, cz, wood });
     geo.rain    = _rainHeights(voxelView, yRange);
     // Which faces of each section open space joins, for the render thread to
     // work out what the camera cannot see (engine/Visibility.js). Sight passes
@@ -353,8 +383,9 @@ function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     // which cells those are from meshing the chunk.
     geo.conn    = connectivityOfRows(mesher.closedRows(), yRange.min, yRange.max);
     const light = _light(voxelView, chunk, neighbors, diagonals, neighbourViews, diagonalViews);
+    const recycle = _inputBuffers(chunk, neighbors, diagonals);
     self.postMessage(
-        { type: 'chunkMeshed', taskId, cx, cz, geo, light },
-        [..._geoTransferList(geo), ..._lightTransferList(light)],
+        { type: 'chunkMeshed', taskId, cx, cz, geo, light, recycle },
+        [..._geoTransferList(geo), ..._lightTransferList(light), ...recycle],
     );
 }

@@ -1,0 +1,9 @@
+{
+  "id": "dark_oak_branch_1",
+  "name": "Dark Oak Twig",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

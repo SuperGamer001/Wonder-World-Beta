@@ -1,0 +1,14 @@
+{
+  "id": "spruce_planks__spruce_branch_5",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "spruce_planks",
+    "count": 2
+  },
+  "ingredients": [
+    {
+      "itemId": "spruce_branch_5",
+      "count": 1
+    }
+  ]
+}

@@ -252,6 +252,9 @@ const MODELS = {
         return { els: [box(...b)], hit: [b], climb: !!s.open, closes: true };
     },
     // Flat against the block behind its facing.
+    // A structure connector (world.js: *Connectors*): nothing drawn and nothing that stops a body —
+    // world.js shows it, and lets the crosshair meet it, only while its item is in hand.
+    connector: () => ({ els: [], pick: [[5, 0, 5, 11, 16, 11]], turn: false }),
     ladder: () => ({ els: [box(0.6, 0, 0, 1, 16, 16, { only: 'ew' })], pick: [[0, 0, 0, 2, 16, 16]], climb: true }),
 
     // ── Things on a wall ─────────────────────────────────────────────────────
@@ -418,6 +421,22 @@ const MODELS = {
         hit: [[2, 0, 2, 14, 1.3, 14]],
         pick: [[2, 0, 2, 14, s.food ? 4 : 2, 14]],
     }),
+    // ── Trees ────────────────────────────────────────────────────────────────
+    // Wood that reaches out to the wood beside it (see branchBoxes): a twig
+    // (`r` 1) … a trunk (7, the log a player builds with). A thick one stops
+    // light and rain as a cube does; a twig (r ≤ 2) is walked through.
+    branch: (s) => {
+        const r = Math.max(1, Math.min(7, Math.round(+s.r || 7)));
+        const pr = Math.max(r, 2);       // a twig is aimed at as if a little thicker
+        return {
+            connect: 'branch', turn: false, lazy: true, r,
+            shade: r >= 6, rain: r >= 4 ? 16 : 0,
+            els: (c) => branchRound(r, c),
+            hit: r > 2 ? (c) => branchBoxes(r, c, false) : NONE,
+            pick: (c) => branchBoxes(pr, c, false),
+        };
+    },
+
     // An anvil: a foot, a waist, and the long face it is worked on, across its facing.
     anvil: () => ({
         els: [box(2, 0, 2, 14, 4, 14), box(4, 4, 3, 12, 5, 13), box(6, 5, 4, 10, 10, 12), box(3, 10, 0, 13, 16, 16)],
@@ -425,6 +444,184 @@ const MODELS = {
         pick: [[2, 0, 2, 14, 10, 14], [3, 10, 0, 13, 16, 16]],
     }),
 };
+
+// ── Branches ─────────────────────────────────────────────────────────────────
+// A tree is made of branches: a block of wood `r` sixteenths from its middle
+// to its side (1 … 7: a twig two sixteenths thick … a trunk fourteen), which
+// reaches out to the branches beside it in all six directions. Its join code
+// (connCode 'branch') has three bits a direction — what is beside it that
+// way: the thickness of the branch there, 7 for ground or a cube it reaches
+// into, 0 for nothing — in the order of BRANCH_DIRS. What stops a body is an
+// arm as thick as the thinner of the two (branchArm), so a twig leaves a trunk
+// as a twig; what is drawn tapers from one to the other (branchRound).
+// It also reaches down into the ground it stands on (its roots), and a thick
+// one (BRANCH_SOLID_R and up) out to any full cube beside or above it, so a
+// wall or a roof of logs meets the stone beside it without a gap.
+export const BRANCH_DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+const BRANCH_FACE = ['e', 'w', 'u', 'd', 's', 'n'];
+export const BRANCH_SOLID_R = 5;
+/** What is beside a branch of join code `c` toward BRANCH_DIRS[d]: a branch's thickness, 7 for ground or a cube, 0 for nothing. */
+export const branchNext = (c, d) => (c >>> (3 * d)) & 7;
+/** How thick the arm of a branch `r` thick is toward BRANCH_DIRS[d]: the thinner of the two (0: none). */
+export const branchArm = (c, d, r) => Math.min(r, branchNext(c, d));
+// Where two pieces of wood `a` and `b` thick meet, at the face between their
+// voxels, the wood is this thick: the thinner, and a share of the difference
+// (BRANCH_FLARE). Both voxels work it out alike, so the wood is one surface
+// across the face, and a twig flares out where it leaves a bough.
+const BRANCH_FLARE = 0.3;
+export const branchFace = (a, b) => Math.min(a, b) + BRANCH_FLARE * Math.abs(a - b);
+// An arm that leaves the side of thicker wood begins, in the middle of that
+// voxel (inside the wood it leaves), this share of the way from its own
+// thickness to that wood's: so it widens into what it grows out of.
+const BRANCH_ROOT = 0.5;
+// The texture of a box of wood whose grain runs along x or z: bark on its long
+// sides (the texture turned so the grain runs with the wood: `swap`), the cut
+// end at its ends.
+const GRAIN = [
+    { mat: { u: 'side', d: 'side', e: 'top', w: 'top' }, swap: 'sn' },
+    null,
+    { mat: { u: 'side', d: 'side', s: 'top', n: 'top' }, swap: 'udew' },
+];
+
+/**
+ * A branch's boxes for its join code, in sixteenths: drawn (`draw`: with the
+ * faces nobody can see left out, and the grain turned the way the wood runs)
+ * or as plain boxes, for what stops a body and what the crosshair meets.
+ * The middle box runs along the axis it is joined on most, through to the
+ * edge of its voxel where an arm as thick as itself goes on; the other arms
+ * are boxes of their own.
+ */
+function branchBoxes(r, c, draw) {
+    const lo = 8 - r, hi = 8 + r;
+    const arm = (d) => branchArm(c, d, r);
+    // The axis it runs along: the one with most arms as thick as itself (up first).
+    let M = 1, best = -1;
+    for (const a of [1, 0, 2]) {
+        const n = (arm(a * 2) === r ? 1 : 0) + (arm(a * 2 + 1) === r ? 1 : 0);
+        if (n > best) { best = n; M = a; }
+    }
+    // Directions 0/1 are ±x, 2/3 ±y, 4/5 ±z: axis a has directions 2a (+) and 2a + 1 (−).
+    const from = [lo, lo, lo], to = [hi, hi, hi];
+    if (arm(M * 2) === r) to[M] = 16;
+    if (arm(M * 2 + 1) === r) from[M] = 0;
+    const out = [];
+    const longAxis = (from[M] === lo && to[M] === hi) ? 1 : M;
+    if (!draw) out.push([from[0], from[1], from[2], to[0], to[1], to[2]]);
+    else {
+        // The middle box's faces: none at the edge of its voxel (a neighbour is
+        // there), and none under an arm that covers the whole face.
+        const extended = longAxis !== 1 || from[1] !== lo || to[1] !== hi;
+        let only = '';
+        for (let d = 0; d < 6; d++) {
+            const a = d >> 1, plus = (d & 1) === 0;
+            if (a === M) { if (plus ? to[a] === 16 : from[a] === 0) continue; }
+            else if (arm(d) === r && !extended) continue;
+            only += BRANCH_FACE[d];
+        }
+        if (only) out.push(box(from[0], from[1], from[2], to[0], to[1], to[2], { only, ...(GRAIN[longAxis] ?? {}) }));
+    }
+    // The arms that are not part of the middle box.
+    for (let d = 0; d < 6; d++) {
+        const t = arm(d);
+        if (t === 0) continue;
+        const a = d >> 1, plus = (d & 1) === 0;
+        if (a === M && t === r) continue;          // in the middle box
+        const f = [8 - t, 8 - t, 8 - t], e = [8 + t, 8 + t, 8 + t];
+        if (plus) { f[a] = a === M ? to[a] : hi; e[a] = 16; } else { f[a] = 0; e[a] = a === M ? from[a] : lo; }
+        if (e[a] <= f[a]) continue;
+        if (!draw) { out.push([f[0], f[1], f[2], e[0], e[1], e[2]]); continue; }
+        // Only its sides: one end is in the middle box, the other against its neighbour.
+        const only = BRANCH_FACE.filter((_, k) => (k >> 1) !== a).join('');
+        out.push(box(f[0], f[1], f[2], e[0], e[1], e[2], { only, ...(GRAIN[a] ?? {}) }));
+    }
+    return out;
+}
+
+/**
+ * What a branch is drawn as: round wood (the user, 2026-12-02: "The trees and
+ * leaves are blocky. They need to be smooth and round"), whose pieces run on
+ * into each other as a tree's do (2026-12-04: "trees look like Link-n-logs.
+ * When logs are connected, their mesh should blend smoothly"). Tubes
+ * (`tube`, drawn by BlockModels.emitTube), in sixteenths of the voxel:
+ *
+ *   • At the face between two pieces of wood both are as thick as
+ *     branchFace says, and slope alike there (`sa`, `sb`: how fast the
+ *     thickness changes from the one's middle to the other's), so the wood is
+ *     one smooth surface across it; between that face and its middle a piece
+ *     tapers to its own thickness. A trunk thins into its boughs, a bough
+ *     into its twigs, and a twig flares out where it leaves a bough.
+ *   • Wood that turns — two arms on different axes and nothing else — bends
+ *     round a quarter circle half a block across, from the middle of the one
+ *     face to the middle of the other, square to each: an elbow is a bend, and
+ *     a limb laid as a staircase of blocks (every diagonal one) is a run of
+ *     bends, not of right angles.
+ *   • Anything else runs along the axis it has most arms on (`core`), through
+ *     to each face with wood beside it, and else to its middle, where it ends
+ *     rounded (`ball`: half a ball, the tube's own end), or, thick and with
+ *     nothing else joining it (a post, a stump), cut at its side (`cap`).
+ *     Every other arm leaves the middle as thick as BRANCH_ROOT says, inside
+ *     the core, and tapers to its face.
+ *   • A branch alone is a post, cut at both ends (`cyl`).
+ *
+ * Every tube is in its voxel (a bend's outside is under half a block from
+ * where it turns). What stops a body and what the crosshair meets are still
+ * the boxes (branchBoxes). A tube's rings have 4 sides where it is thinner
+ * than 2.5 and 8 where thicker (`n`): at a face both pieces use the face's
+ * (`na`, `nb`), and a tube of 8 meets a face of 4 on that square.
+ */
+export const ringOf = (f) => (f < 2.5 ? 4 : 8);
+function branchRound(r, c) {
+    const next = (d) => branchNext(c, d);
+    let count = 0;
+    for (let d = 0; d < 6; d++) if (next(d)) count++;
+    if (count === 0) return [{ cyl: { axis: 1, r, from: 8 - r, to: 8 + r }, capLo: true, capHi: true }];
+    const at = (d) => [8 + 8 * BRANCH_DIRS[d][0], 8 + 8 * BRANCH_DIRS[d][1], 8 + 8 * BRANCH_DIRS[d][2]];
+    const face = (d) => branchFace(r, next(d));
+    // How fast the wood thickens going out through face d: from this one's middle to the next one's.
+    const out = (d) => next(d) - r;
+    const tube = (t) => ({ tube: { ...t, n: Math.max(t.na ?? ringOf(t.ra), t.nb ?? ringOf(t.rb), ringOf(t.rm)) } });
+
+    // An elbow: a quarter circle about the edge of the voxel the two faces share.
+    if (count === 2) {
+        let d1 = -1, d2 = -1;
+        for (let d = 0; d < 6; d++) if (next(d)) { if (d1 < 0) d1 = d; else d2 = d; }
+        if ((d1 >> 1) !== (d2 >> 1)) {
+            const A = at(d1), B = at(d2);
+            return [tube({ a: A, b: B, k: [A[0] + B[0] - 8, A[1] + B[1] - 8, A[2] + B[2] - 8],
+                ra: face(d1), rm: r, rb: face(d2), sa: -out(d1), sb: out(d2),
+                na: ringOf(face(d1)), nb: ringOf(face(d2)), endA: 'face', endB: 'face' })];
+        }
+    }
+    // The core: the axis with most arms (then the thicker, then up first).
+    let M = 1, best = -1;
+    for (const ax of [1, 0, 2]) {
+        const n = (next(ax * 2) ? 1 : 0) + (next(ax * 2 + 1) ? 1 : 0);
+        const score = n * 100 + Math.min(r, next(ax * 2)) + Math.min(r, next(ax * 2 + 1));
+        if (score > best) { best = score; M = ax; }
+    }
+    const dp = M * 2, dm = M * 2 + 1, els = [];
+    if (next(dp) && next(dm)) {
+        els.push(tube({ a: at(dm), b: at(dp), k: null, ra: face(dm), rm: r, rb: face(dp), sa: -out(dm), sb: out(dp),
+            na: ringOf(face(dm)), nb: ringOf(face(dp)), endA: 'face', endB: 'face' }));
+    } else {
+        // From the face with wood beside it in to the middle, rounded there —
+        // or, thick and alone, on to its far side and cut.
+        const d = next(dp) ? dp : dm, D = BRANCH_DIRS[d];
+        const cut = r >= 6 && count === 1;
+        const end = cut ? [8 - r * D[0], 8 - r * D[1], 8 - r * D[2]] : [8, 8, 8];
+        const f = face(d);
+        els.push(tube({ a: at(d), b: end, k: null, ra: f, rm: (f + r) / 2, rb: r, sa: -out(d), sb: 0,
+            na: ringOf(f), endA: 'face', endB: cut ? 'cap' : 'ball' }));
+    }
+    // The other arms, from inside the core out to their faces.
+    for (let d = 0; d < 6; d++) {
+        if (!next(d) || (d >> 1) === M) continue;
+        const arm = Math.min(r, next(d)), from = arm + BRANCH_ROOT * (r - arm), f = face(d);
+        els.push(tube({ a: [8, 8, 8], b: at(d), k: null, ra: from, rm: (from + f) / 2, rb: f, sa: (f - from) * 2, sb: out(d),
+            nb: ringOf(f), endA: 'inside', endB: 'face' }));
+    }
+    return els;
+}
 
 /** A table's legs, in sixteenths: at its corners where no table stands beside it on either side (connCode 'table'). */
 function tableLegs(c) {
@@ -464,11 +661,19 @@ export function compileShape(def) {
     const [c, s] = turn;
     const per = (v, fallback) => {
         v ??= fallback;
-        if (typeof v === 'function') { const all = []; for (let k = 0; k < 16; k++) all.push(place(v(k), c, s)); return all; }
+        if (typeof v === 'function') {
+            // A code with more values than are worth working out beforehand (a
+            // branch's): each worked out when first asked for, and kept.
+            if (m.lazy) {
+                const cache = new Map();
+                return (k) => { let b = cache.get(k); if (!b) { b = place(v(k), c, s); cache.set(k, b); } return b; };
+            }
+            const all = []; for (let k = 0; k < 16; k++) all.push(place(v(k), c, s)); return all;
+        }
         return place(v, c, s);
     };
     const hit = per(m.hit, NONE);
-    const hasHit = Array.isArray(hit) ? true : hit.length > 0;
+    const hasHit = typeof hit === 'function' || Array.isArray(hit) ? true : hit.length > 0;
     return {
         model: def.model,
         // What another block's shape asks of this one (connCode): which way it faces, which way up it is.
@@ -477,8 +682,9 @@ export function compileShape(def) {
         cos: c, sin: s,
         tilt: !!m.tilt,
         connect: m.connect || false,             // how its neighbours change it (connCode), or false
+        r: m.r ?? 0,                             // a branch's thickness (connCode 'branch')
         els: m.els,                              // elements, or (conn) => elements
-        hit,                                     // Float32Array, or one for each of the 16 ways it can join
+        hit,                                     // Float32Array, or one for each of the 16 ways it can join, or code => Float32Array
         pick: per(m.pick, m.hit ?? FULL.slice()),
         collides: hasHit,
         tall: !!m.tall, climb: !!m.climb, wash: !!m.wash, soft: !!m.soft, shade: !!m.shade, joins: !!m.joins,
@@ -506,13 +712,27 @@ export function shapeFlags(def) {
  * what is drawn is what is met.
  *
  * @param sh       the block's compiled shape
- * @param idAt     (dx, dz) → the id of the block beside it, that way
+ * @param idAt     (dx, dz, dy = 0) → the id of the block beside it, that way (dy: above or below, for a branch)
  * @param shapeOf  id → its compiled shape, or undefined for a cube
  * @param joinOf   id → whether a fence reaches out to it
  */
 export function connCode(sh, idAt, shapeOf, joinOf) {
     // (No closures made here: it is asked on every collision test beside a fence, a stair or furniture.)
     switch (sh.connect) {
+        case 'branch': {
+            // What is beside it, each way: a branch (its thickness); the ground
+            // under it, or, thick, a full cube (7: wood reaches into it whole).
+            const r = sh.r;
+            let c = 0;
+            for (let d = 0; d < 6; d++) {
+                const D = BRANCH_DIRS[d], id = idAt(D[0], D[2], D[1]), o = shapeOf(id);
+                let a = 0;
+                if (o) { if (o.model === 'branch') a = o.r; }
+                else if ((d === 3 || r >= BRANCH_SOLID_R) && joinOf(id)) a = 7;
+                c |= a << (3 * d);
+            }
+            return c;
+        }
         case 'fence':
             return (joinOf(idAt(1, 0)) ? CONN_E : 0) | (joinOf(idAt(-1, 0)) ? CONN_W : 0)
                  | (joinOf(idAt(0, 1)) ? CONN_S : 0) | (joinOf(idAt(0, -1)) ? CONN_N : 0);
@@ -604,7 +824,7 @@ export class ShapeSet {
         this._s = [];
         // What connCode reads, made once: conn says where it is asking about.
         this._w = null; this._x = 0; this._y = 0; this._z = 0;
-        this._idAt = (dx, dz) => this._w.getBlock(this._x + dx, this._y, this._z + dz);
+        this._idAt = (dx, dz, dy = 0) => this._w.getBlock(this._x + dx, this._y + dy, this._z + dz);
         this._shapeOf = (id) => this._s[id];
         this._joinOf = (id) => this._join[id] === 1;
         // What a fence reaches out to: a full cube that is not see-through, or
@@ -631,7 +851,7 @@ export class ShapeSet {
 
     _boxes(which, sh, world, x, y, z) {
         const b = sh[which];
-        return Array.isArray(b) ? b[this.conn(world, x, y, z, sh)] : b;
+        return typeof b === 'function' ? b(this.conn(world, x, y, z, sh)) : Array.isArray(b) ? b[this.conn(world, x, y, z, sh)] : b;
     }
 
     /** Does the box (x0 … z1, world space) touch what stops a body of the shaped block at (bx, by, bz)? */

@@ -1,0 +1,32 @@
+{
+  "id": 1250,
+  "name": "STRUCTURE_POST",
+  "terrainType": "solid",
+  "color": [
+    0.36,
+    0.27,
+    0.19
+  ],
+  "topColor": [
+    0.25,
+    0.38,
+    0.58
+  ],
+  "interactable": true,
+  "interactType": "structure",
+  "hardness": 1.5,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "structure_post",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Structure_Post_Top.png",
+    "side": "Structure_Post_Side.png",
+    "bottom": "Structure_Post_Bottom.png"
+  },
+  "sound": "wood",
+  "flammable": 0
+}

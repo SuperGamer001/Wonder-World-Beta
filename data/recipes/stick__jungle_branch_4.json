@@ -1,0 +1,14 @@
+{
+  "id": "stick__jungle_branch_4",
+  "station": "hand",
+  "result": {
+    "itemId": "stick",
+    "count": 2
+  },
+  "ingredients": [
+    {
+      "itemId": "jungle_branch_4",
+      "count": 1
+    }
+  ]
+}

@@ -43,6 +43,9 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 function agrees(c, ref) {
     if (!same(c.toUint16Array(), ref)) return 'toUint16Array';
     if (!same(expand(c.snapshot()), ref)) return 'snapshot';
+    // … and copied into a buffer a worker gave back, bigger than needed and full of old bytes (WorkerPool.takeBuffer).
+    const used = (n) => { const b = new ArrayBuffer(n + 4096); new Uint8Array(b).fill(173); return b; };
+    if (!same(expand(c.snapshot(used)), ref)) return 'snapshot into a used buffer';
     for (let n = 0; n < 4000; n++) {
         const lx = rnd(16), ly = rnd(CHUNK_SIZE_Y), lz = rnd(16);
         if (c.getVoxel(lx, ly, lz) !== ref[voxelIndex(lx, ly, lz)]) return `getVoxel ${lx},${ly},${lz}`;

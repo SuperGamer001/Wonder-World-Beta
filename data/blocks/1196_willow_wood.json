@@ -1,0 +1,25 @@
+{
+  "id": 1196,
+  "name": "WILLOW_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.4,
+    0.34,
+    0.24
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "willow_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Willow_Log_Top.png",
+    "side": "Willow_Log.png",
+    "bottom": "Willow_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

@@ -1,0 +1,86 @@
+{
+  "name": "MARSH",
+  "slot": 45,
+  "since": 5,
+  "category": "land",
+  "priority": 2,
+  "temperature": 0.46,
+  "humidity": 0.85,
+  "mapColor": "#6e8f55",
+  "select": {
+    "temperature": [
+      0.34,
+      0.5
+    ],
+    "humidity": [
+      0.68,
+      1.2
+    ],
+    "elevation": [
+      50,
+      68
+    ],
+    "slope": [
+      0,
+      0.3
+    ]
+  },
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "SILT",
+        "depth": 2
+      },
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "SILT",
+      "layers": [
+        {
+          "block": "SILT",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "MUD",
+        "scale": 9,
+        "threshold": 0.38
+      },
+      {
+        "block": "SILT",
+        "scale": 13,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {
+    "swamp_tree": {
+      "frequency": 0.0003
+    }
+  },
+  "weather": {
+    "precipitation": 1.3,
+    "misty": 1
+  }
+}

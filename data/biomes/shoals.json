@@ -1,0 +1,45 @@
+{
+  "name": "SHOALS",
+  "slot": 65,
+  "since": 5,
+  "variantOf": "OCEAN",
+  "category": "ocean",
+  "temperature": 0.5,
+  "humidity": 1,
+  "mapColor": "#1a4090",
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 1
+      }
+    ],
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "CLAY",
+        "scale": 12,
+        "threshold": 0.4
+      },
+      {
+        "block": "GRAVEL",
+        "scale": 10,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {}
+}

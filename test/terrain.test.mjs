@@ -20,9 +20,11 @@ import { BlockRegistry } from '../src/scripts/engine/BlockRegistry.js';
 import { CHUNK_SIZE, CHUNK_SIZE_Y, WORLD_MIN_Y } from '../src/scripts/engine/ChunkData.js';
 import { TerrainGenerator } from '../src/scripts/workers/TerrainGenerator.js';
 import { LegacyWorldGen } from '../src/scripts/workers/legacy/LegacyTerrainGenerator.js';
+import { TerrainGenerator as TerrainGeneratorV2 } from '../src/scripts/workers/legacy/v2/TerrainGenerator.js';
 import { Geography, NO_WATER } from '../src/scripts/workers/Geography.js';
-import { BiomeSet } from '../src/scripts/workers/Biomes.js';
+import { BiomeSet, biomesOf } from '../src/scripts/workers/Biomes.js';
 import { FLAT_TOP, normaliseFlat } from '../src/scripts/engine/FlatWorld.js';
+import { WaterSimulator } from '../src/scripts/engine/WaterSimulator.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readDir = (d) => fs.readdirSync(path.join(root, d)).map(f => JSON.parse(fs.readFileSync(path.join(root, d, f), 'utf8')));
@@ -38,6 +40,19 @@ function check(name, ok, detail = '') {
     if (!ok) failures++;
 }
 const N = CHUNK_SIZE, SZ = N * CHUNK_SIZE_Y;
+// The pinned hashes are of chunks as they were laid out when the world was 448
+// blocks tall: each level of sixteen, bottom up, a row of z at a time. Fed the
+// same bytes in the same order however tall the world is now (2026-12-05: 640),
+// and nothing above those 448 levels: an old generator makes the same world.
+let _aboveOld = 0;
+function hashChunk(h, v) {
+    const OLD = 448;
+    for (let z = 0; z < N; z++) {
+        const at = z * SZ;
+        h.update(new Uint8Array(v.buffer, v.byteOffset + at * 2, Math.min(OLD, CHUNK_SIZE_Y) * N * 2));
+        for (let i = at + OLD * N; i < at + SZ; i++) if (v[i] !== 0) _aboveOld++;
+    }
+}
 
 // ── Old worlds ───────────────────────────────────────────────────────────────
 // The hash of 81 chunks of seed 4242 from the generator as it was before the
@@ -48,10 +63,198 @@ const N = CHUNK_SIZE, SZ = N * CHUNK_SIZE_Y;
     const h = createHash('sha1');
     for (let cz = -4; cz <= 4; cz++) for (let cx = -4; cx <= 4; cx++) {
         const v = gen.generate(cx, cz);
-        h.update(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+        hashChunk(h, v);
     }
     const got = h.digest('hex');
     check('legacy generator reproduces pre-overhaul worlds exactly', got === 'aecae455623621b6d17286c4b9af8f5887a8f7ad', got);
+}
+// … and worlds of worldGen 2, whose generator (rivers at sea level, trees of
+// cubes) was frozen into legacy/v2/ when worldGen 3 replaced it: 49 chunks of
+// seed 4242, structures and plants included, hashed on 2026-11-30.
+{
+    const gen = new TerrainGeneratorV2(4242, reg, biomesOf(biomes, 2), terrain);
+    const h = createHash('sha1');
+    for (let cz = -3; cz <= 3; cz++) for (let cx = -3; cx <= 3; cx++) {
+        const v = gen.generate(cx * 3, cz * 3);
+        hashChunk(h, v);
+    }
+    const got = h.digest('hex');
+    // (f41ac1b7… until 2026-12-01, when the mushroom fields were taken out:
+    // five of these chunks are on or beside an island of them. With them put
+    // back, the frozen generator still gives f41ac1b7.)
+    check('worldGen 2 (frozen in legacy/v2/) reproduces its worlds exactly', got === '1eefeb8bce2b620bd9c5d35f3871cb8d3e4c2b10', got);
+}
+// … and worlds of worldGen 3, which the current generator makes without the
+// biomes of 4 (Biomes.js biomesOf): the same 49 chunks, hashed on 2026-12-01,
+// when the mushroom fields were taken out (their land is the only land of a
+// world of 3 that came out different) and worldGen 4 brought ten biomes.
+// Changing what this generator makes for 4 means freezing it for 3 first.
+{
+    const gen = new TerrainGenerator(4242, reg, biomes, terrain, null, 3);
+    const h = createHash('sha1');
+    for (let cz = -3; cz <= 3; cz++) for (let cx = -3; cx <= 3; cx++) {
+        const v = gen.generate(cx * 3, cz * 3);
+        hashChunk(h, v);
+    }
+    const got = h.digest('hex');
+    check('worldGen 3 reproduces its worlds exactly', got === '282e754bf9eee8e56551a19dabd3d2635277388d', got);
+}
+// … and of worldGen 4, whose lakes' floors follow the land under them (5's
+// only go down toward the middle): the same 49 chunks, hashed on 2026-12-05.
+{
+    const gen = new TerrainGenerator(4242, reg, biomes, terrain, null, 4);
+    const h = createHash('sha1');
+    for (let cz = -3; cz <= 3; cz++) for (let cx = -3; cx <= 3; cx++) {
+        const v = gen.generate(cx * 3, cz * 3);
+        hashChunk(h, v);
+    }
+    const got = h.digest('hex');
+    check('worldGen 4 reproduces its worlds exactly', got === 'd974bc2b96a84dd22c04e15b7e15dba37cdc4af8', got);
+}
+check('the old generators put nothing above the 448 levels the world had', _aboveOld === 0, `${_aboveOld} blocks`);
+// … and of worldGen 5, the first of the world 640 high (so hashed whole), whose
+// rivers run along the zero lines of a noise: the same 49 chunks, 2026-12-06,
+// when worldGen 6's drainage network replaced them.
+{
+    const gen = new TerrainGenerator(4242, reg, biomes, terrain, null, 5);
+    const h = createHash('sha1');
+    for (let cz = -3; cz <= 3; cz++) for (let cx = -3; cx <= 3; cx++) {
+        const v = gen.generate(cx * 3, cz * 3);
+        h.update(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    }
+    const got = h.digest('hex');
+    check('worldGen 5 reproduces its worlds exactly', got === '52f47c5227800ebc72e91a8f0e56602256b3abe3', got);
+}
+// … and of worldGen 6, whose rivers and lakes are a drainage network, with
+// the biomes and the mountains of 5: the same 49 chunks, 2026-12-07, when
+// worldGen 7 made the biomes bigger and the mountains fewer and gentler.
+{
+    const gen = new TerrainGenerator(4242, reg, biomes, terrain, null, 6);
+    const h = createHash('sha1');
+    for (let cz = -3; cz <= 3; cz++) for (let cx = -3; cx <= 3; cx++) {
+        const v = gen.generate(cx * 3, cz * 3);
+        h.update(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    }
+    const got = h.digest('hex');
+    check('worldGen 6 reproduces its worlds exactly', got === '33dd56d420f8a4defafff19a23a91983da3edad5', got);
+}
+// Rivers only ever go down (worldGen 6, the drainage network; the user,
+// 2026-12-06: "Lakes in current worlds keep moving up and down through the
+// same stream over and over again"). Over a stretch of land with a lake, a
+// river out of it and one through a hill in a cave, every river's water is
+// split into the runs of one level: no run has only higher water beside it
+// (a dip the river climbs out of again) unless it meets a lake or the sea at
+// its level or under it — or the edge of the map. A world of 5 has them.
+{
+    const dips = (ver) => {
+        const geo = new Geography(2024, new BiomeSet(biomes, ver));
+        const X0 = 300, Z0 = -1000, M = 768, W = 128;
+        const lvl = new Int16Array(M * M).fill(NO_WATER), kind = new Uint8Array(M * M);   // 1 river, 2 other water
+        for (let bx = 0; bx < M; bx += W) for (let bz = 0; bz < M; bz += W) {
+            const O = geo.region(X0 + bx, Z0 + bz, W, 1);
+            for (let lx = 0; lx < W; lx++) for (let lz = 0; lz < W; lz++) {
+                const o = lx * W + lz, i = (bx + lx) + (bz + lz) * M;
+                const river = (O.flags[o] & 2) && !(O.flags[o] & 1);
+                if (O.water[o] !== NO_WATER) { lvl[i] = O.water[o]; kind[i] = river && O.water[o] > 64 ? 1 : 2; }
+                else if (O.tunWater[o] !== NO_WATER) { lvl[i] = O.tunWater[o]; kind[i] = 1; }
+            }
+        }
+        const run = new Int32Array(M * M).fill(-1);
+        let count = 0, runs = 0;
+        for (let s = 0; s < M * M; s++) {
+            if (kind[s] !== 1 || run[s] >= 0) continue;
+            const cells = [s]; run[s] = runs;
+            let lower = false, higher = false, other = false, edge = false;
+            for (let h = 0; h < cells.length; h++) {
+                const i = cells[h], x = i % M, z = (i / M) | 0;
+                if (x === 0 || z === 0 || x === M - 1 || z === M - 1) edge = true;
+                for (const m of [x > 0 ? i - 1 : -1, x < M - 1 ? i + 1 : -1, i - M, i + M]) {
+                    if (m < 0 || m >= M * M || kind[m] === 0) continue;
+                    if (kind[m] === 2) { if (lvl[m] <= lvl[s]) other = true; continue; }
+                    if (lvl[m] === lvl[s]) { if (run[m] < 0) { run[m] = runs; cells.push(m); } }
+                    else if (lvl[m] < lvl[s]) lower = true; else higher = true;
+                }
+            }
+            runs++;
+            if (higher && !lower && !other && !edge) count++;
+        }
+        return { count, runs };
+    };
+    const v6 = dips(6), v5 = dips(5);
+    check('rivers only ever go down, from water to water (worldGen 6; 5 left as it was)', v6.runs > 12 && v6.count === 0 && v5.count > 5,
+        `dips a river climbs out of: ${v6.count} in ${v6.runs} runs of one level (worldGen 5: ${v5.count} in ${v5.runs})`);
+}
+// A lake's floor only goes down on the way in to its middle (worldGen 5,
+// Geography lakeBowls; the user, 2026-12-05: "never up in any way"): for
+// every column of four lakes, the column a step nearer the middle is no
+// higher. A world of 4 keeps its floors, which follow the land under them.
+{
+    const rises = (ver) => {
+        const geo = new Geography(2026, new BiomeSet(biomes, ver));
+        const lakes = [...geo._collectLakes(-6000, -6000, 6000, 6000)].filter(L => L.r > 10 && L.r < 40).slice(0, 4);
+        let cols = 0, up = 0, most = 0;
+        for (const L of lakes) {
+            const R = Math.ceil(L.r * 1.35), top = new Map();
+            for (let x = Math.floor(L.x) - R; x <= Math.floor(L.x) + R; x++) for (let z = Math.floor(L.z) - R; z <= Math.floor(L.z) + R; z++) {
+                const c = geo.column(x, z);
+                if ((c.flags & 1) && c.water === L.level && c.top < L.level) top.set(x + ',' + z, c.top);
+            }
+            for (const [k, t] of top) {
+                const [x, z] = k.split(',').map(Number);
+                const dx = L.x - x, dz = L.z - z, d = Math.hypot(dx, dz);
+                if (d < 1.5) continue;
+                const n = top.get(Math.round(x + dx / d) + ',' + Math.round(z + dz / d));
+                if (n === undefined) continue;
+                cols++;
+                if (n > t) { up++; most = Math.max(most, n - t); }
+            }
+        }
+        return { cols, up, most };
+    };
+    const v4 = rises(4), v5 = rises(5);
+    check('a lake\'s floor only goes down toward its middle (worldGen 5; 4 left as it was)',
+        v5.cols > 5000 && v5.most <= 1 && v5.up < v5.cols * 0.002 && v4.up > v5.up * 5,
+        `rises a step in: ${v5.up} of ${v5.cols} (most ${v5.most}); worldGen 4: ${v4.up} (most ${v4.most})`);
+}
+// Which biomes a world has: each version its own, each biome at its place.
+{
+    const v3 = new BiomeSet(biomes, 3).list, v4 = new BiomeSet(biomes, 4).list;
+    const added = biomes.filter(b => b.since === 4).map(b => b.name);
+    check('worldGen 4 brings ten biomes, and a world of 3 has none of them',
+        added.length === 10 && !v3.some(b => added.includes(b.name)) && added.every(n => v4.some(b => b.name === n)), added.join(', '));
+    check('… and keeps every biome of its own at its place, the mushroom fields\' (12) empty',
+        v3.length === 28 && v3[12].name === 'RETIRED_12' && v3.every((b, i) => i === 12 || b.legacy.slot === i));
+    check('every biome has a place of its own', new Set(biomes.map(b => b.slot)).size === biomes.length && biomes.every(b => Number.isInteger(b.slot)));
+    const five = biomes.filter(b => b.since === 5), v5 = new BiomeSet(biomes, 5);
+    const fresh = five.filter(b => !b.variantOf), varied = five.filter(b => b.variantOf);
+    const bases = biomes.filter(b => !b.variantOf).map(b => b.name);
+    check('worldGen 5 brings fifteen biomes and a variant of every biome, none of them in a world of 4',
+        fresh.length === 15 && varied.length === bases.length && bases.every(n => varied.some(v => v.variantOf === n))
+        && !v4.some(b => b.legacy?.since === 5) && five.every(b => v5.list.some(x => x.name === b.name)),
+        `${fresh.length} new, ${varied.length} variants of ${bases.length} biomes`);
+    check('… each variant listed on its base, and never chosen by the climate itself',
+        v5.list.filter(b => b.variantOf).every(b => v5.byName.get(b.variantOf)?.variants.includes(b.index))
+        && Object.values(v5.byCategory).every(c => c.every(b => !b.variantOf)) && !new BiomeSet(biomes, 4).hasVariants);
+}
+// A river through standing water is that water (Geography STILL_EDGE): on seed
+// 338173765 one runs through a swamp's pools at 1100…1240, 180…260 and on into
+// the sea, and its bed was a stripe of river sand across the pools' mud. In
+// worlds of 4 on, no river bed lies in the middle of still water; a world of 3
+// is left as it was.
+{
+    // The river bed in the pools' middle (it runs in at their north-east and out at their south-west).
+    const inPool = (ver) => {
+        const geo = new Geography(338173765, new BiomeSet(biomes, ver));
+        let n = 0;
+        for (let x = 1076; x <= 1200; x += 2) for (let z = 186; z <= 250; z += 2) {
+            const c = geo.column(x, z);
+            if (c.water !== NO_WATER && geo.biomes.list[c.biome].category === 'river') n++;
+        }
+        return n;
+    };
+    const old = inPool(3), now = inPool(4);
+    check('a river through a pool is the pool\'s, its bed the pool\'s (worldGen 4; 3 left as it was)', old > 20 && now === 0,
+        `river bed amid still water: ${now} (worldGen 3: ${old})`);
 }
 
 // ── Determinism ──────────────────────────────────────────────────────────────
@@ -146,6 +349,106 @@ function waterLeaks(seed, X, Z) {
     }
 }
 
+// ── Rivers (worldGen 3) ──────────────────────────────────────────────────────
+// Rivers follow the land down in steps (Geography RIVER_MARGIN), with a
+// waterfall at each; through high ground in caves; at sea level, cutting
+// their valley, only rarely. All three are there, and the water of each holds
+// under the water simulator: nothing beside air, and nothing it would change.
+{
+    const geo = new Geography(4242, new BiomeSet(biomes));
+    let wet = 0, high = 0, falls = 0, caves = 0, n = 0;
+    for (let x = -6000; x <= 6000; x += 60) for (let z = -6000; z <= 6000; z += 60) {
+        const c = geo.column(x, z); n++;
+        if ((c.flags & 2) && c.water !== NO_WATER) { wet++; if (c.water > 64) high++; }
+        if (c.fall !== NO_WATER) falls++;
+        if (c.tunWater !== NO_WATER) caves++;
+    }
+    check('rivers come down from the hills: a good share of river water stands above the sea, and steps down in falls', wet > 100 && high > wet * 0.25 && falls > 3,
+          `${wet} river samples, ${high} above sea level, ${falls} falls`);
+    check('… and go through high ground in caves', caves > 20, `${caves} samples of a river in a cave`);
+    // Where a river's line runs on out from the coast, the sea floor stays the
+    // sea floor: the ground beside a river is held up to its water only on
+    // land. (It was everywhere, and stood two lines of land up out of the sea.)
+    {
+        const { Geography: GeographyV2, NO_WATER: NW2 } = await import('../src/scripts/workers/legacy/v2/Geography.js');
+        const { BiomeSet: BiomeSetV2 } = await import('../src/scripts/workers/legacy/v2/Biomes.js');
+        const old = new GeographyV2(4242, new BiomeSetV2(biomesOf(biomes, 2)));
+        let sea = 0, risen = 0, where = '';
+        for (let x = -4000; x <= 4000; x += 37) for (let z = -4000; z <= 4000; z += 37) {
+            const a = old.column(x, z);
+            // The sea, not a swamp's pool by it: since worldGen 5 the land is not
+            // the same shape everywhere (its mountains are taller and broader).
+            if (a.water === NW2 || a.top >= 58 || old.biomes.list[a.biome].category !== 'ocean') continue;
+            // (A fjord is cut only in cold country, and from worldGen 7 the
+            // climate is on a wider scale: a fjord of worldGen 2 can be warm
+            // coast now, and an island it cut through whole. Not a river's doing.)
+            const now = geo.column(x, z);
+            if (now.flags & 8) continue;
+            old._raw(x, z, old._pt, 0);
+            if (old._pt.FL[0] > 0.3) continue;
+            sea++;
+            if (now.water === NO_WATER) { risen++; if (!where) where = ` e.g. ${x},${z}`; }
+        }
+        check('… and raise no land out of the sea', sea > 1000 && risen === 0, `${risen} of ${sea} samples of deep sea dry${where}`);
+    }
+    // Nor cross an inlet on their own level: over ground under the sea (a
+    // fjord cut deep inland, where the river's level stood well above it) a
+    // river is at the sea's level, and falls into it. A fjord on seed 2026
+    // had rivers at 68 and 70 running over it as ridges of water.
+    {
+        const fj = new Geography(2026, new BiomeSet(biomes));
+        let ridges = 0, where = '';
+        const sea = (x, z) => fj.column(x, z).water === 64;
+        for (let x = -6100; x <= -5900; x += 2) for (let z = -5000; z <= -4300; z += 2) {
+            const c = fj.column(x, z);
+            if (c.water === NO_WATER || c.water <= 64) continue;
+            if ((sea(x + 2, z) && sea(x - 2, z)) || (sea(x, z + 2) && sea(x, z - 2))) { ridges++; if (!where) where = ` e.g. ${x},${z}`; }
+        }
+        check('… nor cross an inlet of the sea on their own level', ridges === 0, `${ridges} samples of river water above the sea with the sea on both sides${where}`);
+    }
+
+    const find = (pred) => {
+        for (let r = 0; r < 9000; r += 48) for (let k = 0, m = Math.max(1, Math.round(r / 12)); k < m; k++) {
+            const a = k / m * Math.PI * 2, x = Math.round(Math.cos(a) * r), z = Math.round(Math.sin(a) * r);
+            if (pred(geo.column(x, z))) return [x, z];
+        }
+        return null;
+    };
+    const gen = new TerrainGenerator(4242, reg, biomes, terrain);
+    const water = reg.getByName('WATER').id;
+    for (const [label, pred] of [
+        ['a river stepping down', (c) => c.fall !== NO_WATER && c.fall >= 70],
+        ['a river in a cave', (c) => c.tunWater !== NO_WATER],
+    ]) {
+        const p = find(pred);
+        if (!p) { check(`water holds: ${label}`, false, 'none found'); continue; }
+        const pcx = Math.floor(p[0] / N), pcz = Math.floor(p[1] / N), R = 3;
+        const chunks = new Map();
+        for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) chunks.set(`${pcx + dx},${pcz + dz}`, gen.generate(pcx + dx, pcz + dz));
+        const at = (x) => ((x % N) + N) % N;
+        const vox = (x, z) => chunks.get(`${Math.floor(x / N)},${Math.floor(z / N)}`);
+        const world = {
+            getBlock: (x, y, z) => { const v = vox(x, z); return v && y >= WORLD_MIN_Y && y < WORLD_MIN_Y + CHUNK_SIZE_Y ? v[at(x) + (y - WORLD_MIN_Y) * N + at(z) * SZ] : 0; },
+            setBlock: (x, y, z, id) => { const v = vox(x, z); if (v) v[at(x) + (y - WORLD_MIN_Y) * N + at(z) * SZ] = id; },
+            getChunk: (cx, cz) => (chunks.has(`${cx},${cz}`) ? { generated: true } : null),
+        };
+        const sim = new WaterSimulator(world, reg);
+        const x0 = (pcx - R + 1) * N, x1 = (pcx + R) * N, z0 = (pcz - R + 1) * N, z1 = (pcz + R) * N;
+        let open = 0, flowing = 0, changed = 0;
+        for (let x = x0; x < x1; x++) for (let z = z0; z < z1; z++) for (let y = WORLD_MIN_Y + 1; y < 300; y++) {
+            const id = world.getBlock(x, y, z), f = reg.fluidOf(id);
+            if (!f) continue;
+            if (f !== 9) flowing++;
+            sim.touch(x, y, z);
+            if (id === water) for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) if (world.getBlock(x + dx, y + dy, z + dz) === 0) open++;
+        }
+        sim.onChange = (x, y, z) => { if (x >= x0 + 8 && x < x1 - 8 && z >= z0 + 8 && z < z1 - 8) changed++; };
+        for (let s = 0; s < 30 && sim.pending; s++) sim.step();
+        check(`water holds: ${label} at ${p} — nothing beside air, nothing the simulator would change`, open === 0 && changed === 0,
+              `${open} faces open to air, ${changed} blocks the simulator changed, ${flowing} falling or flowing`);
+    }
+}
+
 // ── Data ─────────────────────────────────────────────────────────────────────
 {
     const names = new Set(blocks.map(b => b.name));
@@ -183,7 +486,9 @@ function waterLeaks(seed, X, Z) {
     for (const seed of [4242, 777, 31337, 2024]) {
         const geo = new Geography(seed, new BiomeSet(biomes));
         let land = 0, n = 0, rivers = 0, lakes = 0;
-        for (let x = -7000; x <= 7000; x += 50) for (let z = -7000; z <= 7000; z += 50) {
+        // (As wide as the biomes: worldGen 7's are 3.2 times as wide as 6's,
+        // which this looked at ±7000 blocks of.)
+        for (let x = -22400; x <= 22400; x += 160) for (let z = -22400; z <= 22400; z += 160) {
             const c = geo.column(x, z);
             n++;
             seen.add(geo.biomes.list[c.biome].name);
@@ -198,6 +503,7 @@ function waterLeaks(seed, X, Z) {
     const all = biomes.map(b => b.name);
     const never = all.filter(b => !seen.has(b));
     check('every biome appears on some seed', never.length === 0, never.join(', '));
+    check('… and a place a biome was taken out of is never chosen', ![...seen].some(n => n.startsWith('RETIRED_')));
 }
 
 // ── Speed ────────────────────────────────────────────────────────────────────

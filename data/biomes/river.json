@@ -1,5 +1,6 @@
 {
   "name": "RIVER",
+  "slot": 15,
   "category": "river",
   "temperature": 0.5,
   "humidity": 0.6,

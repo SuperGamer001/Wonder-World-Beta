@@ -1,0 +1,21 @@
+{
+  "id": 1302,
+  "name": "VOLCANIC_ASH",
+  "terrainType": "mesh",
+  "color": [
+    0.38,
+    0.37,
+    0.36
+  ],
+  "hardness": 0.5,
+  "tool": "shovel",
+  "drops": [
+    {
+      "itemId": "volcanic_ash",
+      "count": 1
+    }
+  ],
+  "texture": "Volcanic_Ash.png",
+  "blend": 44,
+  "sound": "sand"
+}

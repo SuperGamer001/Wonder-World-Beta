@@ -1,0 +1,23 @@
+{
+  "id": "structure_post",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "structure_post",
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "itemId": "wooden_planks",
+      "count": 4,
+      "any": "planks"
+    },
+    {
+      "itemId": "iron_ingot",
+      "count": 2
+    },
+    {
+      "itemId": "glass",
+      "count": 1
+    }
+  ]
+}

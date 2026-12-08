@@ -1,0 +1,9 @@
+{
+  "id": "birch_branch_2",
+  "name": "Birch Thin Branch",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

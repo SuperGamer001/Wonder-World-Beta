@@ -46,8 +46,10 @@
 import * as THREE from 'three';
 import { MODELS } from './engine/MobModelDefs.js';
 import { PX, shapeMesh, partShown, layoutKey, packCells } from './engine/MobShapes.js';
-import { ANIMATORS, makePose, resetPose, makeAnimState, poseMatrices } from './engine/MobAnim.js';
+import { ANIMATORS, makePose, resetPose, makeAnimState, poseMatrices, GPU_POSE_PARS } from './engine/MobAnim.js';
 import { faceSetup, faceKey, shadeFace, faceBusy, expressionBoxes, EXPRESSIONS, EXPR } from './engine/QuiddleFace.js';
+import { assetUrl, hasAsset } from './engine/Assets.js';
+import { ATMOS_GLSL, CLOUD_VEIL_GLSL, UNDER_GLSL } from './AtmosGLSL.js';
 
 // How a vertex is shaded, as terrain is: SHADE_AMBIENT is what the sky gives a
 // surface turned away from the light, SHADE_SKY how much of that an underside
@@ -78,6 +80,44 @@ const LOOK_BUDGET_MS = 4;
 const WAIT = Symbol('wait');
 // What a mob whose look is still being made is drawn with: nothing.
 const NOT_YET = new THREE.MeshBasicMaterial({ visible: false });
+
+// ── Fog and cloud on the mobs ────────────────────────────────────────────────
+// A mob is veiled by what veils the ground at its distance (the user,
+// 2026-12-02: "Fog and clouds don't affect mobs which makes them way too easy
+// to find (or can be kind of freaky at times)"): the render-distance fog, the
+// weather's fog and haze, the cloud between the camera and it, and the water
+// when the camera is in it — the very functions the chunk shaders use
+// (AtmosGLSL), on the world's own uniforms (setFog). Three.js's own fog, which
+// these materials used to have, was one colour, by view depth, and knew no
+// weather. Until setFog (the Character screen, the menus) it does nothing.
+const FOG_GLSL = ATMOS_GLSL + CLOUD_VEIL_GLSL + UNDER_GLSL + `
+uniform float uFogNear;
+uniform float uFogFar;
+uniform float uMobFog;
+uniform bool  uLinearOut;
+varying vec3 vMobWorld;
+vec3 mobFog(vec3 c) {
+    vec3 r = vMobWorld - cameraPosition;
+    vec2 a = r.xz * r.xz;
+    float f = clamp((sqrt(sqrt(dot(a, a))) - uFogNear) / max(uFogFar - uFogNear, 0.001), 0.0, 1.0);
+    float w = 0.0;
+    if (uHaze > 0.0 || uFogDensity > 0.0) { w = weatherFog(cameraPosition, r); f = max(f, w); }
+    // As the land (world.js applyFog): into the sky behind, or the weather's fog.
+    if (f > 0.0) { vec3 d = normalize(r); c = mix(c, mix(skyColorFor(d), fogColorFor(d), w), f); }
+    if (uUnder.y > 0.5) c = underFog(c, r);
+    return cloudVeil(c, r);
+}
+`;
+// Where Three.js's fog went (after the colour is in the target's space: display values on the canvas, linear for Eye Adaptation).
+const FOG_FRAGMENT = `
+if (uMobFog > 0.5) {
+    vec3 fc = gl_FragColor.rgb;
+    if (uLinearOut) fc = pow(max(fc, 0.0), vec3(1.0 / 2.2));
+    fc = mobFog(fc);
+    if (uLinearOut) fc = pow(max(fc, 0.0), vec3(2.2));
+    gl_FragColor.rgb = fc;
+}`;
+const FOG_NAMES = [...new Set([...FOG_GLSL.matchAll(/uniform\s+\w+\s+(\w+)/g)].map(m => m[1]))];
 NOT_YET.name = 'mob-not-yet';
 const FACES = EXPRESSIONS.length;
 const PIXEL_BUDGET = 48 * 1048576;   // bytes of layers' pixels kept, read out of their images, for the next look
@@ -101,6 +141,37 @@ const MAP_FRAGMENT = /* glsl */`
     vec4 sampledDiffuseColor = textureGrad(map, mapUv, gx * k, gy * k);
     diffuseColor *= sampledDiffuseColor;
 #endif
+`;
+
+/**
+ * Posed on the GPU (a mob of the world: create's `gpu`). Posing every vertex
+ * on the CPU and sending them all again each frame was most of what a mob
+ * cost — a villager, 4,000 vertices, about a fifth of a millisecond, every
+ * frame it could be seen. Instead the vertex shader does it: each vertex
+ * follows its bone, or two by their shares, from the bones' matrices in a
+ * small texture of the mob's own (three texels a bone, a row of its 3 × 4
+ * matrix each: MobAnim.poseMatrices, as it is), and is shaded there as pose()
+ * shades it on the CPU. A frame's upload is that texture — under 8 KB for a
+ * villager, 112 KB of vertices before — and every mob of one look shares one
+ * set of vertices. The shadow pass's depth shader (Shadows.js) poses them the
+ * same way, told which texture by the mob's onBeforeRender. (GPU_POSE_PARS,
+ * the posing itself, is in MobAnim.js beside poseMatrices.)
+ */
+const GPU_SHADE_PARS = /* glsl */`
+uniform vec3 uMobLight;         // toward the sun or moon, in the model's own space
+uniform vec3 uMobTint;          // the light where it stands, times its tint
+uniform vec3 uMobGlow;          // light of its own (under the crosshair)
+uniform float uMobFace;         // the expression it wears
+`;
+// In place of three's begin_vertex: the pose, and the shading pose() would have baked into the colours.
+const GPU_POSE_VERTEX = /* glsl */`
+    vec4 r0, r1, r2;
+    vec3 transformed = posedBy(r0, r1, r2);
+    vec3 sn = vec3(dot(r0.xyz, normal), dot(r1.xyz, normal), dot(r2.xyz, normal));
+    if (bone.y >= 0.0) sn = normalize(sn);     // two turns mixed come out a little short of a turn
+    float facing = dot(sn, uMobLight);
+    float shade = clamp(${(SHADE_AMBIENT - SHADE_SKY).toFixed(4)} + ${SHADE_SKY.toFixed(4)} * sn.y + (facing > 0.0 ? ${SHADE_DIRECT.toFixed(4)} * facing : 0.0), 0.0, 1.0);
+    vColor.rgb = pow(shade, ${GAMMA.toFixed(2)}) * uMobTint + uMobGlow;
 `;
 
 /**
@@ -166,12 +237,16 @@ function* buildStaticSteps(model, hidden, build, lay) {
         pivots = new Float32Array(model.parts.length * 3);
         model.parts.forEach((p, i) => pivots.set(build.pivot(p.name, [...p.pivot]), i * 3));
     }
+    const bones = new Float32Array(verts * 2);
+    for (let v = 0; v < verts; v++) { bones[v * 2] = ba[v]; bones[v * 2 + 1] = bb[v]; }
     return {
         pivots,
         rest: new Float32Array(rest),
         normal: new Float32Array(normal),
         runs: new Int32Array(runs),            // bone, second bone or −1, first vertex, one past the last
         share: new Float32Array(bw),           // how much of each vertex follows the second bone
+        bones,                                 // each vertex's bone and second bone (−1: none), for the GPU pose
+        gpu: null,                             // … and its attributes, made when first wanted (_gpuGeometryFor)
         uv: new THREE.BufferAttribute(new Float32Array(uv), 2),
         index: new THREE.BufferAttribute(verts > 65535 ? new Uint32Array(index) : new Uint16Array(index), 1),
         verts, triangles: index.length / 3,
@@ -186,12 +261,16 @@ export class MobModels {
     /** @param {string|null} dir where the texture layers are (with a trailing slash); null: none, plain clay */
     constructor(dir = 'data/textures/entities/') {
         this.dir = dir;
+        // The world's fog, cloud and water uniforms (setFog); until then the mobs are not veiled.
+        this._fog = null;
+        this._fogOn = { value: 0 };
         this._static = new Map();     // model name + shown parts → buildStatic (the most recently made last)
         this._images = new Map();     // layer name → HTMLImageElement | null (missing)
         this._index = {};             // layers.json: model → layer → [w, h, patch, x, y, …]
         this._layouts = new Map();    // model name + shown parts → where a look's texture has each patch
         this._materials = new Map();  // "model:layer+layer" → { material, texture, users }
         this._pool = new Map();       // the same key as _static → spare instance geometries
+        this._gpuPool = new Map();    // … and spare ones of the GPU pose (which share their attributes: _gpuGeometryFor)
         this._pixels = new Map();     // layer name → its pixels, read out of its image (the least recently used first)
         this._pixelBytes = 0;
         this._colours = new Map();    // a dye → [r, g, b]
@@ -200,6 +279,8 @@ export class MobModels {
         this._pumping = false;
         this._reachOf = new Map();    // model name → how far its last look reached (px), for a look not made yet
         this._mat = new Float32Array(64 * 12);
+        this._rayPos = new Float32Array(0);   // a GPU-posed mob's vertices, worked out for rayHit (_gpuPositions)
+        this._warmGpu = new Map();            // model name → the GPU-posed warm-up instance, kept (warmupMeshes)
         this.loaded = false;
     }
 
@@ -213,7 +294,8 @@ export class MobModels {
      */
     async load() {
         if (this.dir !== null) {
-            try { this._index = await (await fetch(`${this.dir}layers.json`)).json(); } catch { this._index = {}; }
+            // (A GamePack may stand in for any of these files: engine/Assets.js.)
+            try { this._index = await (await fetch(assetUrl(`${this.dir}layers.json`))).json(); } catch { this._index = {}; }
         }
         const names = new Set();
         for (const m of Object.values(MODELS)) {
@@ -232,7 +314,7 @@ export class MobModels {
         for (const m of Object.values(MODELS)) if (m.lazyLayers && this.dir !== null) for (const l of m.allLayers?.() ?? []) this._fetch(l);
         // Textures painted for another layout of a model are wrong for this one.
         try {
-            const painted = await (await fetch(`${this.dir}layout.json`)).json();
+            const painted = await (await fetch(assetUrl(`${this.dir}layout.json`))).json();
             for (const [name, m] of Object.entries(MODELS)) {
                 if (painted[name] !== undefined && painted[name] !== layoutKey(m)) {
                     console.warn(`[mobs] the ${name} model has changed since its textures were painted: run "npm run mobtex"`);
@@ -251,7 +333,7 @@ export class MobModels {
             const img = new Image();
             img.onload = () => { this._images.set(name, img); resolve(img); };
             img.onerror = () => { this._images.set(name, null); resolve(null); };
-            img.src = `${this.dir}${name}.png`;
+            img.src = assetUrl(`${this.dir}${name}.png`);
         });
         this._images.set(name, p);
         return p;
@@ -290,9 +372,21 @@ export class MobModels {
         return lay;
     }
 
+    /**
+     * A layer of a GamePack's mob that wears an animal's model with a texture
+     * of its own (its entity's `skin`): "cow_2" of a zebra is "zebra_2", if a
+     * pack in use has that file — else the animal's own. Painted on a copy of
+     * the animal's file, it is laid out as that is (layers.json: `base`).
+     */
+    _skinned(model, l, skin) {
+        if (!skin || !/^[a-z0-9_]{1,40}$/.test(skin) || this.dir === null || !l.name.startsWith(model.name)) return l;
+        const name = skin + l.name.slice(model.name.length);
+        return hasAsset(`${this.dir}${name}.png`) ? { ...l, name, base: l.name } : l;
+    }
+
     /** A look's layers ({ name, tint }), and the key its material is kept under. */
-    _lookOf(model, variant, lay) {
-        const layers = model.layers(variant).map(l => typeof l === 'string' ? { name: l, tint: null } : l);
+    _lookOf(model, variant, lay, skin = '') {
+        const layers = model.layers(variant).map(l => this._skinned(model, typeof l === 'string' ? { name: l, tint: null } : l, skin));
         const key = `${model.name}:${lay.key}:${layers.map(l => l.tint ? `${l.name}${l.tint}` : l.name).join('+')}${model.faceTexels ? `|${faceKey(variant)}` : ''}`;
         return { layers, key };
     }
@@ -302,8 +396,8 @@ export class MobModels {
      * texture is put together over the frames that follow (a job: `_composeJob`)
      * rather than now, and `drawn` says when it is.
      */
-    _materialFor(model, variant, lay, defer = false) {
-        const { layers, key } = this._lookOf(model, variant, lay);
+    _materialFor(model, variant, lay, defer = false, skin = '') {
+        const { layers, key } = this._lookOf(model, variant, lay, skin);
         let hit = this._materials.get(key);
         if (hit) { hit.users++; return hit; }
 
@@ -329,11 +423,42 @@ export class MobModels {
         material.name = `mob-${model.name}`;
         hit = { key, material, texture, users: 1, data, model, variant, layers, lay, generation: 0, drawn: false };
         if (model.smooth) this._faceShader(hit);
+        this._withFog(material);
         this._materials.set(key, hit);
         if (defer) { this._jobs.push(this._composeJob(hit)); this._pump(); }
         else this._compose(hit);
         this._trim();
         return hit;
+    }
+
+    /**
+     * Veil the mobs as the ground is veiled (FOG_GLSL): `uniforms` holds the
+     * world's own uniform objects — the atmosphere's, and uFogNear / uFogFar —
+     * which every mob material from now on shares. Call before any is drawn.
+     */
+    setFog(uniforms) {
+        this._fog = uniforms;
+        this._fogOn.value = uniforms ? 1 : 0;
+    }
+
+    /** Give a mob material the world's fog, cloud and water (FOG_GLSL), in place of Three.js's fog. */
+    _withFog(material) {
+        const before = material.onBeforeCompile, key = material.customProgramCacheKey;
+        const own = Object.prototype.hasOwnProperty.call(material, 'customProgramCacheKey');
+        material.fog = false;
+        material.onBeforeCompile = (sh, r) => {
+            before.call(material, sh, r);
+            const fog = this._fog;
+            if (fog) for (const k of FOG_NAMES) if (fog[k]) sh.uniforms[k] = fog[k];
+            sh.uniforms.uMobFog = this._fogOn;
+            sh.vertexShader = sh.vertexShader
+                .replace('#include <common>', '#include <common>\nvarying vec3 vMobWorld;')
+                .replace('#include <project_vertex>', '#include <project_vertex>\n\tvMobWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+            sh.fragmentShader = sh.fragmentShader
+                .replace('#include <common>', `#include <common>\n${FOG_GLSL}`)
+                .replace('#include <fog_fragment>', FOG_FRAGMENT);
+        };
+        material.customProgramCacheKey = () => `${own ? key.call(material) : 'mob'}-fog`;
     }
 
     /**
@@ -411,7 +536,7 @@ export class MobModels {
     _blendLayer(dst, W, H, model, l, lay, only = null, ox = 0, oy = 0) {
         const px = this._pixelsOf(l.name);
         if (!px) return;
-        const entry = this._index[model.name]?.[l.name], G = model.gutter, src = px.data, SW = px.w;
+        const entry = this._index[model.name]?.[l.name] ?? (l.base ? this._index[model.name]?.[l.base] : undefined), G = model.gutter, src = px.data, SW = px.w;
         const [tr, tg, tb] = l.tint ? this._colour(l.tint) : [1, 1, 1];
         const cell = (sx, sy, w, h, dx, dy) => {
             // Cut to the target.
@@ -662,6 +787,8 @@ export class MobModels {
                 this._static.delete(k);    // whoever still wears it keeps their own
                 for (const g of this._pool.get(k) ?? []) g.dispose();
                 this._pool.delete(k);
+                for (const g of this._gpuPool.get(k) ?? []) g.dispose();
+                this._gpuPool.delete(k);
             }
         }
     }
@@ -695,19 +822,23 @@ export class MobModels {
         const key = `${shown}:${build?.key ?? ''}`;
         let st = this._static.get(key);
         scale *= build?.scale ?? 1;
-        if (opts?.defer && !(st && this._materials.get(this._lookOf(model, variant, lay).key)?.drawn)) {
-            return this._deferred(name, model, variant, scale, hidden, build, lay, key);
+        const skin = opts?.skin ?? '';      // a GamePack's mob: its own texture on this model (_skinned)
+        // `gpu`: posed by the vertex shader (GPU_POSE_PARS), not here — the mobs of the world.
+        const gpu = !!opts?.gpu;
+        if (opts?.defer && !(st && this._materials.get(this._lookOf(model, variant, lay, skin).key)?.drawn)) {
+            return this._deferred(name, model, variant, scale, hidden, build, lay, key, skin, gpu);
         }
         if (!st) { this._static.set(key, st = buildStatic(model, hidden, build, lay)); this._trim(); }
         this._reachOf.set(name, st.reach);
 
-        const geometry = this._geometryFor(model, st, key, scale);
-        const look = this._materialFor(model, variant, lay);
+        const geometry = gpu ? this._gpuGeometryFor(st, key, scale) : this._geometryFor(model, st, key, scale);
+        const look = this._materialFor(model, variant, lay, false, skin);
         const mesh = new THREE.Mesh(geometry, look.material);
         mesh.name = `mob:${name}`;
         const inst = {
             name, model, variant, scale, mesh, st, key, look,
-            buffer: geometry.attributes.position.data,
+            buffer: gpu ? null : geometry.attributes.position.data,
+            gpu: null,          // its GPU pose (_gpuPoseOf), if it has one
             pose: makePose(model),
             anim: makeAnimState(),
             death: 0,           // 0 alive … 1 lying on its side
@@ -715,8 +846,116 @@ export class MobModels {
             glow: 0,            // light of its own, added to every vertex (the mob under the crosshair)
             face: 0,            // the expression it wears (QuiddleFace: EXPR), as the animator last said
         };
+        if (gpu) this._gpuPoseOf(inst, look);
         this.pose(inst, 1, null);
         return inst;
+    }
+
+    /**
+     * An instance geometry of a look's shape, for the GPU pose: its own only in
+     * its bounds — the vertices, as they are at rest, with their normals, bones
+     * and shares, are the look's, shared by every mob wearing it.
+     */
+    _gpuGeometryFor(st, key, scale) {
+        let geometry = this._gpuPool.get(key)?.pop();
+        if (!geometry) {
+            st.gpu ??= {
+                position: new THREE.BufferAttribute(st.rest, 3),
+                normal:   new THREE.BufferAttribute(st.normal, 3),
+                bone:     new THREE.BufferAttribute(st.bones, 2),
+                share:    new THREE.BufferAttribute(st.share, 1),
+            };
+            geometry = new THREE.BufferGeometry();
+            for (const [name, attribute] of Object.entries(st.gpu)) geometry.setAttribute(name, attribute);
+            geometry.setAttribute('uv', st.uv);
+            geometry.setIndex(st.index);
+        }
+        geometry.boundingSphere = this._sphere(st.reach, scale);
+        return geometry;
+    }
+
+    /**
+     * Give `inst` its GPU pose: a texture of its bones' matrices, and a
+     * material of its own — the look's texture, and the uniforms that make it
+     * this mob (its light, tint, glow, expression and size) — whose shader
+     * poses and shades it. Its mesh tells the shadow pass's depth shader which
+     * bones to pose it by (onBeforeRender, and back to none after).
+     */
+    _gpuPoseOf(inst, look) {
+        const model = inst.model, parts = model.parts.length;
+        const data = new Float32Array(parts * 12);
+        const texture = new THREE.DataTexture(data, parts * 3, 1, THREE.RGBAFormat, THREE.FloatType);
+        texture.magFilter = texture.minFilter = THREE.NearestFilter;
+        texture.generateMipmaps = false;
+        texture.needsUpdate = true;
+        const u = {
+            uBones:    { value: texture },
+            uMobScale: { value: PX * inst.scale },
+            uMobLight: { value: new THREE.Vector3(0.35, 0.87, 0.35) },
+            uMobTint:  { value: new THREE.Vector3(1, 1, 1) },
+            uMobGlow:  { value: new THREE.Vector3(0, 0, 0) },
+            uMobFace:  { value: 0 },
+        };
+        const material = new THREE.MeshBasicMaterial({ map: look.texture, vertexColors: true, alphaTest: 0.5 });
+        material.name = `mob-${model.name}-gpu`;
+        const smooth = !!model.smooth, face = look.faceUniforms;
+        material.onBeforeCompile = (sh) => {
+            Object.assign(sh.uniforms, u);
+            sh.vertexShader = sh.vertexShader
+                .replace('#include <common>', `#include <common>\n${GPU_POSE_PARS}${GPU_SHADE_PARS}${smooth ? 'flat varying int vFace;\n' : ''}`)
+                .replace('#include <begin_vertex>', GPU_POSE_VERTEX);
+            if (smooth) {
+                sh.uniforms.uFaceRect = { value: face.rects };
+                sh.uniforms.uFaceShift = { value: face.shifts };
+                sh.vertexShader = sh.vertexShader.replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvFace = int(uMobFace + 0.5);');
+                sh.fragmentShader = sh.fragmentShader
+                    .replace('#include <common>', `#include <common>\nflat varying int vFace;\nuniform vec4 uFaceRect[${FACES}];\nuniform vec2 uFaceShift[${FACES}];`)
+                    .replace('#include <map_fragment>', MAP_FRAGMENT);
+            }
+        };
+        material.customProgramCacheKey = () => smooth ? 'mob-gpu-face' : 'mob-gpu';
+        this._withFog(material);
+        inst.mesh.material = material;
+        inst.gpu = { data, texture, material, u };
+        // The shadow pass draws it with its depth shader (scene.overrideMaterial), not this material.
+        inst.mesh.onBeforeRender = (r, s, c, g, m) => {
+            const du = m.uniforms;
+            if (m === material || !du?.uSkin) return;
+            du.uSkin.value = 1; du.uBones.value = texture; du.uMobScale.value = u.uMobScale.value;
+            m.uniformsNeedUpdate = true;
+        };
+        inst.mesh.onAfterRender = (r, s, c, g, m) => {
+            const du = m.uniforms;
+            if (m === material || !du?.uSkin) return;
+            du.uSkin.value = 0;
+            m.uniformsNeedUpdate = true;
+        };
+    }
+
+    /** Where every vertex of a GPU-posed `inst` is, as it was last posed (in blocks, its own space): for rayHit. */
+    _gpuPositions(inst) {
+        const st = inst.st, M = inst.gpu.data, k = PX * inst.scale;
+        const out = this._rayPos.length >= st.verts * 3 ? this._rayPos : (this._rayPos = new Float32Array(st.verts * 3));
+        const rest = st.rest, runs = st.runs, share = st.share;
+        for (let r = 0; r < runs.length; r += 4) {
+            const m = runs[r] * 12, second = runs[r + 1], n = second * 12;
+            for (let v = runs[r + 2], end = runs[r + 3]; v < end; v++) {
+                const i = v * 3, x = rest[i], y = rest[i + 1], z = rest[i + 2];
+                if (second < 0) {
+                    out[i]     = (M[m] * x + M[m + 1] * y + M[m + 2] * z + M[m + 3]) * k;
+                    out[i + 1] = (M[m + 4] * x + M[m + 5] * y + M[m + 6] * z + M[m + 7]) * k;
+                    out[i + 2] = (M[m + 8] * x + M[m + 9] * y + M[m + 10] * z + M[m + 11]) * k;
+                } else {
+                    const w = share[v], u = 1 - w;
+                    for (let row = 0; row < 3; row++) {
+                        const a = m + row * 4, b = n + row * 4;
+                        out[i + row] = ((M[a] * u + M[b] * w) * x + (M[a + 1] * u + M[b + 1] * w) * y +
+                                        (M[a + 2] * u + M[b + 2] * w) * z + (M[a + 3] * u + M[b + 3] * w)) * k;
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** An instance geometry of a look's shape: a spare one from the pool, or a new one. */
@@ -743,7 +982,7 @@ export class MobModels {
     }
 
     /** create's `defer`: the instance now, with nothing to draw; its look made by a job (_makeLook). */
-    _deferred(name, model, variant, scale, hidden, build, lay, key) {
+    _deferred(name, model, variant, scale, hidden, build, lay, key, skin = '', gpu = false) {
         const geometry = new THREE.BufferGeometry();
         // As wide as the last look of the model reached (a mob's shadow and sight are worked out from it meanwhile).
         geometry.boundingSphere = this._sphere(this._reachOf.get(name) ?? 1.25 / PX, scale);
@@ -751,7 +990,8 @@ export class MobModels {
         mesh.name = `mob:${name}`;
         mesh.visible = false;
         const inst = {
-            name, model, variant, scale, mesh, st: null, key, look: null, buffer: null,
+            name, model, variant, scale, mesh, st: null, key, look: null, buffer: null, skin,
+            gpu: null, wantGpu: gpu,
             pose: makePose(model), anim: makeAnimState(),
             death: 0, tint: [1, 1, 1], glow: 0, face: 0,
             pending: true,
@@ -777,7 +1017,7 @@ export class MobModels {
         }
         this._reachOf.set(inst.name, st.reach);
         if (inst.released) return;
-        const look = inst.look = this._materialFor(model, inst.variant, lay, true);
+        const look = inst.look = this._materialFor(model, inst.variant, lay, true, inst.skin ?? '');
         while (!look.drawn) {
             if (inst.released || this._materials.get(look.key) !== look) return;
             yield WAIT;
@@ -785,10 +1025,15 @@ export class MobModels {
         if (inst.released) return;
         const mesh = inst.mesh;
         mesh.geometry.dispose();
-        mesh.geometry = this._geometryFor(model, st, key, inst.scale);
-        mesh.material = look.material;
         inst.st = st;
-        inst.buffer = mesh.geometry.attributes.position.data;
+        if (inst.wantGpu) {
+            mesh.geometry = this._gpuGeometryFor(st, key, inst.scale);
+            this._gpuPoseOf(inst, look);
+        } else {
+            mesh.geometry = this._geometryFor(model, st, key, inst.scale);
+            mesh.material = look.material;
+            inst.buffer = mesh.geometry.attributes.position.data;
+        }
         inst.pending = false;
         this.pose(inst, 1, null);
         mesh.visible = true;
@@ -824,6 +1069,19 @@ export class MobModels {
         const tr = lit * inst.tint[0], tg = lit * inst.tint[1], tb = lit * inst.tint[2];
         const base = SHADE_AMBIENT - SHADE_SKY;
         const gr = inst.glow, gg = inst.glow * 0.96, gb = inst.glow * 0.82;
+        // Posed on the GPU: the matrices, and what pose() would have shaded with, for its shader.
+        const g = inst.gpu;
+        if (g) {
+            g.data.set(M.subarray(0, g.data.length));
+            g.texture.needsUpdate = true;
+            const u = g.u;
+            u.uMobScale.value = k;
+            u.uMobLight.value.set(lx, ly, lz);
+            u.uMobTint.value.set(tr, tg, tb);
+            u.uMobGlow.value.set(gr, gg, gb);
+            u.uMobFace.value = face;
+            return;
+        }
         // `inst.runs`: only some of the vertices are wanted (Hands.js: the arms).
         const rest = st.rest, nrm = st.normal, runs = inst.runs ?? st.runs, share = st.share, out = inst.buffer.array;
         for (let r = 0; r < runs.length; r += 4) {
@@ -882,10 +1140,12 @@ export class MobModels {
      */
     rayHit(inst, ox, oy, oz, dx, dy, dz, max) {
         if (inst.st === null) return -1;   // not there yet: nothing is drawn of it
-        const idx = inst.st.index.array, p = inst.buffer.array;
+        // (Posed on the GPU, its vertices are worked out here from its bones — only for a mob the ray comes near.)
+        const gpu = !!inst.gpu, S = gpu ? 3 : STRIDE;
+        const idx = inst.st.index.array, p = gpu ? this._gpuPositions(inst) : inst.buffer.array;
         let best = -1;
         for (let i = 0; i < idx.length; i += 3) {
-            const a = idx[i] * STRIDE, b = idx[i + 1] * STRIDE, c = idx[i + 2] * STRIDE;
+            const a = idx[i] * S, b = idx[i + 1] * S, c = idx[i + 2] * S;
             const ax = p[a], ay = p[a + 1], az = p[a + 2];
             const e1x = p[b] - ax, e1y = p[b + 1] - ay, e1z = p[b + 2] - az;
             const e2x = p[c] - ax, e2y = p[c + 1] - ay, e2z = p[c + 2] - az;
@@ -917,28 +1177,41 @@ export class MobModels {
 
     /** Give back an instance's geometry for the next mob of its kind and look. */
     release(inst) {
-        if (inst.look && !inst.released) inst.look.users--;
+        if (inst.released) return;
+        if (inst.look) inst.look.users--;
         inst.released = true;
+        if (inst.gpu) { inst.gpu.material.dispose(); inst.gpu.texture.dispose(); }
         if (this._static.get(inst.key) !== inst.st) { inst.mesh.geometry.dispose(); return; }   // a look let go of meanwhile
-        let pool = this._pool.get(inst.key);
-        if (!pool) this._pool.set(inst.key, pool = []);
+        const pools = inst.gpu ? this._gpuPool : this._pool;
+        let pool = pools.get(inst.key);
+        if (!pool) pools.set(inst.key, pool = []);
         pool.push(inst.mesh.geometry);
     }
 
     /** An instance of each kind of material there is (the animals', a face's), for warming up shaders (world.js). */
     warmupMeshes() {
         const names = [Object.keys(MODELS)[0], Object.keys(MODELS).find(n => MODELS[n].smooth)].filter((n, i, a) => n && a.indexOf(n) === i);
-        return names.map((name) => {
-            const inst = this.create(name);
+        // Each posed here and posed by the GPU (the mobs of the world), so both shaders are ready.
+        return names.flatMap((name) => [false, true].map((gpu) => {
+            // The GPU-posed one is kept, material and all, and shown again at the next warm-up:
+            // disposed, its program could go with it, to be compiled again by the first mob.
+            if (gpu && this._warmGpu.has(name)) return this._warmGpu.get(name).mesh;
+            const inst = this.create(name, {}, 1, { gpu });
             inst.mesh.userData.warmupGeometry = false;
-            this.release(inst);
+            if (gpu) this._warmGpu.set(name, inst);
+            else this.release(inst);
             return inst.mesh;
-        });
+        }));
     }
 
     dispose() {
+        // (The warm-up instances first: released, their geometries go to the pools emptied below.)
+        for (const inst of this._warmGpu.values()) this.release(inst);
+        this._warmGpu.clear();
         for (const pool of this._pool.values()) for (const g of pool) g.dispose();
         this._pool.clear();
+        for (const pool of this._gpuPool.values()) for (const g of pool) g.dispose();
+        this._gpuPool.clear();
         for (const { material, texture } of this._materials.values()) { material.dispose(); texture.dispose(); }
         this._materials.clear();
         this._jobs.length = 0;

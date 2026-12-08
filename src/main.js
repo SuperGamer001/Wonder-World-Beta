@@ -41,6 +41,12 @@ const BLOCK_TYPES = {
     PACKED_ICE: 59, DRY_GRASS: 60, MYCELIUM: 61, SPRUCE_LOG: 62, SPRUCE_LEAVES: 63,
     BIRCH_LOG: 64, BIRCH_LEAVES: 65, JUNGLE_LEAVES: 66, ACACIA_LEAVES: 67, CACTUS: 68,
     MUSHROOM_STEM: 69, RED_MUSHROOM_BLOCK: 70, BROWN_MUSHROOM_BLOCK: 71,
+    STRUCTURE_POST: 1250,
+    SALT: 1300, SCORIA: 1301, VOLCANIC_ASH: 1302,
+    // worldGen 5's ground, plants and the palm's fronds.
+    PEAT: 1303, LOESS: 1304, CHALK: 1305, BLACK_SAND: 1306, SHELL_SAND: 1307, RED_EARTH: 1308,
+    TRAVERTINE: 1309, SULFUR_CRUST: 1310, SILT: 1311, LICHEN_STONE: 1312,
+    REEDS: 1211, LAVENDER: 1212, COTTONGRASS: 1213, SPINIFEX: 1214, PALM_FRONDS: 1117,
 };
 
 let titleBG = null;
@@ -88,8 +94,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     cacheDOM();
     buildSegments();
     bindEvents();
+    bootMenuScene();                      // the place behind the menus, seen from far off, loading meanwhile
 
     await Promise.all([loadAllGamePacks(), loadSettings()]);
+    window.__wwPacks?.setBase(mergedGamePackData);      // what a world's GamePacks are laid over (GAMEPACKS, below)
     _buildBlockColorIcons();
     _buildShapeIcons();
     applyLoadedAssets();
@@ -127,7 +135,6 @@ function cacheDOM() {
 
     DOM.titleScreen      = document.querySelector("#TitleScreen");
     DOM.worldListScreen  = document.querySelector("#WorldListScreen");
-    DOM.worldDetailModal = document.querySelector("#WorldDetailModal");
     DOM.worldSettingsModal = document.querySelector("#WorldSettingsModal");
     DOM.createWorldModal = document.querySelector("#CreateWorldModal");
     DOM.settingsScreen   = document.querySelector("#SettingsScreen");
@@ -142,13 +149,14 @@ function cacheDOM() {
     DOM.createWorldBtn     = document.querySelector("#createWorldBtn");
     DOM.worldListBackBtn   = document.querySelector("#worldListBackBtn");
 
-    DOM.worldDetailName    = document.querySelector("#worldDetailName");
-    DOM.worldDetailInfo    = document.querySelector("#worldDetailInfo");
+    DOM.worldsSide         = document.querySelector("#worldsSide");
+    DOM.worldsExtra        = document.querySelector("#worldsExtra");
+    DOM.worldOptions       = document.querySelector("#worldOptions");
     DOM.worldPlayBtn       = document.querySelector("#worldPlayBtn");
     DOM.worldSettingsBtn   = document.querySelector("#worldSettingsBtn");
     DOM.worldDuplicateBtn  = document.querySelector("#worldDuplicateBtn");
     DOM.worldDeleteBtn     = document.querySelector("#worldDeleteBtn");
-    DOM.worldDetailCloseBtn = document.querySelector("#worldDetailCloseBtn");
+    DOM.worldOptionsBackBtn = document.querySelector("#worldOptionsBackBtn");
 
     DOM.worldSettingsGameMode  = document.querySelector("#worldSettingsGameMode");
     DOM.worldSettingsDoneBtn   = document.querySelector("#worldSettingsDoneBtn");
@@ -201,21 +209,31 @@ function bindEvents() {
     // z-index), so a click on the world lands on <body> and never passed
     // through #GameScreen — this did nothing, and a pointer once lost stayed lost.
     document.addEventListener('mousedown', () => { if (pointerLoose()) lockPointer(DOM.gameScreen); });
-    DOM.worldListBackBtn.addEventListener("click", backToTitle);
-
-    DOM.worldDetailCloseBtn.addEventListener("click", () => DOM.worldDetailModal.classList.add("hidden"));
-    DOM.worldPlayBtn.addEventListener("click", () => {
-        if (activeWorld) { DOM.worldDetailModal.classList.add("hidden"); startWorld(activeWorld); }
+    DOM.worldListBackBtn.addEventListener("click", () => worldListBack());
+    DOM.worldOptionsBackBtn.addEventListener("click", () => worldListBack());
+    DOM.worldPlayBtn.addEventListener("click", () => { if (activeWorld) startWorld(activeWorld); });
+    // The large card is the world it shows: clicking it chooses that world too.
+    document.getElementById('worldFeature')?.addEventListener('click', () => {
+        if (DOM.worldListScreen.classList.contains('chosen')) return;
+        const world = _worldsNow.find(w => w.id === _previewId);
+        if (world) chooseWorld(world);
     });
     DOM.worldSettingsBtn.addEventListener("click", openWorldSettingsModal);
     DOM.worldSettingsDoneBtn.addEventListener("click", closeWorldSettingsModal);
+    // Esc on the worlds: back a step (the options to the list, the list to the title), unless something is open over it.
+    document.addEventListener('keydown', (e) => {
+        if (e.code !== 'Escape' || !worldListUp() || _menuTravel) return;
+        if ([...document.querySelectorAll('.scrim')].some(s => !s.classList.contains('hidden'))) return;
+        worldListBack();
+    });
 
     DOM.worldDuplicateBtn.addEventListener("click", async () => {
         if (!activeWorld) return;
-        DOM.worldDetailModal.classList.add("hidden");
         try {
             await fetch(`${SERVER_URL}/api/worlds/${activeWorld.id}/duplicate`, { method: 'POST' });
-            showWorldList();
+            showNotice(`A copy of "${activeWorld.name}" was made.`);
+            chooseWorld(null);
+            refreshWorldList();
         } catch (e) { console.error('Duplicate failed', e); }
     });
 
@@ -233,8 +251,8 @@ function bindEvents() {
         openConfirm('Delete World', `Permanently delete "${activeWorld.name}"? This cannot be undone.`, async () => {
             try { await fetch(`${SERVER_URL}/api/worlds/${activeWorld.id}`, { method: 'DELETE' }); }
             catch (e) { console.error('Delete failed', e); }
-            DOM.worldDetailModal.classList.add("hidden");
-            showWorldList();
+            chooseWorld(null);
+            refreshWorldList();
         });
     });
 
@@ -284,7 +302,7 @@ function bindEvents() {
     const settingIds = [
         'settingSensitivity', 'settingInvertY', 'settingFov', 'settingRenderDist',
         'settingGraphics', ...Object.values(GRAPHICS_CONTROLS).map(c => c.id),
-        'settingBrightness', ...AUDIO_SLIDERS.map(([id]) => id), 'settingShowCoords', 'settingCrosshair', 'settingShowFps',
+        'settingBrightness', ...AUDIO_SLIDERS.map(([id]) => id), 'settingMusicGivesWay', 'settingShowCoords', 'settingCrosshair', 'settingShowFps',
         'settingColorblind', 'settingHighContrast', 'settingReduceMotion', 'settingLargeText',
     ];
     for (const id of settingIds) {
@@ -307,6 +325,7 @@ function bindEvents() {
     // World events from world.js
     window.addEventListener('ww_playerDied', () => {
         if (_mapOpen) closeMap(false);
+        if (_structPost) closeStructurePost(false);
         // Whatever menu was up goes away, and what was in hand falls with the rest.
         if (_invCursor) { callWorldJS("dropItem", { itemId: _invCursor.itemId, count: _invCursor.count }); _invCursor = null; _hideCursorItem(); }
         _chest = null;
@@ -524,7 +543,15 @@ function requestGameLock() {
  */
 function pointerLoose() {
     return gameStarted && !_loadingActive && !_menuOpen && !paused && PANE === 0 &&
-        document.pointerLockElement !== DOM.gameScreen && !document.querySelector('.scrim:not(.hidden)');
+        document.pointerLockElement !== DOM.gameScreen && !_scrimShown();
+}
+
+// Asked every frame while the pointer is not held — all the time, playing
+// with a controller — so not a search of the page each time: a live list.
+const _scrims = document.getElementsByClassName('scrim');
+function _scrimShown() {
+    for (let i = 0; i < _scrims.length; i++) if (!_scrims[i].classList.contains('hidden')) return true;
+    return false;
 }
 
 // Escape: close an open menu (without opening pause); otherwise toggle pause.
@@ -1086,6 +1113,7 @@ function closeAnyMenu(later = false) {
     if (_dead) return;                 // the death screen is not one of them
     if (typeof _chatOpen !== 'undefined' && _chatOpen) { closeChat(!later); return; }      // the chat box (chat.js)
     if (_mapOpen) { closeMap(!later); return; }
+    if (_structPost) { closeStructurePost(!later); return; }
     if (DOM.inventoryScreen && !DOM.inventoryScreen.classList.contains('hidden'))   { closeInventory(later);          return; }
     if (DOM.creativeInvPanel && !DOM.creativeInvPanel.classList.contains('hidden')) { closeCreativeInventory(!later); return; }
     if (DOM.interactivePanel && !DOM.interactivePanel.classList.contains('hidden')) { closeInteractivePanel(!later);  return; }
@@ -1196,6 +1224,7 @@ const DEFAULT_SETTINGS = {
     playerName: '',         // what other players see over it
     masterVolume: 1,        // everything (Sound.js)
     musicVolume: 0.6,
+    musicGivesWay: true,    // the music pauses while other media plays on this machine (Sound.js)
     sfxVolume: 0.9,         // footsteps, blocks, animals
     ambienceVolume: 0.7,    // birds, crickets, caves, water
 };
@@ -1230,6 +1259,62 @@ function stopMenuWorld() {
     window.__wwMenuScene?.hide();
 }
 window.__wwMenuWorld = (on) => { _menuWorldOff = !on; if (on) startMenuWorld(); else stopMenuWorld(); };
+
+/* ── THE FIRST SCREEN ─────────────────────────────────────────────────────────
+   The game opens on blue with the logo in the middle (body.booting). The place
+   behind the menus starts loading at once, from its `intro` view — high up and
+   far back — and fades in over the blue when it has. When everything has
+   loaded the loading bar fades and "Press any button to Play" comes up in its
+   place; a key, a click or a controller's button goes on (the update, a name
+   the first time), and the camera comes down to the title while the logo goes
+   to its corner (players.js: enterGame). WW_SPLASH=0 on the server leaves the
+   press out, for the tools and tests (GET /api/app-config). */
+
+/** Start loading the place behind the menus, seen from far off — not for a split screen's further panes or a guest. */
+async function bootMenuScene() {
+    if (PANE > 0) return;
+    let guest = false;
+    try { guest = !!(await (await fetch(`${SERVER_URL}/api/lan/info`)).json()).guest; } catch { /* this machine's own */ }
+    if (!guest && !gameStarted) startMenuWorld('intro');
+}
+
+/** Wait for the press that goes on: true once it has come; false at once, when there is to be none. */
+async function firstScreen() {
+    let want = false;
+    try { want = (await (await fetch(`${SERVER_URL}/api/app-config`, { cache: 'no-store' })).json()).splash !== false; } catch { /* no word: none */ }
+    const bar = DOM.appLoadingContainer, el = document.getElementById('SplashScreen');
+    if (!want || !el) { bar.classList.add('hidden'); return false; }
+    bar.classList.add('fading');
+    el.classList.remove('hidden');
+    setTimeout(() => { bar.classList.add('hidden'); bar.classList.remove('fading'); }, 500);
+    await new Promise((resolve) => {
+        const ignore = new Set(['Shift', 'Control', 'Alt', 'Meta', 'Tab', 'F11', 'F12']);
+        const go = (e) => {
+            if (e?.type === 'keydown' && ignore.has(e.key)) return;
+            window.removeEventListener('keydown', go, true);
+            window.removeEventListener('pointerdown', go, true);
+            el.removeEventListener('click', go);
+            resolve();
+        };
+        window.addEventListener('keydown', go, true);
+        window.addEventListener('pointerdown', go, true);
+        el.addEventListener('click', go);      // a controller's button (gamepad.js clicks it)
+    });
+    el.classList.add('pressed');
+    await new Promise(r => setTimeout(r, 260));
+    el.classList.add('hidden');
+    el.classList.remove('pressed');
+    return true;
+}
+
+/** To the title: the logo to its corner, the camera down from on high (`fly`; else straight there). Resolves when it is there. */
+async function arriveAtTitle(fly = true) {
+    document.body.classList.remove('booting');
+    const scene = window.__wwMenuScene;
+    if (!_menuWorld) return startMenuWorld('title');
+    if (fly && scene?.state().ready) await scene.goto('title');
+    else scene?.show('title');               // still loading, or no flight wanted: it is at the title
+}
 
 /**
  * Play: the menu is put away, the camera goes to another part of the place,
@@ -1383,6 +1468,7 @@ function applyPlayerSettings(s) {
     const graphics = limitForSplit(resolveGraphics(s));
     _maxFps = graphics.maxFps || 0;
     window.__wwMenuScene?.setSkin(s.skin ?? null);
+    window.__wwSound?.setGiveWay(s.musicGivesWay !== false);
 
     callWorldJS('applySettings', {
         playerKey:       typeof currentPlayerKey === 'function' ? currentPlayerKey() : '',
@@ -1416,6 +1502,8 @@ function openSettings(origin) {
     if (tabWorld) tabWorld.style.display = inGame ? '' : 'none';
     switchSettingsTab(!inGame && _settingsSection === 'world' ? 'video' : _settingsSection);
     if (inGame && activeWorld) {
+        const nameEl = document.getElementById('settingWorldName');
+        if (nameEl) nameEl.value = activeWorld.name ?? '';
         if (DOM.settingGameMode)  DOM.settingGameMode.value  = activeWorld.gameMode  ?? 'SURVIVAL';
         const diffEl = document.getElementById('settingDifficulty');
         if (diffEl) diffEl.value = activeWorld.difficulty ?? 'NORMAL';
@@ -1449,12 +1537,15 @@ let _characterOrigin = 'title';
 function openCharacter(origin) {
     _characterOrigin = origin;
     const s = getSettings(), screen = document.getElementById('CharacterScreen');
-    const skin = window.__wwCharacter?.edit(screen, s.skin ?? window.__wwCharacter?.defaultSkin(), commitCharacter) ?? s.skin;
+    const looks = _myLooks(), worn = looks.slots[looks.slot] ?? s.skin;
+    const skin = window.__wwCharacter?.edit(screen, worn ?? window.__wwCharacter?.defaultSkin(), commitCharacter) ?? worn;
     _showPlayerName();
     if (origin === 'title') DOM.titleScreen.classList.add("hidden");
     else                    DOM.pauseScreen.classList.add("hidden");
     screen?.classList.remove("hidden");
     window.__wwCharacter?.show(document.getElementById('characterCanvas'), skin);
+    renderSkinSlots();
+    if (!looks.pics[looks.slot]) _takePortrait();            // a look from before there were pictures
 }
 
 function commitCharacter(look) {
@@ -1462,8 +1553,107 @@ function commitCharacter(look) {
     if (!skin) return;
     const s = { ...getSettings(), skin };
     saveSettings(s);
-    if (s.playerName) saveProfile(s.playerName, skin);       // the look is kept with the name
+    if (s.playerName) {
+        // The look is kept with the name, in the slot being worn; its picture is taken again once it settles.
+        const looks = _myLooks();
+        looks.slots[looks.slot] = skin;
+        saveProfile(s.playerName, skin, looks);
+        _takePortrait();
+    }
     applyPlayerSettings(s);
+}
+
+// ── Looks: SKIN_SLOTS a name ─────────────────────────────────────────────────
+// Each name keeps up to ten looks (`slots` in its profile, with `slot`, the
+// one worn, and `pics`, a small picture of each: the server keeps them with
+// the name). The Character screen shows them as a row of pictures: one is
+// worn, and what is changed is kept in it; an empty one saves the look being
+// worn there, as a new one to change; right-click (a controller's X) clears
+// one. A name from before there were slots has its one look in the first.
+const SKIN_SLOTS = 10;
+function _myLooks() {
+    const s = getSettings(), p = getProfiles().find(q => q.name === s.playerName);
+    const slots = Array.from({ length: SKIN_SLOTS }, (_, i) => p?.slots?.[i] ?? null);
+    const pics = Array.from({ length: SKIN_SLOTS }, (_, i) => p?.pics?.[i] ?? null);
+    let slot = Number.isInteger(p?.slot) && p.slot >= 0 && p.slot < SKIN_SLOTS ? p.slot : 0;
+    const ch = window.__wwCharacter;
+    if (!slots.some(Boolean)) slots[0] = s.skin ?? p?.skin ?? (ch ? ch.clean(ch.defaultSkin()) : null);
+    if (!slots[slot]) slot = Math.max(0, slots.findIndex(Boolean));
+    return { slots, slot, pics };
+}
+
+let _portraitTimer = 0;
+/** A picture of the look being worn, for its slot — once the figure has settled on it (and is there at all: tried again a few times). */
+function _takePortrait(tries = 12) {
+    clearTimeout(_portraitTimer);
+    _portraitTimer = setTimeout(async () => {
+        const open = () => !document.getElementById('CharacterScreen')?.classList.contains('hidden');
+        const pic = await window.__wwCharacter?.portrait?.().catch(() => null);
+        const name = getSettings().playerName;
+        if (!pic && tries > 1 && open()) return _takePortrait(tries - 1);     // the figure is still coming
+        if (!pic || !name || !open()) return;
+        const looks = _myLooks();
+        looks.pics[looks.slot] = pic;
+        saveProfile(name, undefined, looks);
+        renderSkinSlots();
+    }, 650);
+}
+
+function renderSkinSlots() {
+    const box = document.getElementById('skinSlots');
+    if (!box) return;
+    const { slots, slot, pics } = _myLooks();
+    box.replaceChildren(...slots.map((look, i) => {
+        const b = document.createElement('div');
+        b.className = `skinSlot${i === slot ? ' on' : ''}${look ? '' : ' empty'}`;
+        b.dataset.slot = String(i);
+        b.title = !look ? `Look ${i + 1}: save the look you are wearing here`
+                : i === slot ? `Look ${i + 1}: wearing it — changes are kept in it` : `Look ${i + 1}: wear it (right-click to clear)`;
+        if (look && pics[i]) b.append(Object.assign(document.createElement('img'), { src: pics[i], alt: '' }));
+        else b.append(Object.assign(document.createElement('span'), { className: 'slotMark', textContent: look ? '?' : '+' }));
+        b.append(Object.assign(document.createElement('span'), { className: 'slotNum', textContent: String(i + 1) }));
+        b.addEventListener('click', () => chooseSkinSlot(i));
+        b.addEventListener('contextmenu', (e) => { e.preventDefault(); clearSkinSlot(i); });
+        return b;
+    }));
+}
+
+/** Wear look `i`; an empty slot saves the look being worn there (as a new one to change). */
+function chooseSkinSlot(i) {
+    const ch = window.__wwCharacter, name = getSettings().playerName;
+    const current = ch?.look() ?? getSettings().skin;        // (passes on a change not yet passed on: it was the old slot's)
+    const looks = _myLooks();
+    if (!name || i === looks.slot) return;
+    if (looks.slots[i]) {
+        looks.slot = i;
+        saveProfile(name, looks.slots[i], looks);
+        ch?.replace(looks.slots[i]);                          // it is worn (commitCharacter keeps it in its slot)
+    } else {
+        looks.slots[i] = current;
+        looks.pics[i] = looks.pics[looks.slot];
+        looks.slot = i;
+        saveProfile(name, current, looks);
+        showNotice(`Saved as look ${i + 1}. What you change now is kept in it.`);
+    }
+    renderSkinSlots();
+}
+
+/** Clear look `i` (after asking). The only look there is cannot be. */
+function clearSkinSlot(i) {
+    const looks = _myLooks();
+    if (!looks.slots[i]) return;
+    if (looks.slots.filter(Boolean).length <= 1) return showNotice('That is your only look, so it stays.');
+    openConfirm('Clear Look', `Clear look ${i + 1}? It cannot be brought back.`, () => {
+        const l = _myLooks(), name = getSettings().playerName;
+        l.slots[i] = null;
+        l.pics[i] = null;
+        if (l.slot === i) {
+            l.slot = Math.max(0, l.slots.findIndex(Boolean));
+            window.__wwCharacter?.replace(l.slots[l.slot]);
+        }
+        saveProfile(name, l.slots[l.slot], l);
+        renderSkinSlots();
+    });
 }
 
 function closeCharacter() {
@@ -1474,19 +1664,110 @@ function closeCharacter() {
     else                              DOM.titleScreen.classList.remove("hidden");
 }
 
-// ── How To Play ───────────────────────────────────────────────────────────────
+// ── THE MANUAL (How to Play) ──────────────────────────────────────────────────
+// The whole screen, a page at a time: the chapters down the left are built from
+// the pages themselves (each <section class="manualPage"> has a data-title and a
+// data-sub), so a chapter is added by writing its page in game.html. It opens on
+// the page it was left at. ← → (and LB / RB, gamepad.js: manualTurn) turn the
+// pages; the right stick scrolls one (manualScroll); Esc or B closes it.
 let _howToOrigin = 'title';
+let _manualPage = 0;
+let _manualBuilt = false;
+
+function _manualPages() { return [...document.querySelectorAll('#manualPages .manualPage')]; }
+
+function _buildManual() {
+    if (_manualBuilt) return;
+    _manualBuilt = true;
+    const toc = document.getElementById('manualToc');
+    const dots = document.getElementById('manualDots');
+    _manualPages().forEach((page, i) => {
+        const b = document.createElement('div');
+        b.className = 'manualChapter';
+        b.dataset.page = String(i);
+        const n = document.createElement('span'); n.className = 'mcNum'; n.textContent = String(i + 1);
+        const t = document.createElement('span'); t.className = 'mcText';
+        const name = document.createElement('span'); name.className = 'mcName'; name.textContent = page.dataset.title || `Page ${i + 1}`;
+        const sub = document.createElement('span'); sub.className = 'mcSub'; sub.textContent = page.dataset.sub || '';
+        t.append(name, sub);
+        b.append(n, t);
+        b.addEventListener('click', () => manualGo(i));
+        b.addEventListener('padfocus', () => manualGo(i));     // the controller's ring on a chapter shows it
+        toc?.appendChild(b);
+        const d = document.createElement('span');
+        d.className = 'manualDot';
+        d.addEventListener('click', () => manualGo(i));
+        dots?.appendChild(d);
+    });
+    document.getElementById('manualPrevBtn')?.addEventListener('click', () => manualTurn(-1));
+    document.getElementById('manualNextBtn')?.addEventListener('click', () => manualTurn(1));
+}
+
+function manualGo(i) {
+    const pages = _manualPages();
+    if (!pages.length) return;
+    const prev = _manualPage;
+    _manualPage = Math.max(0, Math.min(pages.length - 1, i));
+    const dir = _manualPage >= prev ? 'fromRight' : 'fromLeft';
+    pages.forEach((p, k) => {
+        const on = k === _manualPage;
+        p.classList.toggle('on', on);
+        p.classList.remove('fromLeft', 'fromRight');
+        if (on && k !== prev) { void p.offsetWidth; p.classList.add(dir); }
+    });
+    document.querySelectorAll('#manualToc .manualChapter').forEach((c, k) => c.classList.toggle('on', k === _manualPage));
+    document.querySelectorAll('#manualDots .manualDot').forEach((d, k) => d.classList.toggle('on', k === _manualPage));
+    const num = document.getElementById('manualPageNum');
+    if (num) num.textContent = `Page ${_manualPage + 1} of ${pages.length}`;
+    document.getElementById('manualPrevBtn')?.classList.toggle('disabled', _manualPage === 0);
+    const next = document.getElementById('manualNextBtn');
+    if (next) {
+        const last = _manualPage === pages.length - 1;
+        next.textContent = last ? 'Close' : 'Next ›';
+    }
+    const box = document.getElementById('manualPages');
+    if (box) box.scrollTop = 0;
+    document.querySelector('#manualToc .manualChapter.on')?.scrollIntoView({ block: 'nearest' });
+}
+
+function manualTurn(step) {
+    const pages = _manualPages();
+    if (step > 0 && _manualPage === pages.length - 1) { closeHowToPlay(); return; }
+    manualGo(_manualPage + step);
+}
+
+// The right stick scrolls the page (gamepad.js), by so many pixels.
+function manualScroll(px) {
+    const box = document.getElementById('manualPages');
+    if (box) box.scrollTop += px;
+}
+
 function openHowToPlay(origin) {
     _howToOrigin = origin;
+    _buildManual();
     if (origin === 'title') DOM.titleScreen.classList.add("hidden");
     else                    DOM.pauseScreen.classList.add("hidden");
     document.getElementById('HowToPlayScreen')?.classList.remove("hidden");
+    manualGo(_manualPage);
 }
 function closeHowToPlay() {
-    document.getElementById('HowToPlayScreen')?.classList.add("hidden");
+    const screen = document.getElementById('HowToPlayScreen');
+    if (!screen || screen.classList.contains('hidden')) return;
+    screen.classList.add("hidden");
     if (_howToOrigin === 'pause') DOM.pauseScreen.classList.remove("hidden");
     else                          DOM.titleScreen.classList.remove("hidden");
 }
+
+window.addEventListener('keydown', (e) => {
+    const screen = document.getElementById('HowToPlayScreen');
+    if (!screen || screen.classList.contains('hidden')) return;
+    if (e.code === 'ArrowRight') { e.preventDefault(); manualTurn(1); }
+    else if (e.code === 'ArrowLeft') { e.preventDefault(); manualTurn(-1); }
+    else if (e.code === 'Home') { e.preventDefault(); manualGo(0); }
+    else if (e.code === 'End')  { e.preventDefault(); manualGo(_manualPages().length - 1); }
+    // In a world the Esc listener above closes it (and minds the pointer).
+    else if (e.code === 'Escape' && !gameStarted && !e.repeat) { e.preventDefault(); closeHowToPlay(); }
+});
 
 // Push current settings values into the form controls.
 function populateSettingsForm() {
@@ -1500,6 +1781,7 @@ function populateSettingsForm() {
     for (const [key, { id }] of Object.entries(GRAPHICS_CONTROLS)) set(id, g[key]);
     set('settingBrightness', s.brightness);
     for (const [id, key] of AUDIO_SLIDERS) set(id, s[key]);
+    chk('settingMusicGivesWay', s.musicGivesWay !== false);
     chk('settingShowCoords', s.showCoords);   chk('settingCrosshair', s.crosshair);
     chk('settingShowFps', s.showFps);
     set('settingColorblind', s.colorblind);
@@ -1541,6 +1823,7 @@ function commitSettingsFromForm(e) {
         graphics:        document.getElementById('settingGraphics')?.value ?? 'classic',
         graphicsCustom:  getSettings().graphicsCustom,
         brightness:      num('settingBrightness'),
+        musicGivesWay:  on('settingMusicGivesWay'),
         showCoords:     on('settingShowCoords'),
         crosshair:      on('settingCrosshair'),
         showFps:        on('settingShowFps'),
@@ -1572,18 +1855,25 @@ function resetSettings() {
 }
 
 // ── Time and weather (per world) ──────────────────────────────────────────────
-// Daylight Cycle and Weather are stored in the world's world.json. Time of Day
-// is a one-shot jump applied when the settings are applied; the clock itself is
-// saved with the player state (world.js / Atmosphere.toJSON).
+// Daylight Cycle and Weather Cycle are stored in the world's world.json. Time
+// of Day and Weather are one-shot jumps — the cycles carry on from them (the
+// user, 2026-12-05) — made when the settings are applied, or, chosen in the list
+// of worlds, the next time the world is played (world.json `jump`). The clock
+// and the weather themselves are saved with the player state (Atmosphere.toJSON).
 
-/** Fill the Daylight Cycle / Weather controls (prefix 'setting' or 'worldSettings'). */
+/** World Settings → Weather Cycle: on unless turned off — or, from before it, unless the world held one weather. */
+const weatherCycleOf = (world) => typeof world.weatherCycle === 'boolean' ? world.weatherCycle : !(world.weather && world.weather !== 'dynamic');
+
+/** Fill the Daylight Cycle / Weather Cycle controls and the jumps (prefix 'setting' or 'worldSettings'). */
 function _populateAtmosphereControls(prefix, world) {
     const cycle = document.getElementById(prefix + 'DaylightCycle');
     if (cycle) cycle.checked = world.daylightCycle !== false;
+    const wcycle = document.getElementById(prefix + 'WeatherCycle');
+    if (wcycle) wcycle.checked = weatherCycleOf(world);
     const weather = document.getElementById(prefix + 'Weather');
-    if (weather) weather.value = world.weather ?? 'dynamic';
+    if (weather) weather.value = prefix === 'worldSettings' ? (world.jump?.weather ?? '') : '';
     const time = document.getElementById(prefix + 'TimeOfDay');
-    if (time) time.value = '';
+    if (time) time.value = prefix === 'worldSettings' && Number.isFinite(world.jump?.hours) ? String(world.jump.hours) : '';
     const pvp = document.getElementById(prefix + 'Pvp');
     if (pvp) pvp.checked = world.pvp !== false;
     syncSegments();
@@ -1592,9 +1882,19 @@ function _populateAtmosphereControls(prefix, world) {
 function _readAtmosphereControls(prefix) {
     return {
         daylightCycle: document.getElementById(prefix + 'DaylightCycle')?.checked ?? true,
-        weather: document.getElementById(prefix + 'Weather')?.value || 'dynamic',
+        weatherCycle: document.getElementById(prefix + 'WeatherCycle')?.checked ?? true,
         pvp: document.getElementById(prefix + 'Pvp')?.checked ?? true,
     };
+}
+
+/** The jumps asked for in the list of worlds (World Settings → Time of Day, Weather): { hours?, weather? }, or null. */
+function _readJump(prefix) {
+    const t = document.getElementById(prefix + 'TimeOfDay')?.value ?? '';
+    const w = document.getElementById(prefix + 'Weather')?.value ?? '';
+    const j = {};
+    if (t !== '') j.hours = parseFloat(t);
+    if (w) j.weather = w;
+    return Object.keys(j).length ? j : null;
 }
 
 /**
@@ -1603,7 +1903,8 @@ function _readAtmosphereControls(prefix) {
  * that actually changed, so nothing is sent or re-applied for an untouched form.
  */
 async function saveWorldSettingsFor(world, changes) {
-    const changed = Object.keys(changes).filter(k => (world[k] ?? WORLD_SETTING_DEFAULTS[k]) !== changes[k]);
+    const was = (k) => k === 'weatherCycle' ? weatherCycleOf(world) : k === 'jump' ? JSON.stringify(world.jump ?? null) : world[k] ?? WORLD_SETTING_DEFAULTS[k];
+    const changed = Object.keys(changes).filter(k => was(k) !== (k === 'jump' ? JSON.stringify(changes[k] ?? null) : changes[k]));
     if (changed.length === 0) return changed;
     Object.assign(world, changes);
     try {
@@ -1615,7 +1916,32 @@ async function saveWorldSettingsFor(world, changes) {
     } catch { /* offline */ }
     return changed;
 }
-const WORLD_SETTING_DEFAULTS = { gameMode: 'SURVIVAL', difficulty: 'NORMAL', daylightCycle: true, weather: 'dynamic', pvp: true };
+const WORLD_SETTING_DEFAULTS = { gameMode: 'SURVIVAL', difficulty: 'NORMAL', daylightCycle: true, weatherCycle: true, pvp: true };
+// /settings (engine/Commands.js, run in the owner's game): the running world's
+// settings, read and changed as its World Settings screen would — saved with the
+// world and put to work at once.
+window.__wwWorldSettings = {
+    get() {
+        const w = activeWorld;
+        if (!w || !gameStarted) return null;
+        return {
+            name: w.name ?? '', gameMode: w.gameMode ?? 'SURVIVAL', difficulty: w.difficulty ?? 'NORMAL',
+            daylightCycle: w.daylightCycle !== false, weatherCycle: weatherCycleOf(w), pvp: w.pvp !== false,
+        };
+    },
+    set(key, value) {
+        const w = activeWorld;
+        if (!w || !gameStarted) return false;
+        if (key === 'name') value = cleanWorldName(value);
+        else if (!Object.hasOwn(WORLD_SETTING_DEFAULTS, key)) return false;
+        if (key === 'name' ? !value : typeof value !== typeof WORLD_SETTING_DEFAULTS[key]) return false;
+        saveWorldSettingsFor(w, { [key]: value });          // our copy changes at once; the server's soon after
+        if (key === 'gameMode') callWorldJS("setGameMode", { gameMode: value });
+        else if (key === 'pvp') callWorldJS("setRules", { pvp: value });
+        else if (key === 'daylightCycle' || key === 'weatherCycle') callWorldJS("setAtmosphere", { [key]: value });
+        return true;
+    },
+};
 // A command changed a rule of the running world (/pvp), or its host did: the settings screen shows it.
 window.addEventListener('ww_rules', (e) => { if (activeWorld && typeof e.detail?.pvp === 'boolean') activeWorld.pvp = e.detail.pvp; });
 
@@ -1631,18 +1957,22 @@ async function applyWorldSettings() {
         difficulty: document.getElementById('settingDifficulty')?.value ?? 'NORMAL',
         ..._readAtmosphereControls('setting'),
     };
-    const time = document.getElementById('settingTimeOfDay');
-    const timeRaw = time?.value ?? '';
-    if (time) time.value = '';   // a one-shot jump, not a setting
+    // Its name, as in the world list's World Settings: left empty, it keeps the one it had.
+    const typed = cleanWorldName(document.getElementById('settingWorldName')?.value);
+    if (typed && typed !== world.name) changes.name = typed;
+    // Time of Day and Weather: one-shot jumps, not settings.
+    const time = document.getElementById('settingTimeOfDay'), weather = document.getElementById('settingWeather');
+    const timeRaw = time?.value ?? '', weatherRaw = weather?.value ?? '';
+    if (time) time.value = '';
+    if (weather) weather.value = '';
     const changed = await saveWorldSettingsFor(world, changes);
     if (changed.includes('gameMode')) callWorldJS("setGameMode", { gameMode: changes.gameMode });
     if (changed.includes('pvp')) callWorldJS("setRules", { pvp: changes.pvp });
-    if (timeRaw !== '' || changed.includes('daylightCycle') || changed.includes('weather')) {
+    if (timeRaw !== '' || weatherRaw !== '' || changed.includes('daylightCycle') || changed.includes('weatherCycle')) {
         callWorldJS("setAtmosphere", {
             daylightCycle: changes.daylightCycle,
-            // Only a new choice starts a change of weather; re-sending the same
-            // one would restart it.
-            weather: changed.includes('weather') ? changes.weather : null,
+            weatherCycle: changes.weatherCycle,
+            weather: weatherRaw || null,
             hours: timeRaw === '' ? null : parseFloat(timeRaw),
         });
     }
@@ -1650,16 +1980,92 @@ async function applyWorldSettings() {
 
 // The settings screen shows one section at a time, picked from the list down
 // its left side: each .settingsPanel and its .settingsTab share a data-section.
+// The section's name and line go over its rows, and the panel on the right
+// says what the section is for until a row is pointed at (settingsHelp).
 let _settingsSection = 'video';
 window.switchSettingsTab = function (section) {
+    const was = _settingsSection;
     _settingsSection = section;
     document.querySelectorAll('.settingsPanel[data-section]').forEach(el =>
         el.classList.toggle('hidden', el.dataset.section !== section));
-    document.querySelectorAll('.settingsTab[data-section]').forEach(el =>
-        el.classList.toggle('active', el.dataset.section === section));
+    let tab = null;
+    document.querySelectorAll('.settingsTab[data-section]').forEach(el => {
+        const on = el.dataset.section === section;
+        el.classList.toggle('active', on);
+        if (on) tab = el;
+    });
+    const name = document.getElementById('settingsSectionName');
+    const sub  = document.getElementById('settingsSectionSub');
+    if (name) name.textContent = tab?.querySelector('.stName')?.textContent ?? '';
+    if (sub)  sub.textContent  = tab?.querySelector('.stSub')?.textContent ?? '';
     const scroll = document.querySelector('.settingsScroll');
-    if (scroll) scroll.scrollTop = 0;
+    if (scroll && was !== section) scroll.scrollTop = 0;
+    settingsHelp(tab);
 };
+
+// ── What a setting is for ────────────────────────────────────────────────────
+// The panel on the right of the settings screen explains the row under the
+// pointer or the controller's ring (its data-help), or, on a section's tab,
+// the section. With a controller in use it also says what the buttons do there.
+let _settingsHelpFor = null;
+function settingsHelp(el) {
+    if (!el || el === _settingsHelpFor) return;
+    _settingsHelpFor = el;
+    document.querySelectorAll('#SettingsScreen .settingsRow.helpOn').forEach(r => r.classList.remove('helpOn'));
+    const box = document.getElementById('settingsHelp');
+    const kicker = document.getElementById('settingsHelpKicker');
+    const title = document.getElementById('settingsHelpTitle');
+    const text = document.getElementById('settingsHelpText');
+    const keys = document.getElementById('settingsHelpKeys');
+    if (!box || !title || !text || !keys) return;
+    const row = el.classList.contains('settingsRow');
+    if (row) el.classList.add('helpOn');
+    kicker.textContent = row ? 'About this setting' : 'About this section';
+    // A row's name is its label without the line under it.
+    const label = row ? el.querySelector('.settingsLabel') : el.querySelector('.stName');
+    title.textContent = row ? [...(label?.childNodes ?? [])].filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim()
+                            : (label?.textContent ?? '');
+    text.textContent = el.dataset.help || label?.querySelector('small')?.textContent || '';
+    // What the buttons do here.
+    keys.textContent = '';
+    const line = (parts) => {
+        const span = document.createElement('span');
+        for (const p of parts) {
+            if (typeof p === 'string') span.append(p);
+            else { const k = document.createElement('kbd'); k.className = p.pad ? 'pad' : ''; k.textContent = p.k; span.append(k); }
+        }
+        keys.append(span);
+    };
+    if (row) {
+        if (el.querySelector('.settingsSlider'))      { line([{ k: '◀', pad: 1 }, { k: '▶', pad: 1 }, ' or drag to change']); }
+        else if (el.querySelector('.settingsToggle')) { line([{ k: 'A', pad: 1 }, ' or click to turn on or off']); }
+        else if (el.querySelector('select'))          { line([{ k: '◀', pad: 1 }, { k: '▶', pad: 1 }, ' or click to choose']); }
+        else if (el.querySelector('.menuButton'))     { line([{ k: 'A', pad: 1 }, ' or click to open']); }
+        line([{ k: 'B', pad: 1 }, ' back to the sections']);
+    } else {
+        line([{ k: 'A', pad: 1 }, ' or ', { k: '▶', pad: 1 }, ' to go in']);
+        line([{ k: 'LB', pad: 1 }, { k: 'RB', pad: 1 }, ' the other sections']);
+    }
+    box.classList.remove('changed'); void box.offsetWidth; box.classList.add('changed');
+}
+document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest?.('#SettingsScreen .settingsRow');
+    if (el) settingsHelp(el);
+});
+document.addEventListener('padfocus', (e) => {
+    const el = e.target.closest?.('#SettingsScreen .settingsRow, #SettingsScreen .settingsTab');
+    if (!el) return;
+    // The ring on a section's tab opens that section, as hovering a world card shows it.
+    if (el.classList.contains('settingsTab') && el.dataset.section !== _settingsSection) switchSettingsTab(el.dataset.section);
+    settingsHelp(el);
+});
+// A row with an on/off switch is turned on or off by a click anywhere on it, not only on the switch.
+document.addEventListener('click', (e) => {
+    const row = e.target.closest?.('.settingsRow');
+    if (!row || e.target.closest('.settingsToggle, .segGroup, select, input, .menuButton, a')) return;
+    const toggle = row.querySelector('.settingsToggle');
+    if (toggle && !toggle.classList.contains('cannot')) toggle.querySelector('input')?.click();
+});
 
 // ── Segmented choices ────────────────────────────────────────────────────────
 // A <select class="seg"> with a handful of options is shown as a row of
@@ -1712,12 +2118,21 @@ function syncSegments(only = null) {
 
 function openWorldSettingsModal() {
     if (!activeWorld) return;
+    const nameEl = document.getElementById('worldSettingsName');
+    if (nameEl) nameEl.value = activeWorld.name ?? '';
     DOM.worldSettingsGameMode.value = activeWorld.gameMode ?? 'SURVIVAL';
     const diffEl = document.getElementById('worldSettingsDifficulty');
     if (diffEl) diffEl.value = activeWorld.difficulty ?? 'NORMAL';
     _populateAtmosphereControls('worldSettings', activeWorld);
-    DOM.worldDetailModal.classList.add("hidden");
+    _worldSettingsPacks = [..._packIds(activeWorld.packs)];
+    _worldSettingsPacksWere = _worldSettingsPacks.join('|');
+    renderPackPicker(document.getElementById('worldSettingsPacks'), _worldSettingsPacks, { keepMissing: true });
     DOM.worldSettingsModal.classList.remove("hidden");
+}
+
+/** A world's name as typed: no control characters, 40 characters at most ('' for none). */
+function cleanWorldName(v) {
+    return String(v ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40);
 }
 
 /** Close the world settings window (from the world list); what it shows is saved as it closes. */
@@ -1725,12 +2140,28 @@ async function closeWorldSettingsModal() {
     DOM.worldSettingsModal.classList.add("hidden");
     if (!activeWorld) return;
     const world = activeWorld;
+    // Its name: as a new world's is (40 characters at most); left empty, it keeps the one it had.
+    const typed = cleanWorldName(document.getElementById('worldSettingsName')?.value);
+    const renamed = !!typed && typed !== world.name;
     await saveWorldSettingsFor(world, {
+        ...(renamed ? { name: typed } : {}),
         gameMode:   DOM.worldSettingsGameMode.value,
         difficulty: document.getElementById('worldSettingsDifficulty')?.value ?? 'NORMAL',
         ..._readAtmosphereControls('worldSettings'),
+        jump: _readJump('worldSettings'),
     });
-    if (activeWorld === world) showWorldDetail(world);
+    // The GamePacks: a list, so compared as one.
+    if (_worldSettingsPacks.join('|') !== _worldSettingsPacksWere) {
+        world.packs = [..._worldSettingsPacks];
+        try {
+            await fetch(`${SERVER_URL}/api/worlds/${world.id}/settings`, {
+                method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ packs: world.packs }),
+            });
+        } catch { /* offline */ }
+    }
+    // What it says about the world has changed: the large card shows it as it is now (and the list its new name).
+    if (activeWorld === world) { _featureShown = null; showFeature(world); }
+    if (renamed) refreshWorldList();
 }
 
 /* =========================================================
@@ -1743,10 +2174,17 @@ function showNotice(text) { window.dispatchEvent(new CustomEvent('ww_notice', { 
 async function showWorldList() {
     DOM.titleScreen.classList.add("hidden");
     DOM.titleLogo?.classList.add("hidden");   // hide the big logo behind the world list
+    chooseWorld(null);                         // the list, not a world's options
     _worldListShown = null;                    // drawn afresh, whatever was there
     DOM.worldListContainer.innerHTML = '<div class="listNote">Looking for your worlds…</div>';
     DOM.worldListScreen.classList.remove("hidden");
     await refreshWorldList();
+}
+
+/** Back a step: from a world's options to the list, from the list to the title. */
+function worldListBack() {
+    if (DOM.worldListScreen.classList.contains('chosen')) chooseWorld(null);
+    else backToTitle();
 }
 
 // The list is asked for again whenever the screen comes up — however it comes
@@ -1803,7 +2241,6 @@ const _megabytes = (n) => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB
 async function exportWorld(world) {
     const url = `${SERVER_URL}/api/worlds/${world.id}/export`;
     const name = `${String(world.name ?? 'World').replace(/[^A-Za-z0-9 ._-]/g, '').trim() || 'World'}.wwworld`;
-    DOM.worldDetailModal.classList.add("hidden");
     if (window.showSaveFilePicker) {
         let handle = null;
         try { handle = await window.showSaveFilePicker({ suggestedName: name, types: WORLD_FILE_TYPES }); }
@@ -1869,54 +2306,146 @@ function openMessage(title, message) {
     DOM.confirmYes.textContent = 'OK';
 }
 
+// The list is the left third of the screen: a compact card a world. The world
+// under the pointer (or a controller's ring) is shown large on the right —
+// `_previewId`, kept across the list being drawn again; with none, the world
+// played last. Clicking a card chooses it (`chooseWorld`): the list goes, the
+// large card swings over to the left, and its options come in on the right.
+let _previewId = null;              // the world the large card shows
+let _worldsNow = [];                // the list as last drawn
+let _featureShown = null;           // what the large card was drawn from, as text
+
+const _thumbUrl = (w) => `${SERVER_URL}/user/worlds/${w.id}/screenshot.jpg?t=${w.lastPlayed ?? 0}`;
+const _noThumb = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+/** A picture of the world; a patch of sky and grass where it has none yet. */
+function _setThumb(img, world) {
+    img.classList.remove('noThumb');
+    img.onerror = () => { img.onerror = null; img.src = _noThumb; img.classList.add('noThumb'); };
+    img.src = world ? _thumbUrl(world) : _noThumb;
+    if (!world) img.classList.add('noThumb');
+}
+
+/** "3 hours ago", "yesterday", "12 Nov 2026" … */
+function _ago(ms) {
+    if (!ms) return 'Never';
+    const s = (Date.now() - ms) / 1000;
+    if (s < 60) return 'Just now';
+    if (s < 3600) { const m = Math.round(s / 60); return `${m} minute${m === 1 ? '' : 's'} ago`; }
+    if (s < 86400) { const h = Math.round(s / 3600); return `${h} hour${h === 1 ? '' : 's'} ago`; }
+    if (s < 172800) return 'Yesterday';
+    if (s < 604800) return `${Math.floor(s / 86400)} days ago`;
+    return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+const _when = (ms) => ms ? new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
+
 function renderWorldList(worlds) {
+    _worldsNow = worlds;
     if (worlds.length === 0) {
         DOM.worldListContainer.innerHTML =
-            '<div class="listNote">No worlds yet.<br>Press <strong>+ New World</strong> to make your first.</div>';
+            '<div class="listNote">No worlds yet.<br>Press <strong>New World</strong> to make your first.</div>';
+        showFeature(null);
         return;
     }
     DOM.worldListContainer.innerHTML = '';
+    if (!worlds.some(w => w.id === _previewId)) _previewId = worlds[0].id;
     for (const world of worlds) {
         const card = document.createElement('div');
         card.className = 'worldCard';
-        const lastPlayed = world.lastPlayed ? new Date(world.lastPlayed).toLocaleDateString() : 'never';
-        // Cache-busted thumbnail; a patch of sky and grass if the world has no screenshot yet.
-        const thumb = `${SERVER_URL}/user/worlds/${world.id}/screenshot.jpg?t=${world.lastPlayed ?? 0}`;
+        card.dataset.worldId = world.id;
+        const packs = _packIds(world.packs).length;
         card.innerHTML = `
-            <div class="worldCardLeft">
-                <img class="worldCardThumb" src="${thumb}" alt=""
-                     onerror="this.onerror=null; this.src='data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='; this.classList.add('noThumb')">
-                <div class="worldCardInfo">
-                    <div class="worldCardName">${escapeHtml(world.name)}</div>
-                    <div class="worldCardMeta">
-                        <span class="tag mode">${_titleCaseName(world.gameMode ?? 'SURVIVAL')}</span>
-                        ${world.worldType === 'flat' ? '<span class="tag">Flat</span>' : ''}
-                        <span class="tag">Played ${lastPlayed}</span>
-                        <span class="tag">Seed ${world.seed}</span>
-                    </div>
+            <img class="worldCardThumb" alt="">
+            <div class="worldCardInfo">
+                <div class="worldCardName">${escapeHtml(world.name)}</div>
+                <div class="worldCardMeta">
+                    <span class="mode">${_titleCaseName(world.gameMode ?? 'SURVIVAL')}</span>
+                    ${world.worldType === 'flat' ? '<span>Flat</span>' : ''}
+                    ${packs ? `<span>${packs === 1 ? '1 GamePack' : `${packs} GamePacks`}</span>` : ''}
                 </div>
-            </div>
-            <div class="worldCardBtns">
-                <div class="menuButton small" data-act="more">Options</div>
-                <div class="menuButton small primary" data-act="play">Play</div>
+                <div class="worldCardWhen">${escapeHtml(_ago(world.lastPlayed))}</div>
             </div>
         `;
-        // Straight in with Play; anywhere else on the card opens its options.
-        card.addEventListener('click', (e) => {
-            if (e.target.closest('[data-act="play"]')) startWorld(world);
-            else showWorldDetail(world);
-        });
+        _setThumb(card.querySelector('img'), world);
+        const look = () => previewWorld(world);
+        card.addEventListener('mouseenter', look);
+        card.addEventListener('padfocus', look);         // a controller's ring (gamepad.js)
+        card.addEventListener('click', () => chooseWorld(world));
         DOM.worldListContainer.appendChild(card);
+    }
+    previewWorld(worlds.find(w => w.id === _previewId), true);
+}
+
+/** Show a world large on the right (unless one is chosen: then the chosen one stays). */
+function previewWorld(world, force = false) {
+    if (!world || (DOM.worldListScreen.classList.contains('chosen') && !force)) return;
+    _previewId = world.id;
+    for (const c of DOM.worldListContainer.querySelectorAll('.worldCard')) c.classList.toggle('previewing', c.dataset.worldId === world.id);
+    if (!DOM.worldListScreen.classList.contains('chosen')) showFeature(world);
+}
+
+/** The large card: the world's picture, big, and most of what there is to know about it. */
+function showFeature(world) {
+    const text = JSON.stringify(world);
+    if (text === _featureShown) return;
+    _featureShown = text;
+    const card = document.getElementById('worldFeature');
+    card.classList.toggle('empty', !world);
+    _setThumb(document.getElementById('featureThumb'), world);
+    const name = document.getElementById('featureName'), tags = document.getElementById('featureTags');
+    const facts = document.getElementById('featureFacts'), hint = document.getElementById('featureHint');
+    if (!world) {
+        name.textContent = 'Your first world is waiting';
+        tags.innerHTML = '';
+        facts.innerHTML = '<div class="featureEmpty">Press <strong>New World</strong> to make a place of your own — or join a friend\'s game.</div>';
+        hint.textContent = '';
+        return;
+    }
+    // Card and button elements are the game's own; everything the world says is put in as text.
+    name.textContent = world.name;
+    const packIds = _packIds(world.packs);
+    const tag = (t, cls = '') => `<span class="tag ${cls}">${escapeHtml(t)}</span>`;
+    tags.innerHTML = tag(_titleCaseName(world.gameMode ?? 'SURVIVAL'), 'mode') + tag(_titleCaseName(world.difficulty ?? 'NORMAL')) +
+        (world.worldType === 'flat' ? tag('Flat') : '') + (packIds.length ? tag(packIds.length === 1 ? '1 GamePack' : `${packIds.length} GamePacks`) : '');
+    const onOff = (v) => v === false ? 'Off' : 'On';
+    const rows = [
+        ['Last played', _ago(world.lastPlayed)],
+        ['Created', _when(world.created)],
+        ['World type', world.worldType === 'flat' ? 'Flat' : 'Normal'],
+        ['Weather cycle', onOff(weatherCycleOf(world))],
+        ['Daylight cycle', onOff(world.daylightCycle)],
+        ['PvP', onOff(world.pvp)],
+        ['Seed', String(world.seed ?? '—')],
+        ['GamePacks', packIds.length ? packIds.join(', ') : 'None'],
+    ];
+    facts.innerHTML = rows.map(([k, v]) => `<div class="fact"><span class="factKey">${escapeHtml(k)}</span><span class="factVal">${escapeHtml(v)}</span></div>`).join('');
+    hint.textContent = 'Click the world to play it or change it';
+}
+
+/**
+ * Choose a world (its options come up: the list goes, the large card moves
+ * over to the left), or with null go back to the list. The screen's two
+ * states are one class, `chosen`; what is put away is made inert, so neither
+ * the pointer nor a controller can reach it on its way out.
+ */
+function chooseWorld(world) {
+    const screen = DOM.worldListScreen;
+    if (world) {
+        activeWorld = world;
+        _previewId = world.id;
+        showFeature(world);
+    }
+    screen.classList.toggle('chosen', !!world);
+    DOM.worldsSide.inert = !!world;
+    DOM.worldsExtra.inert = !!world;
+    DOM.worldOptions.inert = !world;
+    if (!world) {
+        const back = _worldsNow.find(w => w.id === _previewId);
+        if (back) previewWorld(back);
     }
 }
 
-function showWorldDetail(world) {
-    activeWorld = world;
-    DOM.worldDetailName.textContent = world.name;
-    DOM.worldDetailInfo.textContent =
-        `${_titleCaseName(world.gameMode ?? 'SURVIVAL')}  ·  ${_titleCaseName(world.difficulty ?? 'NORMAL')}\nSeed ${world.seed}`;
-    DOM.worldDetailModal.classList.remove("hidden");
-}
+/** A world's options (the name the rest of the game knows it by). */
+function showWorldDetail(world) { chooseWorld(world); }
 
 /* =========================================================
    CREATE WORLD
@@ -2039,6 +2568,8 @@ function showCreateWorldModal() {
     DOM.newWorldGameMode.value = 'SURVIVAL';
     resetFlatForm();
     syncSegments();
+    _newWorldPacks = [];
+    renderPackPicker(document.getElementById('newWorldPacks'), _newWorldPacks);
     DOM.createWorldModal.classList.remove("hidden");
     DOM.newWorldName.focus();
 }
@@ -2056,7 +2587,8 @@ async function createWorld() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, seed, gameMode, difficulty,
-                                   ...(flat ? { worldType: 'flat', flat: readFlatForm() } : {}) }),
+                                   ...(flat ? { worldType: 'flat', flat: readFlatForm() } : {}),
+                                   ...(_newWorldPacks.length ? { packs: [..._newWorldPacks] } : {}) }),
         });
         if (!res.ok) throw new Error('Server error');
         const newWorld = await res.json();
@@ -2072,7 +2604,19 @@ async function createWorld() {
    GAME STARTUP
 ========================================================= */
 
+/**
+ * Play a world: its GamePacks laid down first (GAMEPACKS, below) — which may
+ * ask the player something, or download them — and then the world.
+ */
 function startWorld(world) {
+    const P = window.__wwPacks;
+    // A guest of an online game took the host's packs on at the door (players.js: joinOnline).
+    if (!P || (world.online && world.id === 'online') || (!_packIds(world.packs).length && !P.active)) return _startWorldNow(world);
+    const ask = ++_packsAsk;
+    preparePacks(world).then((ok) => { if (ok && ask === _packsAsk) _startWorldNow(world); });
+}
+
+function _startWorldNow(world) {
     stopMenuWorld();
     activeWorld = world;
     gameStarted = true;
@@ -2090,10 +2634,13 @@ function startWorld(world) {
     DOM.worldListScreen.classList.add("hidden");
     DOM.titleScreen.classList.add("hidden");
 
-    DOM.packName.style.display = packsLoaded === 1 ? "none" : "block";
+    // The GamePacks it is played with, over the bar.
+    const packNames = (window.__wwPacks?.active?.packs ?? []).map(p => p.info.name);
+    DOM.packName.style.display = packNames.length ? "block" : "none";
+    DOM.packName.classList.toggle('hidden', !packNames.length);
     DOM.loadingBar.style.width = "0%";
     DOM.loadingText.textContent = "Loading World...";
-    DOM.packName.textContent = `${packsLoaded} Gamepacks Successfully Loaded`;
+    DOM.packName.textContent = packNames.length ? `GamePacks: ${packNames.join(', ')}` : '';
     // The logo waits with the loading card (the world list had put it away).
     DOM.titleLogo.classList.remove("hidden");
     DOM.logo.classList.add("Loading");
@@ -2127,10 +2674,14 @@ function startWorld(world) {
         // An online game (src/scripts/Online.js holds its room): the session, and for a guest the world itself, come through it.
         online: !!world.online,
         workers: PANE > 0 ? Math.max(2, Math.floor(((navigator.hardwareConcurrency || 4) - 1) / (parseInt(PARAMS.get('of')) || 2))) : 0,
-        // World Settings → Daylight Cycle and Weather ('dynamic' or a held type).
+        // World Settings → Daylight Cycle and Weather Cycle (and, from before it, `weather`: a type held),
+        // and the time and weather asked for in the list of worlds, made as it starts (and then forgotten).
         daylightCycle: world.daylightCycle !== false,
+        weatherCycle: typeof world.weatherCycle === 'boolean' ? world.weatherCycle : null,
         weather: world.weather ?? 'dynamic',
+        jump: world.jump ?? null,
     });
+    if (world.jump && !isGuest() && !_onlineGuest) saveWorldSettingsFor(world, { jump: null });
 
     startLoadingTextRotation();
     const quit = document.getElementById('pauseQuitBtn');
@@ -2224,9 +2775,9 @@ const ITEM_TEXTURES = {
 
 function itemTextureSrc(itemId) {
     if (!itemId) return '';
-    if (_itemIcons[itemId]) return _itemIcons[itemId];
-    if (_blockColorIcons[itemId]) return _blockColorIcons[itemId];
-    return ITEM_TEXTURES[itemId] ?? `data/textures/items/${itemId}.png`;
+    const src = _itemIcons[itemId] || _blockColorIcons[itemId] || ITEM_TEXTURES[itemId] || `data/textures/items/${itemId}.png`;
+    // A GamePack in use may stand in for the file (src/scripts/engine/Assets.js).
+    return window.__wwAsset ? window.__wwAsset(src) : src;
 }
 window._itemTextureSrc = itemTextureSrc;
 
@@ -2251,9 +2802,16 @@ function _buildBlockColorIcons() {
  * boxes the game does). They come a moment after the rest: the textures they
  * are drawn from have to load.
  */
-function _buildShapeIcons(again = true) {
-    if (!window.__wwBlockIcons) { if (again) setTimeout(() => _buildShapeIcons(false), 800); return; }
-    window.__wwBlockIcons(mergedGamePackData.blocks ?? []).then((icons) => {
+// `only`: just these blocks (lower-cased names) — those a world's GamePacks change. The game's own
+// pictures are kept (_shapeIconsBase) for when the packs are let go of.
+const _shapeIconsBase = {};
+let _iconsGen = 0;
+function _buildShapeIcons(again = true, only = null) {
+    if (!window.__wwBlockIcons) { if (again) setTimeout(() => _buildShapeIcons(false, only), 800); return; }
+    const gen = _iconsGen;
+    window.__wwBlockIcons(mergedGamePackData.blocks ?? [], only).then((icons) => {
+        if (!only) Object.assign(_shapeIconsBase, icons);
+        if (gen !== _iconsGen) return;          // the packs in use have changed meanwhile
         for (const [id, url] of Object.entries(icons)) if (!mergedGamePackData.items?.find(it => it.id === id)?.icon) _itemIcons[id] = url;
         refreshHotbarUI();
     }).catch(() => { /* their textures will do */ });
@@ -2342,6 +2900,8 @@ let _selectedRecipeId = null;
 function openInteractivePanel({ interactType, x, y, z }) {
     // A chest is not a place to make things: it is somewhere to put them (below).
     if (interactType === 'chest') return openChest(x, y, z);
+    // … nor is a structure post (STRUCTURES).
+    if (interactType === 'structure') return openStructurePost(x, y, z);
     if (_menuOpen) return;
     _activeStation = interactType;
     _selectedRecipeId = null;
@@ -2383,6 +2943,7 @@ async function openChest(x, y, z) {
     if (ask !== _chestAsk || !gameStarted || _menuOpen || paused) return;
     if (!slots) { showNotice('The chest would not open.'); return; }
     _chest = { x, y, z, slots };
+    window.__wwChests.opened?.(x, y, z);
     openInventory();
 }
 
@@ -2419,6 +2980,299 @@ window.addEventListener('ww_chestChanged', (e) => {
 /* =========================================================
    THE MAP
 ========================================================= */
+/* =========================================================
+   STRUCTURES
+   The structure post (block STRUCTURE_POST): a box of the world, measured
+   from the post, copied and saved as a .wwstruct file, and a structure —
+   copied, or loaded from a file — built into the world (world.js:
+   *Structures*, window.__wwStructure; engine/StructureFile.js: the file). The
+   box is outlined in the world while the screen is up. What was set at a post
+   is kept with the player's settings, by world and place (the last 64 posts),
+   so it is there the next time; a new post starts from the last one used.
+   ========================================================= */
+
+const STRUCT_FILE_TYPES = [{ description: 'Wonder World structure', accept: { 'application/octet-stream': ['.wwstruct'] } }];
+const STRUCT_FIELDS = { ox: 'structOx', oy: 'structOy', oz: 'structOz', w: 'structW', h: 'structH', d: 'structD' };
+const STRUCT_DEFAULT = { ox: 1, oy: 0, oz: 1, w: 8, h: 8, d: 8, air: true, join: true, name: '' };
+const STRUCT_POSTS_KEPT = 64;
+let _structPost = null;            // { x, y, z }: the post whose screen is up
+let _structTimer = null;
+// The picture (StructurePreview.js): what it shows ('held' or 'box'), and what it last showed.
+let _structView = 'held', _structShown = '', _structBoxAt = 0;
+
+const _structPostKey = (p) => `${activeWorld?.id ?? 'world'}@${p.x},${p.y},${p.z}`;
+
+/** What the screen says now: { ox, oy, oz, w, h, d, air, name }. */
+function _structRead() {
+    const v = {};
+    for (const [k, id] of Object.entries(STRUCT_FIELDS)) v[k] = Number(document.getElementById(id)?.value) | 0;
+    v.air = !!document.getElementById('structAir')?.checked;
+    v.join = !!document.getElementById('structJoin')?.checked;
+    v.name = (document.getElementById('structName')?.value ?? '').trim().slice(0, 48);
+    return v;
+}
+
+function _structWrite(v) {
+    for (const [k, id] of Object.entries(STRUCT_FIELDS)) {
+        const el = document.getElementById(id);
+        if (!el || !Number.isFinite(Number(v[k]))) continue;
+        el.value = String(v[k]);
+        const out = document.getElementById(`${id}Val`);
+        if (out) out.textContent = el.value;
+    }
+    const air = document.getElementById('structAir');
+    if (air && typeof v.air === 'boolean') air.checked = v.air;
+    const join = document.getElementById('structJoin');
+    if (join && typeof v.join === 'boolean') join.checked = v.join;
+    const name = document.getElementById('structName');
+    if (name && typeof v.name === 'string') name.value = v.name;
+}
+
+/** The box the screen describes, in the world. */
+function _structBox(v = _structRead()) {
+    const p = _structPost;
+    return p ? { x0: p.x + v.ox, y0: p.y + v.oy, z0: p.z + v.oz, w: v.w, h: v.h, d: v.d } : null;
+}
+
+function _structSay(text, bad = false) {
+    const el = document.getElementById('structStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('bad', !!bad);
+}
+
+const _structSize = (s) => `${s[0]} × ${s[1]} × ${s[2]}`;
+function _structAbout(info) {
+    if (!info) return '';
+    const unknown = info.unknown?.length ? `  ·  ${info.unknown.length} kind${info.unknown.length === 1 ? '' : 's'} of block not in this game (left out): ${info.unknown.slice(0, 4).join(', ')}${info.unknown.length > 4 ? '…' : ''}` : '';
+    return `"${info.name || 'Structure'}"  ·  ${_structSize(info.size)}  ·  ${info.blocks.toLocaleString()} blocks${unknown}`;
+}
+
+/** Kept with the settings, by world and place, and as where a new post starts. */
+function _structRemember() {
+    if (!_structPost || !_settings) return;
+    const v = _structRead();
+    const posts = { ...(_settings.structurePosts ?? {}) };
+    const key = _structPostKey(_structPost);
+    delete posts[key];
+    posts[key] = v;
+    const keys = Object.keys(posts);
+    for (let i = 0; i < keys.length - STRUCT_POSTS_KEPT; i++) delete posts[keys[i]];
+    saveSettings({ ..._settings, structurePosts: posts, structureLast: v });
+}
+
+/**
+ * Where the structure held would be joined on (Join at a connector): one of its
+ * connectors on one in the world, the pair that moves it least from the box —
+ * { at: [x, y, z] its low corner, on: [x, y, z] the world's connector } — or null.
+ */
+function _structJoin() {
+    const S = window.__wwStructure;
+    if (!S || !_structPost || !document.getElementById('structJoin')?.checked || !S.held()) return null;
+    const mine = S.heldConnectors?.() ?? [];
+    if (!mine.length) return null;
+    const b = _structBox();
+    const near = S.connectorsNear(b.x0 + b.w / 2, b.y0 + b.h / 2, b.z0 + b.d / 2, 40);
+    let best = null, bd = Infinity;
+    for (const w of near) for (const c of mine) {
+        const at = [w[0] - c[0], w[1] - c[1], w[2] - c[2]];
+        const d = (at[0] - b.x0) ** 2 + (at[1] - b.y0) ** 2 + (at[2] - b.z0) ** 2;
+        if (d < bd) { bd = d; best = { at, on: w }; }
+    }
+    return best;
+}
+
+/** Four times a second while the screen is up: the outline, what is held, what Build would do, how far a build has got. */
+function _structRefresh() {
+    const S = window.__wwStructure;
+    if (!_structPost || !S) return;
+    const held = S.held(), join = _structJoin();
+    // Joined at a connector, the outline is where it will be built.
+    S.show(join ? { x0: join.at[0], y0: join.at[1], z0: join.at[2], w: held.size[0], h: held.size[1], d: held.size[2] } : _structBox());
+    const heldEl = document.getElementById('structHeld');
+    if (heldEl) heldEl.textContent = held ? `Holding ${_structAbout(held)}${join ? `  ·  joins at the connector at ${join.on.join(', ')}` : ''}` : 'Holding nothing yet: copy the box, or load a file.';
+    const why = S.mayBuild();
+    const build = document.getElementById('structBuildBtn');
+    build?.classList.toggle('off', !held || !!why);
+    if (build) build.title = why || (held ? '' : 'Copy the box, or load a file, first.');
+    const going = S.building();
+    if (going) _structSay(`Building… ${Math.round(going.done * 100)}%`);
+    _structPicture();
+}
+
+/**
+ * The structure's picture: the one held, or what is in the box — drawn again
+ * when that changes (what is in the box is looked at again every two seconds,
+ * and when the box is moved).
+ */
+function _structPicture(force = false) {
+    const S = window.__wwStructure, P = window.__wwStructPreview;
+    if (!_structPost || !S || !P) return;
+    const held = S.held();
+    if (_structView === 'held' && !held) _structView = 'box';
+    document.getElementById('structViewHeld')?.classList.toggle('chosen', _structView === 'held');
+    document.getElementById('structViewBox')?.classList.toggle('chosen', _structView === 'box');
+    document.getElementById('structViewHeld')?.classList.toggle('off', !held);
+    const now = performance.now();
+    const key = _structView === 'held' ? `held:${held.name}:${held.size}:${held.blocks}` : `box:${JSON.stringify(_structBox())}`;
+    if (!force && key === _structShown && (_structView === 'held' || now - _structBoxAt < 2000)) return;
+    // (A box being moved is copied at most every 300 ms: the screen's own timer catches the last of it.)
+    if (!force && _structView === 'box' && key !== _structShown && now - _structBoxAt < 300) return;
+    _structShown = key;
+    _structBoxAt = now;
+    const data = S.preview(_structView === 'held' ? 'held' : _structBox());
+    const note = document.getElementById('structPreviewNote');
+    const shown = P.show(data);
+    if (note) {
+        note.textContent = data?.error ? data.error
+            : !shown ? ''
+            : shown.quads === 0 ? (_structView === 'held' ? 'It is all air.' : 'The box is empty: only air in it.')
+            : `${_structView === 'held' ? `"${held.name || 'Structure'}"` : 'In the box'}  ·  ${_structSize(data.size)}${shown.cut ? '  ·  too big to show all of it' : ''}`;
+    }
+}
+
+function openStructurePost(x, y, z) {
+    const screen = document.getElementById('StructureScreen');
+    if (!screen || !gameStarted || _dead || _menuOpen) return;
+    _structPost = { x, y, z };
+    const kept = _settings?.structurePosts?.[_structPostKey(_structPost)];
+    _structWrite({ ...STRUCT_DEFAULT, ...(_settings?.structureLast ?? {}), ...(kept ?? {}), ...(kept ? {} : { name: '' }) });
+    _menuOpen = true;               // before the pointer is let go, so that is not a pause
+    if (document.pointerLockElement) document.exitPointerLock();
+    screen.classList.remove('hidden');
+    _structSay('');
+    _structView = window.__wwStructure?.held() ? 'held' : 'box';
+    _structShown = '';
+    _structRefresh();
+    _structTimer = setInterval(_structRefresh, 250);
+}
+
+function closeStructurePost(lock = true) {
+    _structRemember();
+    document.getElementById('StructureScreen')?.classList.add('hidden');
+    clearInterval(_structTimer);
+    _structTimer = null;
+    window.__wwStructure?.show(null);
+    window.__wwStructPreview?.stop();
+    _structShown = '';
+    _structPost = null;
+    _menuOpen = false;
+    if (lock) requestGameLock();
+}
+
+function structCopy() {
+    const v = _structRead();
+    const r = window.__wwStructure?.copy(_structBox(v), v.name || 'Structure', [v.ox, v.oy, v.oz]);
+    if (!r?.ok) { _structSay(r?.error ?? 'It could not be copied.', true); return null; }
+    _structSay(`Copied ${_structAbout(r.info)}.`);
+    _structView = 'held';
+    _structPicture(true);
+    return r;
+}
+
+/** Copy the box afresh and save it: ask where first (while the click still counts), else hand it over as a download. */
+async function structSave() {
+    const v = _structRead();
+    const fileName = `${(v.name || 'Structure').replace(/[^A-Za-z0-9 ._-]/g, '').trim() || 'Structure'}.wwstruct`;
+    let handle = null;
+    if (window.showSaveFilePicker) {
+        try { handle = await window.showSaveFilePicker({ suggestedName: fileName, types: STRUCT_FILE_TYPES }); }
+        catch (e) { if (e?.name === 'AbortError') return; }      // the player closed the window
+    }
+    if (!structCopy()) return;
+    const bytes = await window.__wwStructure.file(_updateStatus?.currentVersion);
+    if (!bytes) return;
+    try {
+        if (handle) {
+            const out = await handle.createWritable();
+            await out.write(bytes);
+            await out.close();
+            _structSay(`Saved to ${handle.name}.`);
+        } else {
+            const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = fileName;
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 30000);
+            _structSay(`Saved as ${fileName} (in your downloads).`);
+        }
+    } catch (e) {
+        _structSay(`It could not be saved: ${e?.message ?? e}`, true);
+    }
+}
+
+async function structLoadFile(file) {
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) { _structSay(`${file.name} is larger than any structure can be.`, true); return; }
+    _structSay(`Reading ${file.name}…`);
+    const r = await window.__wwStructure?.load(new Uint8Array(await file.arrayBuffer()));
+    if (!r?.ok) { _structSay(`${file.name} cannot be used: ${r?.error ?? ''}`, true); return; }
+    // The box takes the structure's size, and where it was from the post that copied it.
+    const [w, h, d] = r.info.size, [ox, oy, oz] = r.info.offset;
+    _structWrite({ ox, oy, oz, w, h, d, name: r.info.name });
+    _structSay(`Loaded ${_structAbout(r.info)}. Build Here puts it in the box.`);
+    _structView = 'held';
+    _structShown = '';
+    _structRefresh();
+}
+
+async function structLoad() {
+    if (window.showOpenFilePicker) {
+        try {
+            const [handle] = await window.showOpenFilePicker({ types: STRUCT_FILE_TYPES, multiple: false });
+            return structLoadFile(await handle.getFile());
+        } catch (e) { if (e?.name === 'AbortError') return; }
+    }
+    document.getElementById('structFileInput')?.click();
+}
+
+function structBuild() {
+    const S = window.__wwStructure, held = S?.held();
+    if (!held) { _structSay('Copy the box, or load a file, first.', true); return; }
+    const v = _structRead();
+    // It is built at the box's corner, as big as it is — or joined at a connector.
+    const join = _structJoin();
+    _structWrite({ w: held.size[0], h: held.size[1], d: held.size[2] });
+    const box = _structBox();
+    const r = S.build(join ? join.at : [box.x0, box.y0, box.z0], v.air);
+    if (!r?.ok) { _structSay(r?.error ?? 'It could not be built.', true); return; }
+    _structSay(`Building "${held.name || 'Structure'}"${join ? ` at the connector at ${join.on.join(', ')}` : ''}…`);
+}
+
+(function wireStructurePost() {
+    const on = (id, fn) => document.getElementById(id)?.addEventListener('click', () => fn());
+    on('structCopyBtn', structCopy);
+    on('structSaveBtn', structSave);
+    on('structLoadBtn', structLoad);
+    on('structBuildBtn', structBuild);
+    on('structCloseBtn', () => closeStructurePost());
+    on('structViewHeld', () => { if (window.__wwStructure?.held()) { _structView = 'held'; _structPicture(true); } });
+    on('structViewBox', () => { _structView = 'box'; _structPicture(true); });
+    on('structTurnL', () => window.__wwStructPreview?.turn(-0.5));
+    on('structTurnR', () => window.__wwStructPreview?.turn(0.5));
+    on('structZoomIn', () => window.__wwStructPreview?.zoom(1 / 1.25));
+    on('structZoomOut', () => window.__wwStructPreview?.zoom(1.25));
+    document.getElementById('structFileInput')?.addEventListener('change', (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        structLoadFile(f);
+    });
+    for (const id of Object.values(STRUCT_FIELDS)) {
+        document.getElementById(id)?.addEventListener('input', (e) => {
+            const out = document.getElementById(`${id}Val`);
+            if (out) out.textContent = e.target.value;
+            _structRefresh();
+        });
+    }
+    window.addEventListener('ww_structureBuilt', (e) => {
+        const d = e.detail ?? {};
+        if (!d.mine) return;
+        const left = d.unknown?.length ? ` (${d.unknown.length} kind${d.unknown.length === 1 ? '' : 's'} of block left out: not in this game)` : '';
+        const text = `"${d.name || 'Structure'}" was built: ${(d.changed | 0).toLocaleString()} blocks changed${left}.`;
+        if (_structPost) _structSay(text); else showNotice(text);
+    });
+})();
+
 // A map in hand, used, shows the land from above: the sheet of it the player
 // is on — a square of the world, 128 samples a side, at the scale chosen — as
 // the seed has it (world.js has a worker sample the generator, the way far
@@ -2548,6 +3402,7 @@ function openInventory() {
 function closeInventory(suppressLock = false) {
     // Return any held cursor item to inventory before closing
     _stowCursor();
+    if (_chest) window.__wwChests?.closed?.(_chest.x, _chest.y, _chest.z);
     _chest = null;
     _chestAsk++;
     DOM.inventoryScreen?.classList.add('hidden');
@@ -2637,9 +3492,13 @@ function _workOutCreativeEntries(items, blocks) {
     const blockOf = new Map();   // item id → the block it is
     for (const it of items) {
         if (it.type === 'food') continue;
-        let blk = byNameLower.get(it.id);
-        if (!blk && it.category) blk = blocks.filter(b => (b.drops || []).some(d => (d.itemId ?? d.item) === it.id)).sort((x, y) => x.id - y.id)[0];
+        // (An item that says which block it puts down — `places`: a log is the wood's block of wood — is
+        // that block; the one of its name and the one that drops it, a trunk, are not entries of their own.)
+        const named = byNameLower.get(it.id);
+        const dropper = it.category ? blocks.filter(b => (b.drops || []).some(d => (d.itemId ?? d.item) === it.id)).sort((x, y) => x.id - y.id)[0] : null;
+        const blk = (it.places && byNameLower.get(String(it.places).toLowerCase())) || named || dropper;
         if (blk) { covered.add(blk.id); blockOf.set(it.id, blk); }
+        if (it.places) { if (named) covered.add(named.id); if (dropper) covered.add(dropper.id); }
     }
 
     // A block another one places for a particular face (a wall torch, a hanging
@@ -2668,7 +3527,7 @@ const CREATIVE_MERGED = { decoration: 'Building', useful: 'Tools', combat: 'Tool
 const CREATIVE_TIERS = ['wooden', 'leather', 'stone', 'iron', 'gold'];
 // Natural blocks, by what they are: earth, sand, rock, ore, the cold, wood, leaves, what grows, the rest.
 const CREATIVE_NATURE = [
-    /GRASS|DIRT|PODZOL|MUD|MOSS$|MYCELIUM|CLAY/, /SAND$|GRAVEL/, /STONE|GRANITE|DIORITE|ANDESITE|SLATE|TERRACOTTA|BEDROCK/, /_ORE$/,
+    /GRASS|DIRT|PODZOL|MUD|MOSS$|MYCELIUM|CLAY/, /SAND$|GRAVEL|^SALT$|_ASH$/, /STONE|GRANITE|DIORITE|ANDESITE|SLATE|SCORIA|TERRACOTTA|BEDROCK/, /_ORE$/,
     /SNOW|ICE/, /LOG$|^WOOD$|STEM/, /LEAVES/, /CACTUS|MUSHROOM/, /./,
 ];
 const CREATIVE_TOOLS  = ['pickaxe', 'axe', 'shovel'];
@@ -3503,6 +4362,426 @@ function loadTitleBackground(data) {
 }
 
 /* =========================================================
+   GAMEPACKS — the packs a world is played with
+   (src/scripts/GamePacks.js does the work; this is when, and what the player
+   is asked and shown)
+
+   A world names its packs (world.json "packs", the first with the last word).
+   When it is played they are laid down first (preparePacks), and when it is
+   left they go (dropPacks): the game's definitions are the merged ones, and
+   pack files stand in for the game's, only while that world is open.
+
+   - This machine's world: its packs, from this machine. One that is not here
+     any more is asked about: play without it, or not at all.
+   - A guest from the network: the host's packs, from the host. The guest is
+     told which, and how big, and chooses: download and join, or cancel.
+   - A guest of an online game: the same question, asked at the door of the
+     room (players.js: joinOnline → onlinePacks), downloaded from the host's
+     game through it.
+========================================================= */
+
+const _packIds = (raw) => (Array.isArray(raw) ? raw : []).filter(id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,47}$/.test(id)).slice(0, 16);
+let _packsAsk = 0;                 // which preparing of packs is the one wanted (a world left meanwhile is not started)
+let _newWorldPacks = [];           // New World: the packs chosen, in order
+let _worldSettingsPacks = [], _worldSettingsPacksWere = '';
+const PACK_CATEGORIES = ['blocks', 'items', 'biomes', 'entities', 'recipes', 'terrain'];
+
+/** The question about GamePacks, and how far a download has got. `ask` resolves true (yes) or false (no). */
+const packPrompt = {
+    _resolve: null,
+    onCancel: null,
+    _el: (id) => document.getElementById(id),
+    ask({ title, message, packs = [], note = '', yes = 'OK', no = 'Cancel' }) {
+        this._resolve?.(false);
+        this.onCancel = null;
+        this._el('packPromptTitle').textContent = title;
+        this._el('packPromptMessage').textContent = message;
+        this._el('packPromptNote').textContent = note;
+        const list = this._el('packPromptList');
+        list.textContent = '';
+        for (const p of packs) list.appendChild(_packLine(p));
+        list.classList.toggle('hidden', !packs.length);
+        this._el('packPromptBar').classList.add('hidden');
+        const yesBtn = this._el('packPromptYesBtn'), noBtn = this._el('packPromptNoBtn');
+        yesBtn.textContent = yes;
+        yesBtn.classList.remove('hidden');
+        noBtn.textContent = no;
+        this._el('PackPrompt').classList.remove('hidden');
+        return new Promise((resolve) => { this._resolve = resolve; });
+    },
+    _answer(yes) {
+        if (this._resolve) { const r = this._resolve; this._resolve = null; if (!yes) this.close(); r(yes); return; }
+        if (!yes) this.onCancel?.();       // during a download: stop it
+    },
+    progress(done, total, text = '') {
+        this._el('PackPrompt').classList.remove('hidden');
+        this._el('packPromptBar').classList.remove('hidden');
+        this._el('packPromptYesBtn').classList.add('hidden');
+        this._el('packPromptNoBtn').textContent = 'Cancel';
+        const t = Math.max(1, total);
+        this._el('packPromptBarFill').style.width = `${Math.min(100, Math.round((done / t) * 100))}%`;
+        const P = window.__wwPacks;
+        this._el('packPromptNote').textContent = text || `Downloading… ${P.sizeText(done)} of ${P.sizeText(total)}`;
+    },
+    close() {
+        this._el('PackPrompt')?.classList.add('hidden');
+        this.onCancel = null;
+    },
+};
+
+/** A pack as one line of a list: its name, and a little about it. Everything here may have been written by a stranger: text only. */
+function _packLine(p) {
+    const row = document.createElement('div');
+    row.className = 'packLine';
+    const name = document.createElement('span');
+    name.className = 'packRowName';
+    name.textContent = p.name || p.id || 'GamePack';
+    const about = document.createElement('span');
+    about.className = 'packRowAbout';
+    about.textContent = [p.version ? `v${p.version}` : '', p.author ? `by ${p.author}` : '', Number.isFinite(p.size) ? window.__wwPacks.sizeText(p.size) : ''].filter(Boolean).join(' · ');
+    row.append(name, about);
+    return row;
+}
+
+/** What a pack holds, in a few words. */
+function _packCountsText(c = {}) {
+    const parts = [];
+    const add = (n, one, many) => { if (n) parts.push(`${n} ${n === 1 ? one : many}`); };
+    add(c.textures, 'texture', 'textures'); add(c.sounds, 'sound', 'sounds'); add(c.blocks, 'block', 'blocks');
+    add(c.items, 'item', 'items'); add(c.entities, 'creature', 'creatures'); add(c.recipes, 'recipe', 'recipes'); add(c.biomes, 'biome', 'biomes');
+    return parts.join(', ') || 'nothing yet';
+}
+
+/**
+ * Lay down a world's GamePacks before it is played. Resolves false if it is
+ * not to be played after all (the player said no, or the download failed —
+ * a guest is then told so, and goes back).
+ */
+async function preparePacks(world) {
+    const P = window.__wwPacks;
+    const ids = _packIds(world.packs);
+    if (!ids.length) { _unsetPacks(); return true; }
+    if (_lanGuest) return _lanGuestPacks(ids);
+    const { found, missing } = await P.describe(ids);
+    if (missing.length) {
+        const one = missing.length === 1;
+        const go = await packPrompt.ask({
+            title: 'GamePacks missing',
+            message: `This world is played with ${one ? 'a GamePack' : 'GamePacks'} this computer does not have: ${missing.join(', ')}. ` +
+                     `Play it without ${one ? 'it' : 'them'}? Blocks, items and creatures ${one ? 'it' : 'they'} added are missing until ${one ? 'it is' : 'they are'} added again.`,
+            yes: 'Play Without', no: 'Cancel',
+        });
+        if (!go) return false;
+    }
+    if (!found.length) { _unsetPacks(); return true; }
+    if (P.active && P.active.key === P.keyOf(found)) return true;       // already laid down (a further pane of an online game)
+    P.useLocal(found);
+    _packsChanged();
+    return true;
+}
+
+/** A guest from the network: the host's packs, if the player agrees to download them. */
+async function _lanGuestPacks(ids) {
+    const P = window.__wwPacks;
+    const { found, missing } = await P.describe(ids);
+    if (missing.length || !found.length) { sessionOver('packsFailed'); return false; }
+    const { size, files } = P.sizeOf(found);
+    const ok = await packPrompt.ask({
+        title: 'This game uses GamePacks',
+        message: _packOfferText(found.length),
+        packs: found.map(d => ({ id: d.id, name: d.info.name, version: d.info.version, author: d.info.author, size: P.sizeOf([d]).size })),
+        note: `To download from the host: ${P.sizeText(size)} (${files} ${files === 1 ? 'file' : 'files'}).`,
+        yes: 'Download and Join', no: 'Cancel',
+    });
+    if (!ok) { sessionOver('packs'); return false; }
+    const stop = new AbortController();
+    packPrompt.onCancel = () => stop.abort();
+    packPrompt.progress(0, size);
+    let files_;
+    try { files_ = await P.fetchAll(found, { onProgress: (d, t) => packPrompt.progress(d, t), signal: stop.signal }); }
+    catch { packPrompt.close(); sessionOver(stop.signal.aborted ? 'packs' : 'packsFailed'); return false; }
+    packPrompt.close();
+    P.activate(found, files_);
+    _packsChanged();
+    return true;
+}
+
+function _packOfferText(n) {
+    return `The host plays this world with ${n === 1 ? 'a GamePack' : `${n} GamePacks`}: ${n === 1 ? 'it changes' : 'they change'} how the game looks or sounds, or add${n === 1 ? 's' : ''} things to it. ` +
+           `To join, your game downloads ${n === 1 ? 'it' : 'them'} from the host, and uses ${n === 1 ? 'it' : 'them'} only while you are in this game.`;
+}
+
+/**
+ * A guest of an online game, at the door: the host's game plays with packs
+ * this one does not have. Asked, downloaded through the room and laid down —
+ * resolves true; or the player said no — false. (Online.js calls it, from
+ * players.js's joinOnline; `fetcher` asks the host's game for bytes.)
+ */
+async function onlinePacks(offer, fetcher) {
+    const P = window.__wwPacks;
+    const have = await P.downloaded(offer).catch(() => false);
+    const ok = await packPrompt.ask({
+        title: 'This game uses GamePacks',
+        message: _packOfferText(offer.packs.length),
+        packs: offer.packs,
+        note: have ? 'You downloaded these a little while ago: there is nothing more to download.' : `To download: up to ${P.sizeText(offer.zsize)} (${offer.files} ${offer.files === 1 ? 'file' : 'files'}), compressed.`,
+        yes: have ? 'Join' : 'Download and Join', no: 'Cancel',
+    });
+    if (!ok) return false;
+    const stop = new AbortController();
+    packPrompt.onCancel = () => stop.abort();
+    packPrompt.progress(0, offer.zsize, 'Asking the host for its GamePacks…');
+    try {
+        const { packs, files } = await P.download(fetcher, offer, { onProgress: (d, t) => packPrompt.progress(d, t), signal: stop.signal });
+        P.activate(packs, files);
+        _packsChanged();
+        return true;
+    } finally { packPrompt.close(); }
+}
+
+/** No packs any more (the world was left, or it has none). */
+function _unsetPacks() {
+    const P = window.__wwPacks;
+    if (!P?.active) return;
+    P.deactivate();
+    _packsChanged();
+}
+/** … and a world's packs that were still being laid down are not wanted either. */
+function dropPacks() {
+    _packsAsk++;
+    packPrompt._resolve?.(false);
+    packPrompt.onCancel?.();
+    packPrompt.close();
+    _unsetPacks();
+}
+
+/** The definitions and pictures of the game as it is now: with the packs in use, or without. */
+function _packsChanged() {
+    const P = window.__wwPacks;
+    const defs = P?.active?.defs ?? P?.base;
+    if (defs) for (const cat of PACK_CATEGORIES) mergedGamePackData[cat] = [...(defs[cat] ?? [])];
+    _creativeCache = null;
+    _creativeSlots.clear();
+    _rebuildIcons();
+    _swapPageImages();
+    try { refreshHotbarUI(); } catch { /* not in a world */ }
+}
+
+/** The item and block pictures, over again: a pack may change what they are, or what they are drawn with. */
+function _rebuildIcons() {
+    _iconsGen++;
+    for (const k of Object.keys(_itemIcons)) delete _itemIcons[k];
+    for (const k of Object.keys(_blockColorIcons)) delete _blockColorIcons[k];
+    _buildBlockColorIcons();
+    const a = window.__wwPacks?.active, has = window.__wwHasAsset ?? (() => false);
+    const redraw = new Set();
+    if (a) {
+        for (const b of mergedGamePackData.blocks ?? []) {
+            if (!b?.name) continue;
+            const files = [b.texture, ...Object.values(b.textures ?? {})].filter(f => typeof f === 'string');
+            if (a.changed.blocks?.has(b.id) || files.some(f => has(`data/textures/blocks/${f}`))) redraw.add(b.name.toLowerCase());
+        }
+    }
+    const own = new Set((mergedGamePackData.items ?? []).filter(it => it.icon).map(it => it.id));
+    for (const [id, url] of Object.entries(_shapeIconsBase)) if (!own.has(id) && !redraw.has(id)) _itemIcons[id] = url;
+    if (redraw.size) _buildShapeIcons(true, redraw);
+}
+
+/** The page's own pictures of the game's files (the hearts, the logo): a pack's, while it stands in for them. */
+function _swapPageImages() {
+    const to = window.__wwAsset ?? ((s) => s);
+    for (const img of document.querySelectorAll('img[src*="data/textures/UI/"], img[data-base-src]')) {
+        if (!img.dataset.baseSrc) img.dataset.baseSrc = img.getAttribute('src');
+        const want = to(img.dataset.baseSrc);
+        if (img.getAttribute('src') !== want) img.src = want;
+    }
+}
+
+// ── Choosing packs: New World, and World Settings ────────────────────────────
+
+let _installedPacks = null;
+async function _loadInstalledPacks(fresh = false) {
+    if (!fresh && _installedPacks) return _installedPacks;
+    try { _installedPacks = await window.__wwPacks.list(); } catch { _installedPacks = []; }
+    return _installedPacks;
+}
+
+/**
+ * The packs this machine has, each to be turned on for a world, and the ones
+ * turned on in order (the first has the last word). `chosen` is changed in
+ * place. `keepMissing`: a pack the world names that is not here is shown, to
+ * be taken off.
+ */
+async function renderPackPicker(container, chosen, { keepMissing = false } = {}) {
+    if (!container) return;
+    container.textContent = '';
+    const list = await _loadInstalledPacks(true);
+    const byId = new Map(list.map(p => [p.id, p]));
+    const draw = () => {
+        container.textContent = '';
+        const order = [...chosen, ...list.map(p => p.id).filter(id => !chosen.includes(id))];
+        let shown = 0;
+        for (const id of order) {
+            const p = byId.get(id), on = chosen.includes(id);
+            if (!p && !(keepMissing && on)) continue;
+            shown++;
+            const row = document.createElement('div');
+            row.className = `packRow${on ? ' on' : ''}`;
+            const toggle = document.createElement('label');
+            toggle.className = 'settingsToggle';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = on;
+            const track = document.createElement('span');
+            track.className = 'track';
+            toggle.append(box, track);
+            box.addEventListener('change', () => {
+                const i = chosen.indexOf(id);
+                if (box.checked && i < 0) chosen.push(id);
+                else if (!box.checked && i >= 0) chosen.splice(i, 1);
+                draw();
+            });
+            const text = document.createElement('div');
+            text.className = 'packRowText';
+            const line = _packLine(p ? { name: p.name, version: p.version, author: p.author, size: p.size } : { name: id });
+            const about = document.createElement('span');
+            about.className = 'packRowAbout';
+            about.textContent = p ? _packCountsText(p.counts) : 'Not on this computer: played without it';
+            if (!p) about.classList.add('warn');
+            text.append(line, about);
+            row.append(toggle, text);
+            if (on && chosen.length > 1) {
+                const i = chosen.indexOf(id);
+                for (const [act, label, title] of [['up', '▲', 'Higher: has the last word over the packs below'], ['down', '▼', 'Lower']]) {
+                    const b = document.createElement('div');
+                    b.className = `menuButton small${(act === 'up' ? i === 0 : i === chosen.length - 1) ? ' cannot' : ''}`;
+                    b.textContent = label;
+                    b.title = title;
+                    b.addEventListener('click', () => {
+                        const j = act === 'up' ? i - 1 : i + 1;
+                        if (j < 0 || j >= chosen.length) return;
+                        [chosen[i], chosen[j]] = [chosen[j], chosen[i]];
+                        draw();
+                    });
+                    row.appendChild(b);
+                }
+            }
+            container.appendChild(row);
+        }
+        if (!shown) {
+            const none = document.createElement('div');
+            none.className = 'formNote';
+            none.textContent = 'No GamePacks yet. Add them in Settings → Game → GamePacks.';
+            container.appendChild(none);
+        } else if (chosen.length > 1) {
+            const note = document.createElement('div');
+            note.className = 'formNote';
+            note.textContent = 'Where two packs change the same thing, the higher one wins.';
+            container.appendChild(note);
+        }
+    };
+    draw();
+}
+
+// ── Settings → Game → GamePacks ──────────────────────────────────────────────
+
+async function openGamePacks() {
+    document.getElementById('GamePacksScreen')?.classList.remove('hidden');
+    await _renderGamePacks();
+}
+
+async function _renderGamePacks() {
+    const body = document.getElementById('packsList');
+    if (!body) return;
+    body.textContent = '';
+    const list = await _loadInstalledPacks(true);
+    for (const p of list) {
+        const card = document.createElement('div');
+        card.className = 'packCard';
+        const head = document.createElement('div');
+        head.className = 'packCardHead';
+        head.appendChild(_packLine({ name: p.name, version: p.version, author: p.author, size: p.size }));
+        const tag = document.createElement('span');
+        tag.className = 'tag';
+        tag.textContent = p.builtin ? 'Comes with the game' : 'Added';
+        head.appendChild(tag);
+        if (!p.builtin) {
+            const del = document.createElement('div');
+            del.className = 'menuButton small danger';
+            del.textContent = 'Delete';
+            del.addEventListener('click', () => openConfirm('Delete GamePack', `Delete "${p.name}"? Worlds that use it are played without it until it is added again.`, async () => {
+                try {
+                    const res = await fetch(`${SERVER_URL}/api/gamepacks/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
+                    showNotice(res.ok ? `"${p.name}" was deleted.` : 'It could not be deleted.');
+                } catch { showNotice('It could not be deleted.'); }
+                _renderGamePacks();
+            }));
+            head.appendChild(del);
+        }
+        card.appendChild(head);
+        const about = document.createElement('div');
+        about.className = 'packRowAbout';
+        about.textContent = _packCountsText(p.counts);
+        card.appendChild(about);
+        if (p.description) {
+            const d = document.createElement('div');
+            d.className = 'packRowDesc';
+            d.textContent = p.description;
+            card.appendChild(d);
+        }
+        if (p.problems?.length) {
+            const w = document.createElement('div');
+            w.className = 'packRowAbout warn';
+            w.textContent = `Some of it was left out: ${p.problems.slice(0, 3).join('; ')}${p.problems.length > 3 ? ` (and ${p.problems.length - 3} more)` : ''}`;
+            card.appendChild(w);
+        }
+        body.appendChild(card);
+    }
+    if (!list.length) {
+        const none = document.createElement('div');
+        none.className = 'formNote';
+        none.textContent = 'No GamePacks yet. Import one (a .zip of a GamePack folder), or put its folder in your GamePacks folder.';
+        body.appendChild(none);
+    }
+    const stats = await window.__wwPacks.cache.stats().catch(() => null);
+    const note = document.getElementById('packsCacheNote');
+    if (note) note.textContent = stats?.files ? `Downloaded from other players' online games, kept for a while so joining again costs nothing: ${window.__wwPacks.sizeText(stats.bytes)}.` : '';
+    document.getElementById('packsClearBtn')?.classList.toggle('hidden', !stats?.files);
+}
+
+async function _importGamePack(file) {
+    if (!file) return;
+    showNotice(`Adding "${file.name}"…`);
+    try {
+        const res = await fetch(`${SERVER_URL}/api/gamepacks/import?name=${encodeURIComponent(file.name)}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file,
+        });
+        const r = await res.json().catch(() => ({}));
+        if (!res.ok) openMessage('GamePack not added', r.error ?? 'That file could not be added as a GamePack.');
+        else showNotice(`"${r.pack?.name ?? r.id}" was ${r.replaced ? 'updated' : 'added'}.${r.skipped ? ` (${r.skipped} files in it that a GamePack does not use were left out.)` : ''}`);
+    } catch { openMessage('GamePack not added', 'The file could not be sent to the game.'); }
+    _renderGamePacks();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const on = (id, fn, ev = 'click') => document.getElementById(id)?.addEventListener(ev, fn);
+    on('packPromptYesBtn', () => packPrompt._answer(true));
+    on('packPromptNoBtn', () => packPrompt._answer(false));
+    on('settingGamePacks', () => openGamePacks());
+    on('packsCloseBtn', () => document.getElementById('GamePacksScreen')?.classList.add('hidden'));
+    on('packsImportBtn', () => document.getElementById('packsImportFile')?.click());
+    on('packsImportFile', (e) => { const f = e.target.files?.[0]; e.target.value = ''; _importGamePack(f); }, 'change');
+    on('packsFolderBtn', async () => {
+        try {
+            const r = await (await fetch(`${SERVER_URL}/api/gamepacks/open`, { method: 'POST' })).json();
+            if (!r.opened) openMessage('Your GamePacks folder', `Put a GamePack's folder here, and it is listed: ${r.dir}`);
+        } catch { showNotice('The folder could not be opened.'); }
+    });
+    on('packsClearBtn', async () => { await window.__wwPacks.cache.clear(); showNotice('Downloaded GamePacks were cleared.'); _renderGamePacks(); });
+    on('newWorldPacksManage', () => openGamePacks());
+});
+
+/* =========================================================
    GAME CONTROL
 ========================================================= */
 
@@ -3526,6 +4805,7 @@ async function leaveWorld(over = false) {
     stopLoadingTextRotation();
     if (document.pointerLockElement) document.exitPointerLock();
     callWorldJS("quitWorld");
+    dropPacks();                 // the world's GamePacks go with it
     // Out of an online game somebody else hosted: this player is their own again.
     _onlineGuest = false;
     document.body.classList.toggle('isGuest', isGuest());
@@ -3679,7 +4959,7 @@ function updateUIVisibility() {
 
 // A button says so when it is pressed (the mouse, or a controller's A).
 document.addEventListener('click', (e) => {
-    if (e.target.closest?.('.menuButton, .segBtn, .settingsTab, .worldCard, .recipeListItem, .settingsToggle, .invGridSlot')) {
+    if (e.target.closest?.('.menuButton, .tile, .nameplate, .segBtn, .settingsTab, .worldCard, .recipeListItem, .settingsToggle, .invGridSlot')) {
         window.__wwSound?.play('click', { volume: 0.5, vary: 0.03 });
     }
 }, true);

@@ -74,6 +74,7 @@ await send('Page.enable');
 // A new data folder has no player yet, and the game would stop to ask for a
 // name (src/players.js). This run is not about that: say who is playing.
 process.env.WW_RELEASE_NOTES = 'none';      // no notes file: "What is New" does not come up over this run
+process.env.WW_SPLASH = '0';                  // no "Press any button to Play" first: straight to the title
 await fetch(`${base}/api/profiles`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Tester' }) });
 await fetch(`${base}/api/settings`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ playerName: 'Tester' }) });
 await send('Page.navigate', { url: `${base}/game.html` });
@@ -127,14 +128,21 @@ window.showSaveFilePicker = async (o) => {
         close() { window.__saved = new Blob(parts); },
     }) };
 }; 1`);
-await ev(`[...document.querySelectorAll('#worldListContainer .worldCard')].find(c => c.textContent.includes('Orchard')).querySelector('[data-act="more"]').click(); 1`);
-ck('a world\'s options offer Export', await until(() => up('WorldDetailModal')) && await ev(`!!document.getElementById('worldExportBtn')`));
+// The world under the pointer is shown large; clicking its card brings up its options (the list goes away).
+const chosen = () => ev(`document.getElementById('WorldListScreen').classList.contains('chosen')`);
+await ev(`[...document.querySelectorAll('#worldListContainer .worldCard')].find(c => c.textContent.includes('Orchard')).dispatchEvent(new MouseEvent('mouseenter')); 1`);
+ck('a world under the pointer is shown large', (await ev(`document.getElementById('featureName').textContent`)) === 'Orchard');
+await ev(`[...document.querySelectorAll('#worldListContainer .worldCard')].find(c => c.textContent.includes('Orchard')).click(); 1`);
+ck('a world\'s options offer Export', await until(chosen) && await ev(`!document.getElementById('worldOptions').inert && !!document.getElementById('worldExportBtn')`));
+ck('… and the list is put away meanwhile', await ev(`document.getElementById('worldsSide').inert`));
 await press('worldExportBtn');
 ck('Export asks where to put the file', await until(() => ev(`!!window.__asked`)), await ev(`window.__asked?.suggestedName`));
 ck('… suggesting the world\'s name', (await ev(`window.__asked?.suggestedName`)) === 'Orchard.wwworld');
 ck('… and writes the world there', await until(() => ev(`!!window.__saved`), 8000));
 ck('the file is a world file', (await ev(`window.__saved.slice(0, 6).text()`)) === 'WWEX1\n', `${await ev(`window.__saved.size`)} bytes`);
-ck('exporting closed the options', (await up('WorldDetailModal')) === false);
+ck('the options stay up after exporting', (await chosen()) === true);
+await press('worldOptionsBackBtn');
+ck('Back from the options is the list again', (await until(async () => !(await chosen()))) && !(await ev(`document.getElementById('worldsSide').inert`)));
 
 // Cancelling the window does nothing at all.
 await ev(`window.__saved = null; window.showSaveFilePicker = async () => { throw new DOMException('closed', 'AbortError'); }; 1`);

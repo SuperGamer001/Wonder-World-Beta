@@ -1,0 +1,10 @@
+{
+  "id": "acacia_log",
+  "name": "Acacia Wood",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "log",
+  "places": "ACACIA_WOOD"
+}

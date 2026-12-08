@@ -1,5 +1,6 @@
 {
   "name": "SWAMP",
+  "slot": 23,
   "category": "land",
   "temperature": 0.66,
   "humidity": 0.85,

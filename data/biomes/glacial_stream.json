@@ -1,0 +1,43 @@
+{
+  "name": "GLACIAL_STREAM",
+  "slot": 62,
+  "since": 5,
+  "variantOf": "FROZEN_RIVER",
+  "category": "river",
+  "temperature": 0.05,
+  "humidity": 0.5,
+  "mapColor": "#b8c8ff",
+  "surface": {
+    "top": "SNOW",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "ANDESITE",
+        "scale": 8,
+        "threshold": 0.55
+      },
+      {
+        "block": "CLAY",
+        "scale": 12,
+        "threshold": 0.7
+      }
+    ]
+  },
+  "structures": {}
+}

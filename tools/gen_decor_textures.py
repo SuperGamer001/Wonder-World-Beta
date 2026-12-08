@@ -374,6 +374,104 @@ def _():
     p.noise(0.06).save()
 
 
+@tex('Heather')
+def _():
+    # A low shrub of wiry stems, small dark leaves along them, and spikes of
+    # tiny pink-purple bells over the top (the heathland's).
+    p = Pic('Heather', clear=True)
+    r = np.random.default_rng(p.s)
+    for k in range(9):
+        x0 = 7 + k * 2.2 + r.random() * 1.4
+        h = 9 + r.random() * 9
+        lean = (r.random() - 0.5) * 8
+        x1, y1 = x0 + lean, N - h
+        p.put(line(x0, N, x1, y1, 1.1), (92, 70, 52))
+        for t in np.linspace(0.15, 0.6, 4):
+            bx, by = x0 + (x1 - x0) * t, N + (y1 - N) * t
+            p.put(line(bx, by, bx + (1.6 if k % 2 else -1.6), by - 1.2, 1.0), (52, 84, 46))
+        for t in np.linspace(0.55, 1.0, 6):
+            bx, by = x0 + (x1 - x0) * t + r.normal(0, 0.5), N + (y1 - N) * t
+            c = [(178, 92, 168), (150, 70, 142), (204, 128, 190)][int(r.integers(3))]
+            p.put(disc(bx, by, 1.15), c, lit(bx, by, 1.2))
+    p.noise(0.05).save()
+
+
+@tex('Reeds')
+def _():
+    # Reeds: tall straight stems, some topped with a brown seed head, the
+    # leaves narrow and bending off them.
+    p = Pic('Reeds', clear=True)
+    r = np.random.default_rng(p.s)
+    for k in range(7):
+        x0 = 6 + k * 3.2 + r.random() * 1.6
+        top = 2 + r.random() * 6
+        lean = (r.random() - 0.5) * 3
+        p.put(line(x0, N, x0 + lean, top, 1.2), (86, 118, 56) if k % 2 else (104, 136, 64))
+        if k % 3 == 0:
+            p.put(line(x0 + lean * 0.9, top + 1, x0 + lean, top + 5.5, 2.4), (112, 76, 44), lit(x0 + lean, top + 3, 2.4))
+        for t in (0.45, 0.7):
+            bx, by = x0 + lean * t, N + (top - N) * t
+            side = 1 if (k + int(t * 10)) % 2 else -1
+            p.put(line(bx, by, bx + side * 5, by + 3.5, 1.0), (124, 150, 72))
+    p.noise(0.05).save()
+
+
+@tex('Lavender')
+def _():
+    # Lavender: a grey-green tuft of narrow leaves and, over it, many thin
+    # stems each ending in a spike of tiny violet flowers.
+    p = Pic('Lavender', clear=True)
+    r = np.random.default_rng(p.s)
+    for k in range(10):
+        x0 = 9 + r.random() * 14
+        p.put(line(x0, N, x0 + (r.random() - 0.5) * 6, N - 7 - r.random() * 3, 1.0), (112, 132, 104))
+    for k in range(11):
+        x0 = 8 + k * 1.6 + r.random() * 1.2
+        lean = (k - 5) * 0.9 + (r.random() - 0.5) * 2
+        h = 16 + r.random() * 9
+        x1, y1 = x0 + lean, N - h
+        p.put(line(x0, N - 5, x1, y1, 0.9), (100, 120, 88))
+        for t in np.linspace(0.0, 0.32, 6):
+            bx, by = x1 - lean * t * 0.2, y1 + h * t * 0.4
+            c = [(132, 96, 186), (110, 76, 166), (160, 126, 208)][int(r.integers(3))]
+            p.put(disc(bx + r.normal(0, 0.35), by, 1.0), c, lit(bx, by, 1.1))
+    p.noise(0.05).save()
+
+
+@tex('Cottongrass')
+def _():
+    # Cottongrass: a few slender sedge stems, each topped with a white
+    # cottony tuft that the wind blows about.
+    p = Pic('Cottongrass', clear=True)
+    r = np.random.default_rng(p.s)
+    for k in range(8):
+        x0 = 8 + r.random() * 16
+        p.put(line(x0, N, x0 + (r.random() - 0.5) * 8, N - 6 - r.random() * 4, 1.0), (96, 120, 60))
+    for k in range(6):
+        x0 = 9 + k * 2.6 + r.random() * 1.4
+        lean = (k - 2.5) * 1.3
+        h = 14 + r.random() * 10
+        x1, y1 = x0 + lean, N - h
+        p.put(line(x0, N, x1, y1, 0.9), (120, 132, 72))
+        p.put(disc(x1, y1 - 1, 2.4 + r.random() * 0.8), (240, 238, 230), lit(x1, y1 - 1, 2.6))
+    p.noise(0.04).save()
+
+
+@tex('Spinifex')
+def _():
+    # Spinifex: a hummock of stiff, spiny, straw-coloured grass, its needles
+    # standing out all round from the middle.
+    p = Pic('Spinifex', clear=True)
+    r = np.random.default_rng(p.s)
+    for k in range(34):
+        a = np.pi * (0.06 + 0.88 * r.random())
+        ln = 7 + r.random() * 9
+        x0, y0 = 16 + (r.random() - 0.5) * 4, N - 1
+        c = [(186, 168, 96), (160, 142, 78), (206, 190, 120), (132, 140, 82)][int(r.integers(4))]
+        p.put(line(x0, y0, x0 + np.cos(a) * ln * 1.15, y0 - np.sin(a) * ln, 0.9), c)
+    p.noise(0.05).save()
+
+
 def mushroom(name, cap, spots):
     p = Pic(name, clear=True)
     p.put(rect(14, N - 9, 18.5, N), (226, 214, 190), -0.14 * (XX > 17))

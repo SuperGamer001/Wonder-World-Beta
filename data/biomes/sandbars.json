@@ -1,0 +1,50 @@
+{
+  "name": "SANDBARS",
+  "slot": 102,
+  "since": 5,
+  "variantOf": "SHELL_SHALLOWS",
+  "category": "ocean",
+  "temperature": 0.66,
+  "humidity": 0.5,
+  "mapColor": "#5ab0c0",
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        },
+        {
+          "block": "GRAVEL",
+          "depth": 1
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "SHELL_SAND",
+        "scale": 10,
+        "threshold": 0.3
+      },
+      {
+        "block": "GRAVEL",
+        "scale": 14,
+        "threshold": 0.7
+      }
+    ]
+  },
+  "structures": {},
+  "weather": {
+    "precipitation": 1
+  }
+}

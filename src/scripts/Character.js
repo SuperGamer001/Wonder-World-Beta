@@ -19,6 +19,8 @@
  *   set(skin)             change the look
  *   edit(root, skin, onChange)   build the editor in the screen; onChange(look) on every change
  *   look()                the look being edited
+ *   replace(skin)         put on another whole look (Surprise me, a slot)
+ *   portrait()            a small picture of the figure as it looks now (a slot's)
  *   tab(step)             the next (or previous) tab
  *   turn(radians)         turn the figure by hand (it stops turning by itself for a while)
  *   hide()                stop
@@ -28,6 +30,7 @@
 import * as THREE from 'three';
 import { MobModels, MODELS } from './MobModels.js';
 import { PlayerModel, cleanSkin, DEFAULT_SKIN } from './PlayerModel.js';
+import { assetUrl } from './engine/Assets.js';
 import {
     EDITOR, QUIDDLE_NAMES, QUIDDLE_COLOURS, QUIDDLE_COLOUR_NAMES, COLOUR_OF, SLIDERS, SLIDER_STEPS, DRAWN_TILES,
     ICON_COLS, QUIDDLE_LOOKS, randomQuiddleLook,
@@ -118,7 +121,7 @@ const make = (tag, cls, text) => { const e = document.createElement(tag); if (cl
 /** A cell of a choice's sheet, as a background. */
 function sprite(el, key, i) {
     const n = QUIDDLE_LOOKS[key], cols = Math.min(ICON_COLS, n), rows = Math.ceil(n / ICON_COLS);
-    el.style.backgroundImage = `url("${ICON_DIR}${key}.png")`;
+    el.style.backgroundImage = `url("${assetUrl(`${ICON_DIR}${key}.png`)}")`;
     el.style.backgroundSize = `${ICON_COLS * 100}% ${rows * 100}%`;
     el.style.backgroundPosition = `${ICON_COLS > 1 ? (i % ICON_COLS) / (ICON_COLS - 1) * 100 : 0}% ${rows > 1 ? Math.floor(i / ICON_COLS) / (rows - 1) * 100 : 0}%`;
     void cols;
@@ -291,7 +294,7 @@ function apply(look, faces = true) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => ed?.onChange?.(ed.look), 350);
 }
-let shown = null, setToken = 0;
+let shown = null, setToken = 0, setDone = Promise.resolve();
 
 /** Something new for a tab's choices (its colours too), as "Surprise me" would choose them, for the look's gender. */
 function shuffleTab(t) {
@@ -332,11 +335,52 @@ const api = {
         if (!scene || !models?.loaded) return;
         // The figure changes when everything the new look is drawn with has come: until then it shows the last.
         const token = ++setToken;
-        models.ready('quiddle', skin).then(() => {
+        setDone = models.ready('quiddle', skin).then(() => {
             if (token !== setToken || !scene) return;
             if (!figure) { figure = new PlayerModel(models, skin); scene.add(figure.mesh); }
             else scene.add(figure.setSkin(skin));
         });
+    },
+
+    /**
+     * A small picture of the figure as it now looks — head and shoulders,
+     * turned a little, on nothing — for the look's slot (main.js: CHARACTER).
+     * A data URL, or null when there is no figure to take. Taken off screen
+     * from the figure on show, once the look last set has been put on it.
+     */
+    async portrait(size = 128) {
+        await setDone;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        if (!renderer || !scene || !figure) return null;
+        const S = size * 2;                                  // taken large, made small: smooth edges
+        const rt = new THREE.WebGLRenderTarget(S, S);
+        rt.texture.colorSpace = THREE.SRGBColorSpace;        // as the screen shows it
+        const cam = new THREE.PerspectiveCamera(22, 1, 0.05, 50);
+        cam.position.set(0.55, 1.62, 3.15);
+        cam.lookAt(0, 1.38, 0);
+        const was = figure.bodyYaw;
+        figure.bodyYaw = 0.3;
+        figure.update(0, { x: 0, y: 0, z: 0, yaw: 0.3 - Math.PI, pitch: 0, speed: 0, onGround: true, inWater: false, light: 1, lightDir: SUN });
+        const px = new Uint8Array(S * S * 4);
+        try {
+            renderer.setRenderTarget(rt);
+            renderer.clear();
+            renderer.render(scene, cam);
+            renderer.readRenderTargetPixels(rt, 0, 0, S, S, px);
+        } finally {
+            renderer.setRenderTarget(null);
+            rt.dispose();
+            figure.bodyYaw = was;                            // the next frame poses it as it was
+        }
+        const big = new OffscreenCanvas(S, S), bx = big.getContext('2d'), img = bx.createImageData(S, S);
+        for (let y = 0; y < S; y++) img.data.set(px.subarray((S - 1 - y) * S * 4, (S - y) * S * 4), y * S * 4);   // the target is upside down
+        bx.putImageData(img, 0, 0);
+        const c = document.createElement('canvas');
+        c.width = c.height = size;
+        const cx = c.getContext('2d');
+        cx.imageSmoothingQuality = 'high';
+        cx.drawImage(big, 0, 0, size, size);
+        return c.toDataURL('image/webp', 0.88);
     },
 
     /** Build (or bring up to date) the editor in `root` (the Character screen), editing `skin`. */

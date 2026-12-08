@@ -1,0 +1,91 @@
+{
+  "name": "CLOUD_FOREST",
+  "slot": 35,
+  "since": 4,
+  "category": "land",
+  "priority": 1,
+  "temperature": 0.6,
+  "humidity": 0.85,
+  "mapColor": "#2f7d5c",
+  "select": {
+    "temperature": [
+      0.45,
+      1.2
+    ],
+    "humidity": [
+      0.58,
+      1.2
+    ],
+    "elevation": [
+      120,
+      400
+    ],
+    "slope": [
+      0,
+      1.4
+    ]
+  },
+  "surface": {
+    "top": "MOSS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "STONE",
+      "layers": [
+        {
+          "block": "STONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "GRASS",
+        "scale": 14,
+        "threshold": 0.35
+      },
+      {
+        "block": "PODZOL",
+        "scale": 10,
+        "threshold": 0.6
+      }
+    ]
+  },
+  "structures": {
+    "cloud_tree": {
+      "frequency": 0.024
+    },
+    "dark_oak_tree": {
+      "frequency": 0.004
+    },
+    "jungle_tree": {
+      "frequency": 0.003
+    },
+    "boulder": {
+      "frequency": 0.0006
+    }
+  },
+  "weather": {
+    "precipitation": 1.6,
+    "misty": 1.5
+  }
+}

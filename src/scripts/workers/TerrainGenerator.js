@@ -34,8 +34,30 @@ import { CaveCarver } from './Caves.js';
 import { StructurePlacer } from './StructurePlacer.js';
 import { normaliseFlat } from '../engine/FlatWorld.js';
 
-/** The generator version new worlds are stamped with (server.js WORLD_GEN). */
-export const WORLD_GEN = 2;
+/**
+ * The generator version new worlds are stamped with (server.js WORLD_GEN).
+ * 3: rivers that come down from the hills in steps, waterfalls between, and
+ * through mountains in caves; the sea-level river that cuts its valley is now
+ * rare. Trees of branches. Worlds of 2 use the frozen copy in legacy/v2/.
+ * 4: ten more biomes (those whose JSON says `"since": 4`); the generator is
+ * otherwise 3's, which goes on making worlds of 3 without them (biomesOf).
+ * 5: a lake's floor only ever goes down from its shore toward its middle
+ * (Geography lakeBowls), and mountains rise higher (Geography tall); fifteen
+ * more biomes, and a variant of every biome — patches of its land made of
+ * other ground and grown with other things (`"variantOf"`, BiomeSet.select)
+ * — all `"since": 5`; worlds of 3 and 4 keep what they had.
+ * 6: rivers and lakes of a drainage network (Geography, Hydrology.js): the
+ * water only ever runs down, from a spring or a lake to a lake or the sea,
+ * and every lake is a hollow of the land filled to where it spills; houses
+ * roofed with blocks of wood (StructurePlacer ROOF). Worlds of 5 keep their
+ * rivers along the noise's lines and their scattered lakes.
+ * 7: bigger biomes (Geography BIOME_SCALE: the climate, the rare biomes'
+ * weirdness and the variants' patches 2.6 times as wide, and a biome chosen
+ * by the broad lie of the land, not by each hill), and fewer, gentler
+ * mountains (Geography WIDE: ranges further apart, giant hills rather than
+ * walls). Worlds of 6 keep theirs.
+ */
+export const WORLD_GEN = 7;
 
 // Small plants — grass, ferns, flowers, mushrooms — by the ground they grow
 // on: how much of that ground has one (`cover`), and which (`mix`, by
@@ -51,8 +73,148 @@ const SMALL_PLANTS = {
     SAND:        { cover: 0.004, mix: { DEAD_BUSH: 100 }, inland: true },
     RED_SAND:    { cover: 0.006, mix: { DEAD_BUSH: 100 }, inland: true },
     MYCELIUM:    { cover: 0.03,  mix: { RED_MUSHROOM: 50, BROWN_MUSHROOM: 50 } },
+    VOLCANIC_ASH: { cover: 0.012, mix: { FERN: 55, DEAD_BUSH: 45 } },      // ferns are the first to come back
+    // The ground of worldGen 5's biomes (no older world has it).
+    PEAT:        { cover: 0.1,   mix: { COTTONGRASS: 55, HEATHER: 25, FERN: 20 } },
+    LOESS:       { cover: 0.02,  mix: { TALL_GRASS: 60, DEAD_BUSH: 40 } },
+    RED_EARTH:   { cover: 0.05,  mix: { SPINIFEX: 78, DEAD_BUSH: 22 } },
+    SILT:        { cover: 0.12,  mix: { REEDS: 80, TALL_GRASS: 20 } },
+    SHELL_SAND:  { cover: 0.003, mix: { DEAD_BUSH: 100 }, inland: true },
+    LICHEN_STONE: { cover: 0.008, mix: { HEATHER: 60, FERN: 40 } },
 };
-const PLANT_COVER = [[/MEADOW/, 1.8], [/PLAINS/, 1.3], [/JUNGLE|SWAMP/, 1.6], [/DENSE_FOREST|TAIGA/, 0.8], [/SNOWY|TUNDRA|PEAKS|FROZEN/, 0.25]];
+const PLANT_COVER = [[/MEADOW/, 1.8], [/PLAINS/, 1.3], [/JUNGLE|SWAMP/, 1.6], [/DENSE_FOREST|TAIGA/, 0.8], [/SNOWY|TUNDRA|PEAKS|FROZEN/, 0.25],
+    [/^(COLD|ROCKY)_DESERT$/, 0.5], [/^SALT_FLATS$/, 0]];
+// … and a biome may have plants of its own on a ground, in place of that
+// ground's (by the biome's name; only biomes of worldGen 4 have any, so no
+// older world's plants change).
+const BIOME_PLANTS = {
+    HEATHLAND: {
+        GRASS:  { cover: 0.24, mix: { HEATHER: 65, TALL_GRASS: 25, FERN: 10 } },
+        PODZOL: { cover: 0.3,  mix: { HEATHER: 82, FERN: 18 } },
+        MOSS:   { cover: 0.12, mix: { HEATHER: 40, FERN: 50, TALL_GRASS: 10 } },
+    },
+    ROCKY_DESERT: {
+        COARSE_DIRT: { cover: 0.014, mix: { DEAD_BUSH: 100 } },
+    },
+    // ── worldGen 5 ──
+    PRAIRIE: {
+        GRASS:     { cover: 0.3,  mix: { TALL_GRASS: 74, CORNFLOWER: 7, DANDELION: 6, POPPY: 5, DAISY: 4, LAVENDER: 4 } },
+        DRY_GRASS: { cover: 0.22, mix: { TALL_GRASS: 88, CORNFLOWER: 6, DANDELION: 6 } },
+    },
+    PEAT_BOG: {
+        MOSS: { cover: 0.18, mix: { COTTONGRASS: 60, HEATHER: 25, FERN: 15 } },
+        PEAT: { cover: 0.16, mix: { COTTONGRASS: 80, HEATHER: 20 } },
+        MUD:  { cover: 0.1,  mix: { REEDS: 70, COTTONGRASS: 30 } },
+    },
+    LOESS_HILLS: {
+        GRASS:     { cover: 0.09, mix: { TALL_GRASS: 76, DANDELION: 12, POPPY: 12 } },
+        DRY_GRASS: { cover: 0.07, mix: { TALL_GRASS: 80, DEAD_BUSH: 20 } },
+    },
+    CHALK_DOWNS: {
+        GRASS: { cover: 0.2, mix: { TALL_GRASS: 52, DAISY: 14, VIOLET: 10, POPPY: 9, CORNFLOWER: 8, DANDELION: 7 } },
+    },
+    OUTBACK: {
+        RED_EARTH: { cover: 0.09, mix: { SPINIFEX: 80, DEAD_BUSH: 20 } },
+        DRY_GRASS: { cover: 0.1,  mix: { SPINIFEX: 70, TALL_GRASS: 30 } },
+        RED_SAND:  { cover: 0.02, mix: { SPINIFEX: 60, DEAD_BUSH: 40 } },
+    },
+    GEYSER_BASIN: {
+        MOSS:  { cover: 0.08, mix: { FERN: 60, COTTONGRASS: 40 } },
+        GRASS: { cover: 0.08, mix: { TALL_GRASS: 60, FERN: 40 } },
+    },
+    LAVENDER_HILLS: {
+        GRASS:     { cover: 0.32, mix: { LAVENDER: 70, TALL_GRASS: 22, POPPY: 8 } },
+        DRY_GRASS: { cover: 0.22, mix: { LAVENDER: 55, TALL_GRASS: 45 } },
+    },
+    MARSH: {
+        GRASS: { cover: 0.36, mix: { REEDS: 56, TALL_GRASS: 38, CORNFLOWER: 3, VIOLET: 3 } },
+        MUD:   { cover: 0.34, mix: { REEDS: 100 } },
+        SILT:  { cover: 0.3,  mix: { REEDS: 82, TALL_GRASS: 18 } },
+    },
+    KARST: {
+        GRASS: { cover: 0.14, mix: { FERN: 55, TALL_GRASS: 45 } },
+        MOSS:  { cover: 0.16, mix: { FERN: 85, BROWN_MUSHROOM: 15 } },
+    },
+    FELL: {
+        MOSS:         { cover: 0.06, mix: { HEATHER: 50, COTTONGRASS: 30, FERN: 20 } },
+        LICHEN_STONE: { cover: 0.01, mix: { HEATHER: 100 } },
+    },
+    PALM_COAST: {
+        GRASS: { cover: 0.1, mix: { TALL_GRASS: 70, FERN: 30 } },
+    },
+    ESTUARY: {
+        GRASS: { cover: 0.3, mix: { REEDS: 55, TALL_GRASS: 45 } },
+        SILT:  { cover: 0.3, mix: { REEDS: 100 } },
+        MUD:   { cover: 0.3, mix: { REEDS: 100 } },
+    },
+    PINE_BARRENS: {
+        GRASS:  { cover: 0.1,  mix: { TALL_GRASS: 55, FERN: 35, VIOLET: 10 } },
+        PODZOL: { cover: 0.08, mix: { FERN: 70, BROWN_MUSHROOM: 30 } },
+    },
+    // Variants (a variant with none of its own grows its base's).
+    FOREST_GLADES: {
+        GRASS: { cover: 0.22, mix: { TALL_GRASS: 50, DAISY: 12, VIOLET: 10, POPPY: 10, DANDELION: 10, FERN: 8 } },
+        MOSS:  { cover: 0.12, mix: { FERN: 70, BROWN_MUSHROOM: 15, RED_MUSHROOM: 15 } },
+    },
+    FEN: {
+        MOSS: { cover: 0.2,  mix: { COTTONGRASS: 45, REEDS: 35, FERN: 20 } },
+        PEAT: { cover: 0.18, mix: { COTTONGRASS: 70, REEDS: 30 } },
+        MUD:  { cover: 0.3,  mix: { REEDS: 100 } },
+    },
+    FEATHER_STEPPE: {
+        DRY_GRASS: { cover: 0.3,  mix: { TALL_GRASS: 90, CORNFLOWER: 5, POPPY: 5 } },
+        GRASS:     { cover: 0.22, mix: { TALL_GRASS: 84, CORNFLOWER: 8, DANDELION: 8 } },
+    },
+    MOORLAND: {
+        PEAT:   { cover: 0.2,  mix: { HEATHER: 55, COTTONGRASS: 45 } },
+        PODZOL: { cover: 0.28, mix: { HEATHER: 90, FERN: 10 } },
+        GRASS:  { cover: 0.2,  mix: { HEATHER: 60, TALL_GRASS: 40 } },
+        MOSS:   { cover: 0.12, mix: { COTTONGRASS: 60, FERN: 40 } },
+    },
+    SALT_MARSH: {
+        GRASS: { cover: 0.32, mix: { REEDS: 50, TALL_GRASS: 42, LAVENDER: 8 } },
+        MUD:   { cover: 0.28, mix: { REEDS: 100 } },
+        SILT:  { cover: 0.22, mix: { REEDS: 100 } },
+    },
+    REEDY_RIVER: {
+        GRASS: { cover: 0.34, mix: { REEDS: 70, TALL_GRASS: 30 } },
+        SILT:  { cover: 0.3,  mix: { REEDS: 100 } },
+    },
+    WET_MEADOW: {
+        GRASS: { cover: 0.38, mix: { TALL_GRASS: 46, REEDS: 20, CORNFLOWER: 8, VIOLET: 8, DAISY: 8, POPPY: 10 } },
+        MUD:   { cover: 0.3,  mix: { REEDS: 100 } },
+        MOSS:  { cover: 0.2,  mix: { COTTONGRASS: 50, FERN: 50 } },
+    },
+    HEDGEROW_PLAINS: {
+        GRASS: { cover: 0.14, mix: { TALL_GRASS: 60, POPPY: 12, DAISY: 10, DANDELION: 10, CORNFLOWER: 8 } },
+    },
+    THORNVELD: {
+        GRASS:       { cover: 0.06, mix: { TALL_GRASS: 70, DEAD_BUSH: 30 } },
+        COARSE_DIRT: { cover: 0.03, mix: { DEAD_BUSH: 60, SPINIFEX: 40 } },
+    },
+    LICHEN_TUNDRA: {
+        MOSS:         { cover: 0.08, mix: { COTTONGRASS: 60, HEATHER: 40 } },
+        LICHEN_STONE: { cover: 0.01, mix: { HEATHER: 100 } },
+    },
+    STEPPE: {
+        DRY_GRASS: { cover: 0.09, mix: { TALL_GRASS: 86, DEAD_BUSH: 6, CORNFLOWER: 4, POPPY: 4 } },
+        GRASS:     { cover: 0.08, mix: { TALL_GRASS: 78, CORNFLOWER: 9, POPPY: 7, DANDELION: 6 } },
+    },
+    SCRUBLAND: {
+        DRY_GRASS: { cover: 0.05, mix: { TALL_GRASS: 60, DEAD_BUSH: 25, POPPY: 15 } },
+        GRASS:     { cover: 0.07, mix: { TALL_GRASS: 58, POPPY: 20, VIOLET: 12, DAISY: 10 } },
+    },
+    CLOUD_FOREST: {
+        MOSS:   { cover: 0.15, mix: { FERN: 80, TALL_GRASS: 8, BROWN_MUSHROOM: 12 } },
+        GRASS:  { cover: 0.12, mix: { FERN: 62, TALL_GRASS: 38 } },
+        PODZOL: { cover: 0.1,  mix: { FERN: 75, BROWN_MUSHROOM: 25 } },
+    },
+    FERN_FOREST: {
+        MOSS:   { cover: 0.2,  mix: { FERN: 85, BROWN_MUSHROOM: 10, TALL_GRASS: 5 } },
+        GRASS:  { cover: 0.15, mix: { FERN: 70, TALL_GRASS: 30 } },
+        PODZOL: { cover: 0.15, mix: { FERN: 80, BROWN_MUSHROOM: 20 } },
+    },
+};
 
 const N = CHUNK_SIZE;
 const SZ = N * CHUNK_SIZE_Y;
@@ -109,12 +271,14 @@ export class TerrainGenerator {
      * @param {object[]|object} [terrain] world settings (data/terrain: geology.json)
      * @param {object}          [flat]    a Flat world's settings (engine/FlatWorld.js):
      *        level ground and nothing under it but its layers
+     * @param {number}          [worldGen] the world's generator version (3 or
+     *        more): which biomes it has (Biomes.js biomesOf). Default: the newest.
      */
-    constructor(seed, blockRegistry, biomes, terrain, flat = null) {
+    constructor(seed, blockRegistry, biomes, terrain, flat = null, worldGen = WORLD_GEN) {
         this.seed = seed | 0;
         this.reg = blockRegistry;
         const G = this.geology = mergeGeology(terrain);
-        this.biomes = new BiomeSet(biomes);
+        this.biomes = new BiomeSet(biomes, worldGen);
         this.flat = normaliseFlat(flat);
         this.geo = new Geography(this.seed, this.biomes, this.flat);
         this.caves = new CaveCarver(this.seed, G.caves);
@@ -128,6 +292,8 @@ export class TerrainGenerator {
         this.ids = {
             air: 0, water: id('WATER'), ice: id('ICE'), bedrock: id(G.bedrock),
             stone: id(G.stone), deep: id(G.deepStone.block), snow: id('SNOW'), packedIce: id('PACKED_ICE'),
+            // Where a river steps down: falling water, and a flow over it (none in a pack without them).
+            fall: blockRegistry.getByName('WATER_FALL')?.id ?? 0, flow7: blockRegistry.getByName('WATER_7')?.id ?? 0,
         };
         this.surfaces = this.biomes.list.map((b, i) => this._compile(b.surface, i));
 
@@ -168,18 +334,26 @@ export class TerrainGenerator {
         // the plants with their shares running up to 1. A pack without the
         // plants — or whose plant of that name is a block one cannot walk
         // through — has none: never a stand-in, which would be a cube.
-        this.smallPlants = [];
-        for (const [ground, spec] of Object.entries(SMALL_PLANTS)) {
-            const g = blockRegistry.getByName(ground);
-            const list = Object.entries(spec.mix).map(([n, w]) => [blockRegistry.getByName(n), w]).filter(([d]) => d?.model && d.soft);
-            const total = list.reduce((t, [, w]) => t + w, 0);
-            if (!g || !total) continue;
-            let run = 0;
-            this.smallPlants[g.id] = { cover: spec.cover, inland: !!spec.inland, ids: list.map(([d]) => d.id), upTo: list.map(([, w]) => (run += w / total)) };
-        }
+        const plantTable = (grounds) => {
+            const t = [];
+            for (const [ground, spec] of Object.entries(grounds)) {
+                const g = blockRegistry.getByName(ground);
+                const list = Object.entries(spec.mix).map(([n, w]) => [blockRegistry.getByName(n), w]).filter(([d]) => d?.model && d.soft);
+                const total = list.reduce((sum, [, w]) => sum + w, 0);
+                if (!g || !total) continue;
+                let run = 0;
+                t[g.id] = { cover: spec.cover, inland: !!spec.inland, ids: list.map(([d]) => d.id), upTo: list.map(([, w]) => (run += w / total)) };
+            }
+            return t;
+        };
+        this.smallPlants = plantTable(SMALL_PLANTS);
+        // A biome's own (BIOME_PLANTS), by its index: null for most.
+        // (A variant of a biome has its base's, unless it has its own.)
+        const plantsOf = (b) => BIOME_PLANTS[b.name] ?? (b.variantOf ? BIOME_PLANTS[b.variantOf] : null);
+        this.biomePlants = this.biomes.list.map(b => (plantsOf(b) ? plantTable(plantsOf(b)) : null));
         this.plantCover = this.biomes.list.map(b => {
-            const name = String(b.name ?? '');
-            const k = PLANT_COVER.find(([re]) => re.test(name))?.[1] ?? 1;
+            const name = String(b.name ?? ''), base = String(b.variantOf ?? '');
+            const k = (PLANT_COVER.find(([re]) => re.test(name)) ?? (base ? PLANT_COVER.find(([re]) => re.test(base)) : null))?.[1] ?? 1;
             return b.category === 'beach' || b.category === 'ocean' || b.category === 'river' ? -k : k;      // (< 0: not inland)
         });
     }
@@ -214,7 +388,7 @@ export class TerrainGenerator {
                 const ly = cols.top[c] - WORLD_MIN_Y;
                 if (ly < 0 || ly >= CHUNK_SIZE_Y - 1) continue;
                 const i = lx + ly * N + lz * SZ;
-                const spec = table[vox[i]];
+                const spec = this.biomePlants[cols.biome[c]]?.[vox[i]] ?? table[vox[i]];
                 if (spec === undefined || vox[i + N] !== 0) continue;
                 const k = this.plantCover[cols.biome[c]] ?? 1;
                 if (k < 0 && spec.inland) continue;
@@ -397,7 +571,28 @@ export class TerrainGenerator {
         }
         if (water !== NO_WATER) {
             put(Math.max(top + 1, BEDROCK_TOP + 1), water, ids.water);
-            if (this._freezes(x, z, top, water, cols.temp[c])) put(water, water, ids.ice);
+            // Not where water beside stands at another level: a fall onto ice would run on over it.
+            if (cols.calm[c] && this._freezes(x, z, top, water, cols.temp[c])) put(water, water, ids.ice);
+        }
+        // A river through the land in a cave: its hollow, the water in it, and
+        // the river's bed under it.
+        const tTop = cols.tunTop[c];
+        let tWater = NO_WATER;
+        if (tTop !== NO_WATER) {
+            const lo = cols.tunLo[c];
+            put(lo + 1, tTop, ids.air);
+            tWater = cols.tunWater[c];
+            if (tWater !== NO_WATER && lo < tWater) {
+                put(lo + 1, tWater, ids.water);
+                if (lo > BEDROCK_TOP) put(lo, lo, S.underwater.top);
+            }
+        }
+        // Where the river steps down beside it: the water falls into this
+        // column from the level beside, with a flow on top (Geography RIVER_STEP).
+        const fall = cols.fall[c];
+        if (fall !== NO_WATER && ids.fall && ids.flow7) {
+            const lv = water !== NO_WATER ? water : tWater;
+            if (lv !== NO_WATER) { put(lv + 1, fall - 1, ids.fall); put(fall, fall, ids.flow7); }
         }
     }
 

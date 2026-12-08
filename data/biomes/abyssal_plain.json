@@ -1,0 +1,40 @@
+{
+  "name": "ABYSSAL_PLAIN",
+  "slot": 57,
+  "since": 5,
+  "variantOf": "DEEP_OCEAN",
+  "category": "ocean",
+  "temperature": 0.5,
+  "humidity": 1,
+  "mapColor": "#10103c",
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 1
+      }
+    ],
+    "underwater": {
+      "top": "CLAY",
+      "layers": [
+        {
+          "block": "CLAY",
+          "depth": 2
+        },
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "GRAVEL",
+        "scale": 14,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {}
+}

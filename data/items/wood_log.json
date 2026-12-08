@@ -1,9 +1,10 @@
 {
   "id": "wood_log",
-  "name": "Oak Log",
+  "name": "Oak Wood",
   "type": "resource",
   "category": "Natural",
   "weight": 1,
   "maxStack": 64,
-  "group": "log"
+  "group": "log",
+  "places": "OAK_WOOD"
 }

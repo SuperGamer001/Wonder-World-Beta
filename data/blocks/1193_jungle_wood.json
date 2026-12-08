@@ -1,0 +1,25 @@
+{
+  "id": 1193,
+  "name": "JUNGLE_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.42,
+    0.33,
+    0.18
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "jungle_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Jungle_Log_Top.png",
+    "side": "Jungle_Log.png",
+    "bottom": "Jungle_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

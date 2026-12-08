@@ -1,0 +1,21 @@
+{
+  "id": 1113,
+  "name": "OLIVE_LEAVES",
+  "terrainType": "solid",
+  "transparent": true,
+  "noCollision": true,
+  "leaves": true,
+  "color": [
+    0.52,
+    0.6,
+    0.42
+  ],
+  "hardness": 0.2,
+  "drops": [],
+  "texture": "Olive_Leaves.png",
+  "render": "cutout",
+  "flammable": 70,
+  "sound": "leaves",
+  "tufts": "puff",
+  "tuftTexture": "Olive_Leaves_Sprig.png"
+}

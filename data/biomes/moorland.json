@@ -1,0 +1,77 @@
+{
+  "name": "MOORLAND",
+  "slot": 86,
+  "since": 5,
+  "variantOf": "HEATHLAND",
+  "category": "land",
+  "temperature": 0.26,
+  "humidity": 0.8,
+  "mapColor": "#7a5a6a",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "GRANITE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "GRANITE",
+      "layers": [
+        {
+          "block": "GRANITE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        },
+        {
+          "block": "GRAVEL",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "PEAT",
+        "scale": 10,
+        "threshold": 0.3
+      },
+      {
+        "block": "MUD",
+        "scale": 9,
+        "threshold": 0.6
+      },
+      {
+        "block": "MOSS",
+        "scale": 11,
+        "threshold": 0.5
+      },
+      {
+        "block": "PODZOL",
+        "scale": 18,
+        "threshold": 0
+      }
+    ]
+  },
+  "structures": {
+    "tor": {
+      "frequency": 0.002
+    },
+    "boulder": {
+      "frequency": 0.0006
+    }
+  },
+  "weather": {
+    "precipitation": 1.2,
+    "misty": 1
+  }
+}

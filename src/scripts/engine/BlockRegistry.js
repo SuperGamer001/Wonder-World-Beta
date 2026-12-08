@@ -46,13 +46,17 @@ function resolveRender(src, seeThrough) {
     return src.leaves || /LEAVES$|^GLASS$/.test(src.name ?? '') ? 'cutout' : 'translucent';
 }
 
+// How leaves grow out of the faces of their block (`tufts`, GreedyMesher._emitTuft).
+export const TUFT_STYLES = ['puff', 'needle', 'hang'];
+
 // Directional models face one of these ways (the way a wall torch leans).
 export const FACINGS = ['east', 'west', 'south', 'north'];   // +X -X +Z -Z
 
-// How much water a liquid block is (`fluid`): 1 … 7 a flow of that level
-// (7 beside its source, 1 at the end of its reach), FLUID_FALL water coming
-// down from the block above, FLUID_SOURCE a block of standing water — any
-// liquid that does not say. 0: not water at all. See WaterSimulator.js.
+// How much water a liquid block is (`fluid`): 1 … 7 eighths deep (water
+// running from a body of it, or loose water that shallow), FLUID_FALL water
+// coming down from the block above, FLUID_SOURCE a full block of standing
+// water — any liquid that does not say. 0: not water at all. Whether it is
+// fed or loose is `loose`. See WaterSimulator.js.
 export const FLUID_FALL = 8, FLUID_SOURCE = 9;
 
 // Where the surface of standing water is in its block, with nothing but air
@@ -142,6 +146,10 @@ function makeDef(src) {
         lie:          shaped?.lie ?? 0,
         // Water: see resolveFluid.
         fluid:        resolveFluid(src),
+        // Loose water (WaterSimulator): water nothing feeds, this many eighths
+        // of it (1 … 8) — a bucketful, what a stream leaves when it is cut
+        // off. 0: body or fed water, or none.
+        loose:        src.liquid && Number.isInteger(src.loose) && src.loose >= 1 && src.loose <= 8 ? src.loose : 0,
         // One of several blocks an item puts down (a stair turned another
         // way, a door standing open): it has no entry of its own in the
         // creative inventory, and no item of its own.
@@ -177,6 +185,13 @@ function makeDef(src) {
         textures:     resolveTextures(src),
         // Leaves: sway in the wind (world.js).
         leaves:       !!src.leaves,
+        // Leaves: sprigs grown out of every face of the block that shows
+        // (GreedyMesher._emitTuft), cut out of `tuftTexture`, so a crown is not
+        // a heap of cubes: 'puff' (leaves standing off the face), 'needle'
+        // (closer and smaller: conifers), 'hang' (strands down from its
+        // underside: a willow). Null: a plain cube.
+        tufts:        TUFT_STYLES.includes(src.tufts) ? src.tufts : null,
+        tuftTexture:  typeof src.tuftTexture === 'string' ? src.tuftTexture : null,
         // How a see-through block is drawn (see RENDER_MODES).
         render:       resolveRender(src, !!(flags & BLOCK_FLAGS.TRANSPARENT)),
         // Smooth worlds: how readily this ground spreads over the edge of the

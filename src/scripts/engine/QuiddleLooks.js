@@ -344,6 +344,100 @@ export function lookAllowed(name, i, v) {
     return true;
 }
 
+// ── Dressed for where they live ─────────────────────────────────────────────
+// What the world's Quiddles wear depends on the country they come into the
+// world in (the user, 2026-12-02): coats, beanies, scarves and mittens in the
+// snow; light clothes, sandals and wide hats in the desert; vests, shorts and
+// leis in the jungle; raincoats and rain boots in the swamp; beachwear on the
+// shore; hard hats and work gloves among the volcanoes. Each kind of country
+// is a list of what may be worn (choices by number, as QUIDDLE_NAMES has
+// them), how likely the extras are, and the dyes it is worn in; a biome not
+// named goes by its climate, and temperate country wears anything.
+const DRESS = {
+    cold: {
+        top: [2, 2, 10, 11, 8, 12], outer: [9, 9, 8, 4, 6, 3], outerP: 0.85,
+        bottomM: [0, 5, 7, 0], bottomF: [0, 5, 9, 3, 7], shoes: [0, 0, 5, 5],
+        gloves: [4, 6, 6, 1], glovesP: 0.6, hat: [3, 3, 3, 16, 10], hatP: 0.75, neck: [3, 3, 3], neckP: 0.7,
+        dye: [2, 3, 4, 6, 9, 12, 13, 16, 17, 18, 0],
+    },
+    cool: {
+        top: [12, 12, 2, 13, 8, 11, 1], outer: [6, 3, 2, 8, 4], outerP: 0.45,
+        bottomM: [5, 0, 7, 4], bottomF: [5, 0, 3, 9], shoes: [0, 0, 5, 1],
+        gloves: [1, 6], glovesP: 0.15, hat: [3, 16, 2, 10], hatP: 0.45, neck: [3, 6], neckP: 0.25,
+        dye: [3, 4, 5, 6, 9, 13, 17, 18, 2, 0],
+    },
+    hot: {
+        top: [0, 7, 3, 1, 6, 0, 9], outer: [12, 13], outerP: 0.15,
+        bottomM: [1, 8, 0, 7], bottomF: [3, 2, 1, 0, 8], shoes: [2, 2, 2, 1, 0, 9],
+        gloves: [], glovesP: 0, hat: [17, 1, 5, 12, 10, 1], hatP: 0.7, neck: [6, 4], neckP: 0.25,
+        glasses: [7, 8, 9], glassesP: 0.3, dye: [0, 1, 5, 21, 7, 8, 22, 6, 4, 11],
+    },
+    tropical: {
+        top: [7, 0, 0, 9, 1, 6], outer: [10], outerP: 0.08,
+        bottomM: [1, 8, 1, 6], bottomF: [1, 2, 3, 8, 11], shoes: [2, 2, 9, 3],
+        gloves: [], glovesP: 0, hat: [10, 17, 12, 1], hatP: 0.4, neck: [9, 4, 9], neckP: 0.35,
+        glasses: [7, 8], glassesP: 0.15, dye: [9, 10, 19, 22, 7, 15, 11, 1, 6, 18],
+    },
+    wet: {
+        top: [1, 12, 8, 2, 10], outer: [10, 10, 10, 6], outerP: 0.6,
+        bottomM: [0, 5, 4, 7], bottomF: [0, 5, 3, 9], shoes: [6, 6, 6, 0],
+        gloves: [5, 1], glovesP: 0.1, hat: [10, 16, 3], hatP: 0.4, neck: [3], neckP: 0.15,
+        dye: [8, 22, 9, 18, 13, 12, 3, 4, 10],
+    },
+    shore: {
+        top: [7, 0, 9, 1, 0], outer: [], outerP: 0,
+        bottomM: [1, 8, 1], bottomF: [1, 2, 8, 11], shoes: [2, 9, 2, 3],
+        gloves: [], glovesP: 0, hat: [17, 1, 10, 2, 20], hatP: 0.5, neck: [4, 9], neckP: 0.2,
+        glasses: [7, 8, 9], glassesP: 0.35, dye: [1, 11, 12, 10, 22, 7, 6, 15, 0],
+    },
+    work: {
+        top: [1, 12, 0, 8], outer: [14, 3, 8], outerP: 0.4,
+        bottomM: [4, 7, 0], bottomF: [4, 7, 0], shoes: [0, 0, 5],
+        gloves: [1, 1, 7], glovesP: 0.6, hat: [18, 18, 16, 12], hatP: 0.6, neck: [6], neckP: 0.2,
+        glasses: [12], glassesP: 0.35, dye: [3, 4, 16, 2, 7, 18],
+    },
+};
+/** Which kind of country each biome is, for what is worn there (DRESS). */
+export const PLACE_DRESS = {
+    SNOWY_PLAINS: 'cold', SNOWY_TAIGA: 'cold', TUNDRA: 'cold', COLD_HIGHLANDS: 'cold', SNOWY_PEAKS: 'cold',
+    FROZEN_RIVER: 'cold', FROZEN_OCEAN: 'cold', SNOWY_BEACH: 'cold', COLD_DESERT: 'cold',
+    TAIGA: 'cool', HEATHLAND: 'cool', STONY_PEAKS: 'cool', STEPPE: 'cool',
+    DESERT: 'hot', BADLANDS: 'hot', SALT_FLATS: 'hot', ROCKY_DESERT: 'hot', SAVANNA: 'hot', SCRUBLAND: 'hot', WARM_HIGHLANDS: 'hot',
+    JUNGLE: 'tropical', CLOUD_FOREST: 'tropical', WARM_OCEAN: 'tropical',
+    SWAMP: 'wet', FERN_FOREST: 'wet', TIDAL_FLATS: 'wet',
+    BEACH: 'shore', STONY_SHORE: 'shore', OCEAN: 'shore', DEEP_OCEAN: 'shore',
+    VOLCANIC_FIELDS: 'work',
+};
+
+/** The kind of country `place` ({ biome, temp, humidity }) dresses for, or null: anything goes. */
+export function dressFor(place) {
+    if (!place) return null;
+    const named = PLACE_DRESS[place.biome];
+    if (named) return named;
+    const t = place.temp ?? 0.5, h = place.humidity ?? 0.5;
+    return t < 0.2 ? 'cold' : t > 0.75 && h > 0.6 ? 'tropical' : t > 0.72 && h < 0.35 ? 'hot' : null;
+}
+
+/** Dress the look `v` for `place` (see DRESS), keeping to QUIDDLE_ONLY. */
+function dress(v, place, rnd) {
+    const D = DRESS[dressFor(place)];
+    if (!D) return;
+    const one = (list) => list[Math.floor(rnd() * list.length) % list.length];
+    const pick = (key, list) => {
+        const ok = list.filter(i => lookAllowed(key, i, v));
+        return ok.length ? one(ok) : 0;
+    };
+    v.top = pick('top', D.top) || v.top;
+    v.outer = D.outer.length && rnd() < D.outerP ? one(D.outer) : 0;
+    v.bottom = pick('bottom', v.sex ? D.bottomF : D.bottomM);
+    v.shoes = pick('shoes', D.shoes);
+    v.gloves = D.gloves.length && rnd() < D.glovesP ? one(D.gloves) : 0;
+    v.hat = rnd() < D.hatP ? pick('hat', D.hat) : 0;
+    v.neck = D.neck.length && rnd() < D.neckP ? pick('neck', D.neck) : 0;
+    if (D.glasses && rnd() < D.glassesP) v.glasses = one(D.glasses);
+    for (const k of ['topColor', 'bottomColor', 'outerColor', 'hatColor', 'neckColor', 'gloveColor']) v[k] = one(D.dye);
+}
+
 /**
  * A look for one of the world's Quiddles: any build and face, hair of a
  * natural colour (grey more likely on a beard), plain clothes in colours a
@@ -351,9 +445,11 @@ export function lookAllowed(name, i, v) {
  * fun — and keeping to QUIDDLE_ONLY. `free` (the player's "Surprise me")
  * lifts every limit but that one: any colour, any face, anything worn, so long
  * as it goes with the gender chosen. `fixed` keeps some choices as they are
- * (a Shuffle keeps the player's gender).
+ * (a Shuffle keeps the player's gender). `place` — { biome, temp, humidity }
+ * where the Quiddle comes into the world — dresses it for that country (DRESS;
+ * not with `free`).
  */
-export function randomQuiddleLook(rnd = Math.random, free = false, fixed = null) {
+export function randomQuiddleLook(rnd = Math.random, free = false, fixed = null, place = null) {
     const v = {};
     const one = (list) => list[Math.floor(rnd() * list.length) % list.length];
     for (const [name, count] of Object.entries(QUIDDLE_LOOKS)) {
@@ -407,6 +503,8 @@ export function randomQuiddleLook(rnd = Math.random, free = false, fixed = null)
     v.glassesColor = one([0, 0, 1, 1, 2, 3]);
     v.neck = chance(0.15, one(v.sex ? [3, 3, 4, 5, 6, 7, 10] : [1, 3, 3, 4, 5, 6]));
     v.back = chance(0.08, one([1, 1, 4, 8]));
+    if (place) dress(v, place, rnd);
+    if (fixed) for (const k in fixed) v[k] = fixed[k];
     return v;
 }
 

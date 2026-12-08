@@ -1,0 +1,66 @@
+{
+  "name": "PALM_DUNES",
+  "slot": 101,
+  "since": 5,
+  "variantOf": "PALM_COAST",
+  "category": "beach",
+  "temperature": 0.85,
+  "humidity": 0.7,
+  "mapColor": "#eed89a",
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 3
+      },
+      {
+        "block": "SANDSTONE",
+        "depth": 2
+      }
+    ],
+    "stone": "SANDSTONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "SHELL_SAND",
+        "scale": 9,
+        "threshold": 0.2
+      }
+    ],
+    "underwaterPatches": [
+      {
+        "block": "SHELL_SAND",
+        "scale": 12,
+        "threshold": 0.5
+      }
+    ],
+    "topDepth": 3
+  },
+  "structures": {
+    "palm_tree": {
+      "frequency": 0.006
+    }
+  },
+  "weather": {
+    "precipitation": 1.2
+  }
+}

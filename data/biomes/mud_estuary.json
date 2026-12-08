@@ -1,0 +1,54 @@
+{
+  "name": "MUD_ESTUARY",
+  "slot": 103,
+  "since": 5,
+  "variantOf": "ESTUARY",
+  "category": "river",
+  "temperature": 0.56,
+  "humidity": 0.75,
+  "mapColor": "#4e7a70",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "SILT",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        }
+      ]
+    },
+    "underwater": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        },
+        {
+          "block": "SILT",
+          "depth": 2
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "SILT",
+        "scale": 12,
+        "threshold": 0.45
+      }
+    ]
+  },
+  "structures": {},
+  "weather": {
+    "precipitation": 1.1
+  }
+}

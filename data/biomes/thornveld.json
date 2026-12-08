@@ -1,0 +1,60 @@
+{
+  "name": "THORNVELD",
+  "slot": 68,
+  "since": 5,
+  "variantOf": "SAVANNA",
+  "category": "land",
+  "temperature": 0.76,
+  "humidity": 0.32,
+  "mapColor": "#c0a45a",
+  "surface": {
+    "top": "DRY_GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "COARSE_DIRT",
+        "scale": 12,
+        "threshold": 0.25
+      },
+      {
+        "block": "RED_SAND",
+        "scale": 16,
+        "threshold": 0.6
+      }
+    ]
+  },
+  "structures": {
+    "acacia_tree": {
+      "frequency": 0.0018
+    },
+    "scrub_bush": {
+      "frequency": 0.006
+    },
+    "termite_mound": {
+      "frequency": 0.0008
+    }
+  },
+  "weather": {
+    "precipitation": 0.6
+  }
+}

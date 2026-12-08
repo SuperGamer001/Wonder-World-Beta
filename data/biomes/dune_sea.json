@@ -1,0 +1,49 @@
+{
+  "name": "DUNE_SEA",
+  "slot": 59,
+  "since": 5,
+  "variantOf": "DESERT",
+  "category": "land",
+  "temperature": 0.9,
+  "humidity": 0.1,
+  "mapColor": "#f7c060",
+  "surface": {
+    "top": "SAND",
+    "topDepth": 5,
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 2
+      },
+      {
+        "block": "SANDSTONE",
+        "depth": 6
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 4
+        }
+      ]
+    },
+    "underwater": {
+      "top": "SAND",
+      "layers": [
+        {
+          "block": "SAND",
+          "depth": 3
+        }
+      ]
+    }
+  },
+  "structures": {},
+  "weather": {
+    "precipitation": 0.12,
+    "dusty": 2
+  }
+}

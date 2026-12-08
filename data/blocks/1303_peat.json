@@ -1,0 +1,22 @@
+{
+  "id": 1303,
+  "name": "PEAT",
+  "terrainType": "mesh",
+  "color": [
+    0.26,
+    0.18,
+    0.12
+  ],
+  "hardness": 0.6,
+  "tool": "shovel",
+  "drops": [
+    {
+      "itemId": "peat",
+      "count": 1
+    }
+  ],
+  "texture": "Peat.png",
+  "blend": 44,
+  "sound": "dirt",
+  "flammable": 20
+}

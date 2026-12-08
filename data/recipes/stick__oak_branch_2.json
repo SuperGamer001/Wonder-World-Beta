@@ -1,0 +1,14 @@
+{
+  "id": "stick__oak_branch_2",
+  "station": "hand",
+  "result": {
+    "itemId": "stick",
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "itemId": "oak_branch_2",
+      "count": 1
+    }
+  ]
+}

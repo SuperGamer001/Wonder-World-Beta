@@ -17,9 +17,11 @@
 import * as THREE from 'three';
 import { WORLD_MIN_Y } from './ChunkData.js';
 import { MobAI, WALK, RUN } from './MobAI.js';
+import { waterCurrent } from './WaterSimulator.js';
 import { MobModels } from '../MobModels.js';
 import { randomVariant } from './MobShapes.js';
 import { GAITS } from './MobAnim.js';
+import { PLAYER_HALF_W, PLAYER_HEIGHT } from './PlayerPhysics.js';
 
 const FOOTSTEP_REACH = 20;      // blocks: a mob's footfalls are not made, let alone heard, beyond this
 
@@ -28,16 +30,29 @@ const DESPAWN_RADIUS= 80;   // blocks from the player to despawn
 const PICKUP_RADIUS = 1.5;  // blocks from player to auto-pickup
 const SPAWN_INTERVAL= 8;    // seconds between spawn attempts
 const MAX_MOBS      = 24;   // the most within DESPAWN_RADIUS of a player
-const MAX_FISH      = 10;   // … and fish, counted apart: in the water they take no room from the animals
+const MAX_FISH      = 16;   // … and fish, counted apart: in the water they take no room from the animals
+// Fish come where there is a lot of water (the user, 2026-12-02: "more
+// commonly in larger bodies of water"): each spawn turn tries FISH_TRIES
+// places, and takes one by how big and deep the water there is (_waterBody):
+// the open sea nearly always, a pond seldom, a ditch never.
+const FISH_TRIES    = 6;
+const FISH_GATE     = 0.7;  // the chance a spawn turn looks for fish at all (animals: 0.25)
 const ITEM_LIFETIME = 300;  // seconds before dropped items expire
 const DEATH_TIME    = 0.9;  // seconds a mob lies where it fell before it is gone
 const HIGHLIGHT_GLOW = 0.2;  // light added to the mob under the crosshair
+// Posing a mob — working out every vertex of it on the CPU — is most of what
+// a mob costs. Far off, a limb's motion is a pixel or two, so it is posed a
+// little less often there: every frame nearer than POSE_NEAR blocks, at most
+// POSE_MID_HZ times a second out to POSE_MID, POSE_FAR_HZ beyond. It still
+// moves and turns every frame (that is its mesh's place, not its pose).
+const POSE_NEAR = 24, POSE_MID = 48;
+const POSE_MID_HZ = 30, POSE_FAR_HZ = 20;
 // Time passing at once (fastForward): the most of it the mobs live through, and in steps of what.
 const FAST_MOST = 30, FAST_STEP = 0.1;
 // Pushing (see _push): m/s of push for each block one body is in another; the most it comes to.
 const PUSH_RATE = 6, PUSH_MOST = 3;
 // A player's box (PlayerPhysics), and its "mass" for pushing: as a mob's, its width squared times its height.
-const PLAYER_HALF = 0.3, PLAYER_TALL = 1.8, PLAYER_MASS = PLAYER_HALF * PLAYER_HALF * PLAYER_TALL;
+const PLAYER_HALF = PLAYER_HALF_W, PLAYER_TALL = PLAYER_HEIGHT, PLAYER_MASS = PLAYER_HALF * PLAYER_HALF * PLAYER_TALL;
 
 // With other players in the world (see "With other players", below).
 const SHARE_RADIUS   = 2 * SPAWN_RADIUS;    // players this near each other fill one neighbourhood between them
@@ -92,6 +107,11 @@ export class EntityManager {
 
         this.ai     = new MobAI(worldState, blockRegistry);
         this.models = new MobModels();
+        /** (x, y, z) → { biome, temp, humidity } there, or null: what a new mob is dressed for (world.js sets it). */
+        this.placeOf = null;
+        // Mobs posed by the GPU (MobModels' `gpu`): false poses them on the CPU,
+        // as before (window.__wwGpuPose(false), for comparing the two).
+        this.gpuPose = true;
 
         // (x, y, z) => 0..1 sky-light brightness at a point, set by world.js, so
         // mobs are as dark as the cave they stand in. null = always full light.
@@ -351,54 +371,62 @@ export class EntityManager {
         if (sharing > 1 && Math.random() * sharing >= 1) return;
 
         for (const [typeId, def] of this._types) {
-            if (Math.random() > 0.25) continue;
             const water = !!def.aquatic;
+            if (Math.random() > (water ? FISH_GATE : 0.25)) continue;
             if (water ? fish >= MAX_FISH : near >= MAX_MOBS) continue;
             const rules = def.spawnRules ?? {};
-            // Random position within spawn radius
-            const angle = Math.random() * Math.PI * 2;
-            const dist  = 20 + Math.random() * (SPAWN_RADIUS - 20);
-            const sx = Math.floor(playerPos.x + Math.cos(angle) * dist);
-            const sz = Math.floor(playerPos.z + Math.sin(angle) * dist);
+            let sx = 0, sz = 0, sy = null, body = 1;
+            for (let tries = water ? FISH_TRIES : 1; tries > 0 && sy === null; tries--) {
+                // Random position within spawn radius
+                const angle = Math.random() * Math.PI * 2;
+                const dist  = 20 + Math.random() * (SPAWN_RADIUS - 20);
+                sx = Math.floor(playerPos.x + Math.cos(angle) * dist);
+                sz = Math.floor(playerPos.z + Math.sin(angle) * dist);
 
-            // Find ground at this XZ. Bounded to a window around the player
-            // instead of scanning to the world floor — a mob that would spawn
-            // hundreds of blocks below is out of range anyway, and the old scan
-            // cost up to a full world-height of getBlock calls per attempt, per
-            // entity type, on every spawn tick.
-            let sy = null;
-            const scanTop    = Math.floor(playerPos.y) + 10;
-            const scanBottom = Math.max(WORLD_MIN_Y + 1, scanTop - (DESPAWN_RADIUS + 16));
-            const needsWater = def.aquatic ?? false;
-            for (let y = scanTop; y > scanBottom; y--) {
-                const id  = this.world.getBlock(sx, y, sz);
-                const idy = this.world.getBlock(sx, y - 1, sz);
-                if (id !== 0 || idy === 0) continue;
-                // The first thing under open air: water, or ground.
-                const isWater = this.blkReg.isLiquid(idy);
-                if (!isWater && this.blkReg.isNoCollision(idy)) continue;
-                if (needsWater !== isWater) break;
-                if (needsWater) {
-                    // A fish goes a little way under, where the water is deep enough to swim in.
-                    if (!this.blkReg.isLiquid(this.world.getBlock(sx, y - 3, sz))) break;
-                    y -= 2;
+                // Find ground at this XZ. Bounded to a window around the player
+                // instead of scanning to the world floor — a mob that would spawn
+                // hundreds of blocks below is out of range anyway, and the old scan
+                // cost up to a full world-height of getBlock calls per attempt, per
+                // entity type, on every spawn tick.
+                const scanTop    = Math.floor(playerPos.y) + 10;
+                const scanBottom = Math.max(WORLD_MIN_Y + 1, scanTop - (DESPAWN_RADIUS + 16));
+                for (let y = scanTop; y > scanBottom; y--) {
+                    const id  = this.world.getBlock(sx, y, sz);
+                    const idy = this.world.getBlock(sx, y - 1, sz);
+                    if (id !== 0 || idy === 0) continue;
+                    // The first thing under open air: water, or ground.
+                    const isWater = this.blkReg.isLiquid(idy);
+                    if (!isWater && this.blkReg.isNoCollision(idy)) continue;
+                    if (water !== isWater) break;
+                    if (water) {
+                        // A fish goes a little way under, where the water is deep enough to swim in.
+                        if (!this.blkReg.isLiquid(this.world.getBlock(sx, y - 3, sz))) break;
+                        y -= 2;
+                    }
+                    if (rules.minY !== undefined && y < rules.minY) break;
+                    if (rules.maxY !== undefined && y > rules.maxY) break;
+                    // A fish: taken by how much water there is round it.
+                    if (water) {
+                        body = this._waterBody(sx, y, sz);
+                        if (Math.random() > 0.05 + 0.95 * body * body) break;
+                    }
+                    sy = y;
+                    break;
                 }
-                if (rules.minY !== undefined && y < rules.minY) break;
-                if (rules.maxY !== undefined && y > rules.maxY) break;
-                sy = y;
-                break;
             }
             if (sy === null) continue;
 
             const least = rules.minGroupSize ?? 1, most = Math.max(least, rules.maxGroupSize ?? least);
-            const count = least + Math.floor(Math.random() * (most - least + 1));
+            // (A school is as big as its water: the sea's are its biggest.)
+            const count = water ? least + Math.round((most - least) * body * (0.5 + 0.5 * Math.random()))
+                                : least + Math.floor(Math.random() * (most - least + 1));
             for (let i = 0; i < count; i++) {
                 if (water ? fish >= MAX_FISH : near >= MAX_MOBS) break;
                 // The others of a group stand nearby — each on its own ground, or in its own water.
                 let gx = sx + 0.5, gy = sy, gz = sz + 0.5;
                 if (i > 0) {
                     gx += (Math.random() - 0.5) * 8; gz += (Math.random() - 0.5) * 8;
-                    if (needsWater) { if (!this.blkReg.isLiquid(this.world.getBlock(Math.floor(gx), sy, Math.floor(gz)))) continue; }
+                    if (water) { if (!this.blkReg.isLiquid(this.world.getBlock(Math.floor(gx), sy, Math.floor(gz)))) continue; }
                     else {
                         const y = this.ai.nav.stand(Math.floor(gx), Math.floor(gz), sy, { clear: 2, maxDrop: 3, swims: false });
                         if (y < -9000 || this.ai.nav.wet) continue;
@@ -409,6 +437,26 @@ export class EntityManager {
                 if (water) fish++; else near++;
             }
         }
+    }
+
+    /**
+     * How big and deep the water round (x, y, z) is, 0 … 1: how many of the
+     * places on rings out to 15 blocks are water on its level, times how much
+     * of the eight blocks under it are water too. A pond is small, the sea 1.
+     */
+    _waterBody(x, y, z) {
+        const liquid = (bx, by, bz) => this.blkReg.isLiquid(this.world.getBlock(bx, by, bz));
+        let wet = 0, all = 0;
+        for (const r of [3, 6, 10, 15]) {
+            for (let i = 0; i < 12; i++) {
+                const a = (i + (r & 1) * 0.5) * Math.PI / 6;
+                all++;
+                if (liquid(Math.floor(x + Math.cos(a) * r), y, Math.floor(z + Math.sin(a) * r))) wet++;
+            }
+        }
+        let deep = 0;
+        while (deep < 8 && liquid(x, y - 1 - deep, z)) deep++;
+        return (wet / all) * (0.4 + 0.6 * deep / 8);
     }
 
     /** An id no other game's mob has: this game's number in the session, and a count. */
@@ -424,7 +472,11 @@ export class EntityManager {
         // quarter of a second, and a village waking for a second and more.
         const name = def.model ?? def.id;
         const model = this.models.model(name);
-        const inst = model ? this.models.create(name, variant ? fullLook(model, variant) : randomVariant(model), def.modelScale ?? 1, { defer: true }) : null;
+        // Posed by the GPU (`gpu`: MobModels' GPU_POSE_PARS): a frame's pose is its bones, not its every vertex.
+        // A new one is dressed for where it comes into the world (placeOf: its biome and climate; a Quiddle's clothes).
+        const look = !model ? null : variant ? fullLook(model, variant)
+            : model.random ? model.random(Math.random, false, null, this.placeOf?.(pos.x, pos.y, pos.z) ?? null) : randomVariant(model);
+        const inst = model ? this.models.create(name, look, def.modelScale ?? 1, { defer: true, gpu: this.gpuPose, skin: def.skin ?? '' }) : null;
         const mesh = inst ? inst.mesh : this._buildMesh(def);
         mesh.position.set(pos.x, pos.y, pos.z);
         // Render layer 2 = shadow caster that moves every frame (SHADOW_DYNAMIC_LAYER
@@ -523,6 +575,18 @@ export class EntityManager {
             }
             mob.hurt = Math.max(0, mob.hurt - dt * 3);
             if (this._fast) continue;                 // time passing at once: nothing drawn meanwhile
+            // In the water: rings on the surface as it swims, a splash going in,
+            // bubbles from a fish (world.js draws them: onSwim).
+            if (this.onSwim && (mob.inWater || mob.wasWet)) {
+                const entered = mob.inWater && !mob.wasWet;
+                mob.wasWet = mob.inWater;
+                mob.swimT = (mob.swimT ?? Math.random()) - dt;
+                if (entered || (mob.inWater && mob.swimT <= 0)) {
+                    const sp = Math.hypot(mob.vel?.x ?? 0, mob.vel?.z ?? 0);
+                    mob.swimT = sp > 0.4 ? 0.3 + Math.random() * 0.15 : 1 + Math.random();
+                    this.onSwim(mob.pos.x, mob.pos.y, mob.pos.z, sp, !!mob.def.aquatic, entered ? Math.abs(mob.vel?.y ?? 0) + 2 : 0, mob.def.height ?? 1);
+                }
+            }
             mob.mesh.position.set(mob.pos.x, mob.pos.y, mob.pos.z);
             mob.mesh.rotation.y = mob.yaw;
             if (mob.inst) this._animate(mob, dt);
@@ -588,6 +652,13 @@ export class EntityManager {
         // it steps back into view mid-stride, but there is nothing to draw.
         const bs = inst.mesh.geometry.boundingSphere;
         if (this.seen && !this.seen(mob.pos.x, mob.pos.y + bs.center.y, mob.pos.z, bs.radius)) return;
+        // Far off, not on every frame (POSE_NEAR) — unless it is being looked
+        // at, has just been struck, or is dying.
+        const px = mob.pos.x - this._player.x, py = mob.pos.y - this._player.y, pz = mob.pos.z - this._player.z;
+        const d2 = px * px + py * py + pz * pz;
+        if (d2 > POSE_NEAR * POSE_NEAR && alive && mob.hurt === 0 && mob !== this.highlight &&
+            a.time - (inst.posedAt ?? -Infinity) < (d2 > POSE_MID * POSE_MID ? 1 / POSE_FAR_HZ : 1 / POSE_MID_HZ) - 0.004) return;
+        inst.posedAt = a.time;
         this.posed++;
 
         const l = this.lightAt ? this.lightAt(mob.pos.x, mob.pos.y + 0.5, mob.pos.z) : 1;
@@ -663,11 +734,15 @@ export class EntityManager {
      * The mob says something: `<type>_idle` or `<type>_hurt`, from where its
      * head is. Each take of those is a different call; on top of that every
      * one is a little higher or lower each time (`vary`), and by the animal's size.
+     * A Quiddle woman says `<type>_f_idle`, `<type>_f_hurt` (the listener falls
+     * back on the other where it has none).
      */
     _voice(mob, kind, volume, pitch = 1) {
         if (!this.onSound || this._fast) return;      // (time passing at once: not all its calls together)
         const size = mob.inst?.scale ?? 1;
-        this.onSound(`${mob.typeId}_${kind}`, { x: mob.pos.x, y: mob.pos.y + (mob.def.height ?? 1) * 0.8, z: mob.pos.z },
+        const look = mob.inst?.variant ?? mob.look;
+        const who = look && typeof look === 'object' && look.sex === 1 ? `${mob.typeId}_f` : mob.typeId;
+        this.onSound(`${who}_${kind}`, { x: mob.pos.x, y: mob.pos.y + (mob.def.height ?? 1) * 0.8, z: mob.pos.z },
             { volume, pitch: pitch / size ** 0.6, vary: 0.09, reach: 30 });
     }
 
@@ -1159,8 +1234,28 @@ export class EntityManager {
                 continue;
             }
 
-            // Physics (simple gravity, bounce)
-            d.vel.y -= 12 * dt;
+            // In water it floats: up to the surface, and there it rides,
+            // carried along by running water (waterCurrent) and slowed by the
+            // rest. Out of it, simple gravity and a bounce.
+            const wx = Math.floor(d.pos.x), wy = Math.floor(d.pos.y), wz = Math.floor(d.pos.z);
+            const inBlock = this.world.getBlock(wx, wy, wz);
+            if (this.blkReg.isLiquid(inBlock)) {
+                const top = this.blkReg.isLiquid(this.world.getBlock(wx, wy + 1, wz));
+                const float = top ? d.pos.y + 1 : wy + (this.blkReg.fluidHeight?.(inBlock) ?? 0.875) - 0.12;
+                if (!d.wet) { d.wet = true; if (d.vel.y < -2) this.onSplash?.(d.pos.x, float, d.pos.z, 0.35); }
+                const cur = waterCurrent(this.world, this.blkReg, d.pos.x, d.pos.y, d.pos.z, this._dropCur ?? (this._dropCur = { x: 0, y: 0, z: 0 }));
+                const k = 1 - Math.exp(-3 * dt);
+                d.vel.x += (cur.x * 0.8 - d.vel.x) * k;
+                d.vel.z += (cur.z * 0.8 - d.vel.z) * k;
+                d.vel.y += (Math.max(-1.5, Math.min(1.5, (float - d.pos.y) * 4)) + Math.min(0, cur.y) - d.vel.y) * (1 - Math.exp(-5 * dt));
+                // Not into the bank.
+                const nxw = this.world.getBlock(Math.floor(d.pos.x + d.vel.x * dt), wy, wz), nzw = this.world.getBlock(wx, wy, Math.floor(d.pos.z + d.vel.z * dt));
+                if (nxw !== 0 && !this.blkReg.isLiquid(nxw) && !this.blkReg.isNoCollision(nxw)) d.vel.x = 0;
+                if (nzw !== 0 && !this.blkReg.isLiquid(nzw) && !this.blkReg.isNoCollision(nzw)) d.vel.z = 0;
+            } else {
+                d.wet = false;
+                d.vel.y -= 12 * dt;
+            }
             d.pos.x += d.vel.x * dt;
             d.pos.z += d.vel.z * dt;
             const ny = d.pos.y + d.vel.y * dt;

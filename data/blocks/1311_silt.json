@@ -1,0 +1,21 @@
+{
+  "id": 1311,
+  "name": "SILT",
+  "terrainType": "mesh",
+  "color": [
+    0.46,
+    0.43,
+    0.37
+  ],
+  "hardness": 0.5,
+  "tool": "shovel",
+  "drops": [
+    {
+      "itemId": "silt",
+      "count": 1
+    }
+  ],
+  "texture": "Silt.png",
+  "blend": 38,
+  "sound": "dirt"
+}

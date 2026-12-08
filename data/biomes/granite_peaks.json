@@ -1,0 +1,66 @@
+{
+  "name": "GRANITE_PEAKS",
+  "slot": 73,
+  "since": 5,
+  "variantOf": "STONY_PEAKS",
+  "category": "land",
+  "temperature": 0.35,
+  "humidity": 0.4,
+  "mapColor": "#9a8682",
+  "surface": {
+    "top": "GRANITE",
+    "layers": [
+      {
+        "block": "STONE",
+        "depth": 2
+      }
+    ],
+    "stone": "GRANITE",
+    "snow": "SNOW",
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "DIORITE",
+        "scale": 14,
+        "threshold": 0.55
+      },
+      {
+        "block": "GRAVEL",
+        "scale": 10,
+        "threshold": 0.66
+      }
+    ],
+    "steep": {
+      "top": "GRANITE",
+      "layers": [
+        {
+          "block": "GRANITE",
+          "depth": 2
+        }
+      ]
+    }
+  },
+  "structures": {},
+  "ores": [
+    {
+      "block": "IRON_ORE",
+      "minY": 100,
+      "maxY": 290,
+      "frequency": 0.005,
+      "minSize": 3,
+      "maxSize": 9
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "id": 1103,
+  "name": "WILLOW_LOG",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 7
+  },
+  "textures": {
+    "top": "Willow_Log_Top.png",
+    "side": "Willow_Log.png",
+    "bottom": "Willow_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.4,
+    0.34,
+    0.24
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "willow_log",
+      "count": 1
+    }
+  ]
+}

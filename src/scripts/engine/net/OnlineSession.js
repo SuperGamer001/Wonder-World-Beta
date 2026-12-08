@@ -32,6 +32,13 @@
  * through the room (`manifest`, `chunk`, `loadState`, `saveState`), and the
  * host's game answers (`serve`).
  *
+ * **GamePacks.** A world played with packs is shared only with games that
+ * have them (`gp` in what each says of itself). A game at the door without
+ * them is refused with an offer (`packOffer`: which, how big); `enter` hands
+ * that to `onPacks`, which may download them from the host's game through the
+ * room (`packBytes` → the host's `serve.pb`) — the one thing a game not let
+ * in is answered — and then says so, and is let in.
+ *
  * Every message is counted against the Ably plan, once sent and once for
  * each game that hears it, so things are said no oftener than they must be
  * (`RATE`): a player standing still says so every two seconds, not fifteen
@@ -51,7 +58,7 @@
  */
 import {
     PROTOCOL, MSG, RATE, REACH, WORLD, PART_BYTES, ChunkStatus, HARD_MAX_PLAYERS, MAX_LOCAL_PLAYERS,
-    LOBBY, channels, cleanCode, cleanName, cleanRoomName, cleanSkin,
+    LOBBY, channels, cleanCode, cleanName, cleanRoomName, cleanSkin, cleanOffer, PACK_REQUEST_BYTES, PACK_REQUEST_MS, PACK_PART_BYTES,
 } from './OnlineProtocol.js';
 
 const REQUEST_MS = 12000;
@@ -182,8 +189,11 @@ export class OnlineSession {
         this.onClosed = null;        // (reason)
         this.onDown = null;          // (down: boolean) — the line dropped / came back
 
-        /** The host's game answers these for its guests (world.js sets them). */
-        this.serve = { manifest: null, chunk: null, pload: null, psave: null };
+        /** The host's game answers these for its guests (world.js sets them; `pb`, a GamePack's bytes: Online.js). */
+        this.serve = { manifest: null, chunk: null, pload: null, psave: null, pb: null };
+        /** The host of a world with GamePacks: what a game without them is offered at the door (GamePacks.offer). */
+        this.packOffer = null;
+        this._packSent = new Map();  // the host: bytes of packs sent to each game, which may not ask for them for ever
         /** The host's game says what a block is now, or null where it has no chunk loaded (world.js sets it). */
         this.blockAt = null;
 
@@ -211,7 +221,7 @@ export class OnlineSession {
         this._atmosAt = 0;
         this._rid = 0;
         this._asks = new Map();      // rid → { resolve, timer, parts }
-        this._paceAt = 0; this._paceQueue = []; this._paceTimer = null;
+        this._lanes = {};            // what is paced, line by line: { at, queue, timer } (_paced)
         this._chunkWaiting = []; this._chunkActive = 0;
         this._tag = null;            // the host of a public room: what lets it stand in the lobby
         this._lobbyCh = null;
@@ -268,8 +278,13 @@ export class OnlineSession {
         return this._welcome;
     }
 
-    /** Join the game with this code. */
-    async enter(code, hello) {
+    /**
+     * Join the game with this code.
+     * @param {{ onPacks?: (offer: object, fetcher: { get: Function }) => Promise<object|null> }} [o]
+     *   the host plays with GamePacks this game has not got: download them with `fetcher` and resolve with
+     *   what this game now says of itself (its new hello), or null — the player would rather not.
+     */
+    async enter(code, hello, { onPacks = null } = {}) {
         code = cleanCode(code);
         if (!code) throw new OnlineError('code');
         this._hello = hello;
@@ -279,8 +294,25 @@ export class OnlineSession {
         const ch = this._ch;
         try {
             const letter = new Promise((resolve, reject) => {
-                const timer = setTimeout(() => reject(new OnlineError('code')), WELCOME_MS);
-                this._onLetter = (kind, d) => { clearTimeout(timer); kind === MSG.WELCOME ? resolve(d) : reject(new OnlineError(REFUSALS.has(d?.why) ? d.why : 'code')); };
+                let timer = setTimeout(() => reject(new OnlineError('code')), WELCOME_MS);
+                let packing = false, tries = 0;
+                this._onLetter = async (kind, d) => {
+                    if (packing) return;                 // asked again while downloading (another presence): one answer is enough
+                    clearTimeout(timer);
+                    if (kind === MSG.WELCOME) return resolve(d);
+                    const offer = d?.why === 'packs' ? cleanOffer(d.packs) : null;
+                    if (!offer || !onPacks || tries >= 2) return reject(new OnlineError(d?.why === 'packs' ? 'packs' : REFUSALS.has(d?.why) ? d.why : 'code'));
+                    // Its GamePacks, from the host's game, if the player will have them; then knock again.
+                    packing = true; tries++;
+                    let next;
+                    try { next = await onPacks(offer, { get: (segments) => this.packBytes(segments) }); }
+                    catch (e) { packing = false; return reject(e instanceof OnlineError ? e : new OnlineError(e?.name === 'AbortError' ? 'cancelled' : 'packsFailed', e?.message)); }
+                    packing = false;
+                    if (!next || this._closed) return reject(new OnlineError('cancelled'));
+                    this._hello = { ...this._hello, ...next };
+                    timer = setTimeout(() => reject(new OnlineError('code')), WELCOME_MS);
+                    this._ch.all.presence.update(this._presenceData())?.catch?.(() => {});
+                };
             });
             letter.catch(() => {});
             await ch.inbox.subscribe((m) => this._onInbox(m));
@@ -379,7 +411,8 @@ export class OnlineSession {
         const data = {
             v: PROTOCOL, code: this.code, tag: this._tag, name: cleanRoomName(this._roomName), host: cleanName(this._hello.name),
             players: this._ids.size + 1, max: this.max, locked: this.locked,
-            mode: String(this.world?.gameMode ?? 'SURVIVAL'), flat: !!this.world?.flat, content: String(this._hello.content ?? ''),
+            // The game as it is without packs: a room with GamePacks is listed to games that can download them.
+            mode: String(this.world?.gameMode ?? 'SURVIVAL'), flat: !!this.world?.flat, content: String(this._hello.baseContent ?? this._hello.content ?? ''),
         };
         try {
             const first = !this._lobbyCh;
@@ -390,7 +423,7 @@ export class OnlineSession {
 
     _presenceData() {
         const h = this._hello;
-        return { v: PROTOCOL, version: String(h.version ?? ''), content: String(h.content ?? ''), worldGen: h.worldGen | 0, name: cleanName(h.name), skin: cleanSkin(h.skin), pk: cleanPk(h.pk) };
+        return { v: PROTOCOL, version: String(h.version ?? ''), content: String(h.content ?? ''), worldGen: h.worldGen | 0, name: cleanName(h.name), skin: cleanSkin(h.skin), pk: cleanPk(h.pk), gp: cleanGp(h.gp) };
     }
 
     /**
@@ -438,7 +471,7 @@ export class OnlineSession {
     _member(client, data) {
         if (typeof client !== 'string' || !client) return null;
         const d = data && typeof data === 'object' ? data : {};
-        const m = { v: d.v, version: String(d.version ?? ''), content: String(d.content ?? ''), worldGen: d.worldGen | 0, name: cleanName(d.name), skin: cleanSkin(d.skin), pk: cleanPk(d.pk) };
+        const m = { v: d.v, version: String(d.version ?? ''), content: String(d.content ?? ''), worldGen: d.worldGen | 0, name: cleanName(d.name), skin: cleanSkin(d.skin), pk: cleanPk(d.pk), gp: cleanGp(d.gp) };
         this._members.set(client, m);
         return m;
     }
@@ -609,6 +642,10 @@ export class OnlineSession {
         const device = client.slice(0, -2);
         if (this._banned.has(device)) return refuse('kicked');
         if (member.v !== PROTOCOL || member.worldGen < (this.world?.worldGen ?? 0)) return refuse('update');
+        // Not the GamePacks this world is played with: offered them (a game with packs where this world has none cannot play in it).
+        if (member.gp !== cleanGp(this._hello.gp)) {
+            return this._hello.gp && this.packOffer ? this._publish(this._names.to(client), MSG.REFUSE, { why: 'packs', packs: this.packOffer }) : refuse('content');
+        }
         if (member.content !== this._hello.content) return refuse('content');
         if (this.locked) return refuse('locked');
         if (this._ids.size + 1 >= this.max) return refuse('full');
@@ -642,6 +679,7 @@ export class OnlineSession {
     _gone(client) {
         if (!this._ids.delete(client)) return;
         this._dups.delete(client);
+        this._packSent.delete(client);
         this._reconcile();
         this._publish(this._ch.host, MSG.ROSTER, this._rosterMsg());
         this._lobby();
@@ -725,19 +763,24 @@ export class OnlineSession {
         if (ch) { ch.onmessage = null; try { ch.close(); } catch { /* already */ } }
     }
 
-    /** No oftener than every `gap` ms, in order: asks, and answers to them. */
-    _paced(gap, fn) {
-        this._paceQueue.push(fn);
+    /**
+     * No oftener than every `gap` ms, in order: asks, and answers to them. Each
+     * `lane` keeps its own pace — a GamePack's parts go on one of their own, so
+     * a download does not hold up the chunks another guest is waiting for.
+     */
+    _paced(gap, fn, lane = 'main') {
+        const L = this._lanes[lane] ??= { at: 0, queue: [], timer: null };
+        L.queue.push(fn);
         const run = () => {
-            this._paceTimer = null;
-            if (this._closed) { this._paceQueue.length = 0; return; }
-            const wait = this._paceAt + gap - this._now();
-            if (wait > 0) { this._paceTimer = setTimeout(run, wait); return; }
-            this._paceAt = this._now();
-            this._paceQueue.shift()?.();
-            if (this._paceQueue.length) this._paceTimer = setTimeout(run, gap);
+            L.timer = null;
+            if (this._closed) { L.queue.length = 0; return; }
+            const wait = L.at + gap - this._now();
+            if (wait > 0) { L.timer = setTimeout(run, wait); return; }
+            L.at = this._now();
+            L.queue.shift()?.();
+            if (L.queue.length) L.timer = setTimeout(run, gap);
         };
-        if (!this._paceTimer) run();
+        if (!L.timer) run();
     }
 
     /** Where this player is. Said when it has changed, at most five times a second; and every two seconds regardless. */
@@ -807,11 +850,11 @@ export class OnlineSession {
 
     // ── A guest: the host's world ─────────────────────────────────────────────
 
-    _request(op, payload = {}) {
+    _request(op, payload = {}, wait = REQUEST_MS) {
         if (!this._rt || this._closed) return Promise.resolve(null);
         return new Promise((resolve) => {
             const rid = ++this._rid;
-            const timer = setTimeout(() => { this._asks.delete(rid); resolve(null); }, REQUEST_MS);
+            const timer = setTimeout(() => { this._asks.delete(rid); resolve(null); }, wait);
             this._asks.set(rid, { resolve, timer, parts: [] });
             this._paced(RATE.ASK, () => this._publish(this._ch.up, MSG.ASK, { rid, op, ...payload }));
         });
@@ -849,6 +892,17 @@ export class OnlineSession {
         }
     }
 
+    /**
+     * Bytes of the host's GamePacks: `[[hash, from, length], …]`, one after
+     * another (GamePacks.download decides what to ask for). Asked before this
+     * game has been let in, too. null if the host did not answer.
+     */
+    async packBytes(segments) {
+        if (!Array.isArray(segments) || !segments.length) return null;
+        const r = await this._request('pb', { sg: segments }, PACK_REQUEST_MS);
+        return r?.d instanceof Uint8Array ? r.d : null;
+    }
+
     /** This player's saved place in the host's world, or null. */
     async loadState() { return (await this._request('pload'))?.state ?? null; }
     saveState(state) {
@@ -861,22 +915,38 @@ export class OnlineSession {
     // ── The host: answering for its guests ────────────────────────────────────
 
     _onUp(m, local = false) {
-        if (this._closed || !this._ids.has(m.clientId) || (!local && this._mine(m.clientId))) return;
+        if (this._closed || (!local && this._mine(m.clientId))) return;
         const d = m.data;
         if (!d || typeof d !== 'object') return;
+        if (!this._ids.has(m.clientId)) {
+            // Not let in (yet): a game at the door, downloading this world's GamePacks, is answered that — and only that.
+            if (m.name === MSG.ASK && d.op === 'pb' && this.packOffer && this._members.has(m.clientId) && !this._banned.has(m.clientId.slice(0, -2))) this._answer(m.clientId, d);
+            return;
+        }
         if (m.name === MSG.TO_HOST) return this.onMsg?.(this._ids.get(m.clientId), d);
         if (m.name === MSG.ASK) this._answer(m.clientId, d);
     }
 
     async _answer(client, { rid, op, ...p }) {
         const inbox = this._names.to(client);
-        const reply = (name, data) => this._paced(RATE.REPLY, () => this._publish(inbox, name, data));
+        const pack = op === 'pb';
+        const reply = pack
+            ? (name, data) => this._paced(RATE.PACK, () => this._publish(inbox, name, data), 'pack')
+            : (name, data) => this._paced(RATE.REPLY, () => this._publish(inbox, name, data));
         let r;
         try {
             const fn = Object.prototype.hasOwnProperty.call(this.serve, op) ? this.serve[op] : null;
             if (!fn) throw new Error('not served');
+            if (pack) {
+                // Asked for a GamePack's bytes: no more than an ask may want, and no more, in all, than a few downloads' worth.
+                const want = Array.isArray(p.sg) ? p.sg.reduce((n, g) => n + (Array.isArray(g) && Number.isInteger(g[2]) ? g[2] : Infinity), 0) : Infinity;
+                const sent = this._packSent.get(client) ?? 0, offer = this.packOffer;
+                const budget = 3 * ((offer?.zsize ?? 0) + (offer?.index?.s ?? 0)) + 4 * PACK_REQUEST_BYTES;
+                if (!(want > 0 && want <= PACK_REQUEST_BYTES) || sent + want > budget) throw new Error('too much');
+                this._packSent.set(client, sent + want);
+            }
             // Whose saved place: Ably's word for who is asking, never the asker's.
-            r = await fn(op === 'pload' || op === 'psave' ? { state: p.state, key: client } : { cx: p.cx, cz: p.cz });
+            r = await fn(op === 'pload' || op === 'psave' ? { state: p.state, key: client } : pack ? { sg: p.sg, key: client } : { cx: p.cx, cz: p.cz });
         } catch { return rid ? reply(`${MSG.REPLY}|${rid}|x`, {}) : undefined; }
         if (!rid || !Number.isInteger(rid)) return;                       // nothing was asked back (a save)
 
@@ -890,15 +960,19 @@ export class OnlineSession {
         } else if (op === 'chunk') {
             status = r?.s ?? ChunkStatus.NONE;
             bytes = toBytes(r?.d) ?? new Uint8Array(0);
+        } else if (pack) {
+            bytes = toBytes(r?.d);
+            if (!bytes) return reply(`${MSG.REPLY}|${rid}|x`, {});
         }
         if (!bytes) {
             let size = 0;
             try { size = JSON.stringify(r ?? {}).length; } catch { size = Infinity; }
             return size > 60000 ? reply(`${MSG.REPLY}|${rid}|x`, {}) : reply(`${MSG.REPLY}|${rid}`, r ?? {});
         }
-        const n = Math.max(1, Math.ceil(bytes.length / PART_BYTES));
+        const part = pack ? PACK_PART_BYTES : PART_BYTES;
+        const n = Math.max(1, Math.ceil(bytes.length / part));
         if (n > 64) return reply(`${MSG.REPLY}|${rid}|x`, {});
-        for (let i = 0; i < n; i++) reply(`${MSG.REPLY}|${rid}|${status}|${i}|${n}`, bytes.slice(i * PART_BYTES, (i + 1) * PART_BYTES));
+        for (let i = 0; i < n; i++) reply(`${MSG.REPLY}|${rid}|${status}|${i}|${n}`, bytes.slice(i * part, (i + 1) * part));
     }
 
     // ── Leaving ───────────────────────────────────────────────────────────────
@@ -917,7 +991,8 @@ export class OnlineSession {
         this._closed = true; this._ready = false;
         this._rt = null; this.id = 0;
         this.players.clear(); this._ids.clear(); this._members.clear(); this._conns.clear();
-        clearTimeout(this._paceTimer); this._paceTimer = null; this._paceQueue.length = 0;
+        for (const L of Object.values(this._lanes)) { clearTimeout(L.timer); L.timer = null; L.queue.length = 0; }
+        this._packSent.clear();
         for (const ask of this._asks.values()) { clearTimeout(ask.timer); ask.resolve(null); }
         this._asks.clear();
         for (const res of this._chunkWaiting.splice(0)) res();
@@ -951,8 +1026,10 @@ function defaultLocal(name) {
 /** Why a host turns a game away, in the words sessionOver() (src/players.js) has sentences for. */
 /** The key of a player's name, as their game gives it: a few letters and digits, or nothing. */
 const cleanPk = (pk) => (typeof pk === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(pk) ? pk : '');
+/** The key of the GamePacks a game plays with (GamePackData.packsKey), or nothing. */
+const cleanGp = (gp) => (typeof gp === 'string' && /^[0-9a-f]{28}$/.test(gp) ? gp : '');
 
-const REFUSALS = new Set(['kicked', 'update', 'content', 'locked', 'full']);
+const REFUSALS = new Set(['kicked', 'update', 'content', 'locked', 'full', 'packs']);
 
 // ── A guest's stand-in for the save server ────────────────────────────────────
 

@@ -44,6 +44,7 @@
 import * as THREE from 'three';
 import { SUN_DIR as SUN } from './engine/Sun.js';
 import { MESH_VERT_GLSL } from './engine/MeshFormat.js';
+import { GPU_POSE_PARS } from './engine/MobAnim.js';
 
 // Render layers that mark shadow casters: terrain (cached) and things that
 // move every frame (mobs — EntityManager sets this layer by number).
@@ -85,13 +86,19 @@ export const SHADOW_LEVELS = {
     high:   { size: 3072, radius: 96, pcf: 1 },
 };
 
-const DEPTH_VERT = MESH_VERT_GLSL + `
+// A mob posed on the GPU (MobModels: GPU_POSE_PARS) is posed here the same
+// way: its mesh's onBeforeRender sets uSkin and its bones for its draw, and
+// onAfterRender sets uSkin back, so nothing else drawn after it is posed.
+const DEPTH_VERT = MESH_VERT_GLSL + GPU_POSE_PARS + `
+uniform float uSkin;
 out float vLayer;
 out vec2  vUv;
 void main() {
     vLayer = tintLayer();
     vUv    = tileUV();
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    vec3 p = position;
+    if (uSkin > 0.5) { vec4 r0, r1, r2; p = posedBy(r0, r1, r2); }
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
 }
 `;
 
@@ -225,6 +232,10 @@ export class ShadowMapper {
             uniforms: {
                 uTex:  { value: null },
                 uSkip: { value: new Float32Array(MAX_SKIP).fill(-1) },
+                // A GPU-posed mob's, for its draw (see DEPTH_VERT).
+                uSkin:     { value: 0 },
+                uBones:    { value: null },
+                uMobScale: { value: 1 },
             },
             side: THREE.DoubleSide,
         });

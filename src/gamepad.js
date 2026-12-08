@@ -38,6 +38,7 @@
     const TRIGGER      = 0.35;   // how far a trigger goes to count as held
     const REPEAT_FIRST = 380;    // ms before a held direction repeats in a menu…
     const REPEAT_NEXT  = 120;    // …and between repeats
+    const SCROLL_RATE  = 1.6;    // the right stick scrolls a menu page this many screen heights a second, pushed all the way
 
     // What the game reads. `active`: the controller is the device in use.
     // `play`: it is driving the game right now (so no pointer lock is needed).
@@ -59,6 +60,7 @@
     let focus = null, scopeEl = null;
     let settled = false;             // the player has moved the ring since this screen came up
     let navDir = 0, navAt = 0;       // the direction being held in a menu, and when it next repeats
+    let scrollAt = 0;                // when the right stick last scrolled a menu page
 
     // ── Which device is in use ───────────────────────────────────────────────
 
@@ -213,11 +215,15 @@
     // The screens, topmost first, and what "back" does on each.
     const click = (sel) => () => document.querySelector(sel)?.click();
     const SCOPES = [
+        ['#SplashScreen',           null],                       // any button goes on (menu())
+        ['#confirmPopup',           click('#confirmNo')],
+        ['#PackPrompt',             click('#packPromptNoBtn')],
         ['#UpdatePrompt',           click('#updateLaterBtn')],
+        ['#GamePacksScreen',        click('#packsCloseBtn')],
         ['#chatBar',                () => closeChat()],
         ['#ReportsScreen',          click('#reportsCloseBtn')],
         ['#MapScreen',              click('#mapCloseBtn')],
-        ['#confirmPopup',           click('#confirmNo')],
+        ['#StructureScreen',        click('#structCloseBtn')],
         ['#GuestOverScreen',        null],
         ['#NameScreen',             () => window.__wwName?.cancel()],
         ['#PlayersScreen',          click('#playersBackBtn')],
@@ -226,19 +232,18 @@
         ['#ReleaseNotesScreen',     click('#releaseNotesCloseBtn')],
         ['#CreditsScreen',          click('#creditsBackBtn')],
         ['#CharacterScreen',        click('#characterDoneBtn')],
-        ['#SettingsScreen',         click('#settingsBackBtn')],
+        ['#SettingsScreen',         () => settingsBack()],       // a row → its section → close
         ['#WorldSettingsModal',     click('#worldSettingsDoneBtn')],
         ['#CreateWorldModal',       click('#createWorldCancelBtn')],
-        ['#WorldDetailModal',       click('#worldDetailCloseBtn')],
         ['#InventoryScreen',        () => closeInventory()],
         ['#InteractivePanel',       () => closeInteractivePanel()],
         ['#CreativeInventoryPanel', () => closeCreativeInventory()],
         ['#PauseScreen',            resume],
         ['#DeathScreen',            null],
-        ['#WorldListScreen',        click('#worldListBackBtn')],
+        ['#WorldListScreen',        () => worldListBack()],      // a world's options → the list → the title
         ['#TitleScreen',            null],
     ];
-    const FOCUSABLE = '.menuButton, .segBtn, .settingsTab, .settingsToggle, .settingsSlider, .charTab, .charTile, .charSwatch, ' +
+    const FOCUSABLE = '.settingsRow, .menuButton, .tile, .nameplate, .worldCard, .skinSlot, .segBtn, .settingsTab, .settingsToggle, .settingsSlider, .manualChapter, .charTab, .charTile, .charSwatch, ' +
         'select.settingsSelect:not(.seg), .invGridSlot, .recipeListItem, .worldFormInput';
 
     const shown = (el) => !!el && !el.classList.contains('hidden') && el.getClientRects().length > 0;
@@ -251,15 +256,20 @@
         return null;
     }
     function focusables(el) {
-        return [...el.querySelectorAll(FOCUSABLE)].filter(e => e.getClientRects().length > 0 && !e.classList.contains('cannot'));
+        // Not what a screen has put away (inert: on its way out, as the world list's parts are).
+        // And not a control inside a settings row: the row is the one stop for it (rows, below).
+        return [...el.querySelectorAll(FOCUSABLE)].filter(e => e.getClientRects().length > 0 && !e.classList.contains('cannot') && !e.closest('[inert]') &&
+                                                               (e.classList.contains('settingsRow') || !e.closest('.settingsRow')));
     }
     function firstFocus(el) {
         const list = focusables(el);
         const pick = (sel) => list.find(e => e.matches(sel));
         return (el.id === 'NameScreen'      && (pick('.t9Key[data-k="5"]') || pick('.nameItem:not(.cannot)'))) ||
                (el.id === 'SettingsScreen'  && pick('.settingsTab.active')) ||
+               (el.id === 'HowToPlayScreen' && pick('.manualChapter.on')) ||
                (el.id === 'CharacterScreen' && (pick('.charTile.on') || pick('.charTab.active'))) ||
-               (el.id === 'WorldListScreen' && pick('.worldCard [data-act="play"]')) ||
+               (el.id === 'TitleScreen'     && pick('#startButton')) ||
+               (el.id === 'WorldListScreen' && (pick('#worldPlayBtn') || pick('.worldCard.previewing') || pick('.worldCard') || pick('#createWorldBtn'))) ||
                (el.id === 'InventoryScreen' && pick('.invGridSlot[data-slot-type="hotbar"]')) ||
                (el.id === 'InventoryScreen' && pick('.invGridSlot')) ||
                pick('.menuButton.primary') || pick('.invGridSlot') || pick('.recipeListItem') || list[0] || null;
@@ -272,6 +282,7 @@
         if (!el) return;
         el.classList.add('padFocus');
         el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        el.dispatchEvent(new CustomEvent('padfocus', { bubbles: true }));     // what the pointer's hover does (a world card)
         carry();
     }
     /** An item picked up in the inventory rides on the slot the ring is on. */
@@ -314,9 +325,45 @@
     const fire = (el, type) => el.dispatchEvent(new Event(type, { bubbles: true }));
 
     /** Left or right on a slider or a list: change it. False if the control is neither. */
+    // ── Rows ──
+    // A .settingsRow (the Settings screen, the Players panel) is one stop for the
+    // ring, whatever it holds: left and right change its value — a slider a
+    // step, a choice the next one, a switch off or on — and A turns a switch,
+    // moves a choice on (round to the first after the last) or presses its
+    // button. A row with only a button lets left and right move the ring on.
+    function rowControl(row) {
+        return row.querySelector('.settingsSlider, select, .settingsToggle, .menuButton');
+    }
+    function settingsBack() {
+        settled = true;
+        if (focus?.classList.contains('settingsRow')) {
+            const tab = document.querySelector('#SettingsScreen .settingsTab.active');
+            if (tab) { setFocus(tab); return; }
+        }
+        document.getElementById('settingsBackBtn')?.click();
+    }
+    function choose(sel, i) {
+        if (i === sel.selectedIndex || i < 0 || i >= sel.options.length) return;
+        sel.selectedIndex = i;
+        fire(sel, 'input'); fire(sel, 'change');
+        if (sel.classList.contains('seg') && typeof syncSegments === 'function') syncSegments(sel);
+    }
+
     function nudge(el, step) {
+        if (el.matches('.settingsRow')) {
+            const c = rowControl(el);
+            if (!c || c.matches('.menuButton')) return false;
+            if (c.matches('.settingsToggle')) {
+                const box = c.querySelector('input');
+                if (box && !c.classList.contains('cannot') && box.checked !== step > 0) box.click();
+                return true;
+            }
+            if (c.matches('select')) { choose(c, c.selectedIndex + step); return true; }
+            return nudge(c, step);
+        }
         if (el.matches('.settingsSlider')) {
-            const n = Math.max(1, Math.round((Number(el.max) - Number(el.min)) / (Number(el.step) || 1) / 25));
+            // A slider of blocks (the structure post's) moves a block at a time; others a 25th of the way.
+            const n = el.dataset.fine ? 1 : Math.max(1, Math.round((Number(el.max) - Number(el.min)) / (Number(el.step) || 1) / 25));
             if (step > 0) el.stepUp(n); else el.stepDown(n);
             fire(el, 'input'); fire(el, 'change');
             return true;
@@ -330,6 +377,22 @@
     }
 
     function press(el) {
+        if (el.matches('.settingsRow')) {
+            const c = rowControl(el);
+            if (!c) return;
+            if (c.matches('.settingsToggle')) { if (!c.classList.contains('cannot')) c.querySelector('input')?.click(); }
+            else if (c.matches('select')) choose(c, (c.selectedIndex + 1) % c.options.length);
+            else if (c.matches('.menuButton')) c.click();
+            return;
+        }
+        if (el.matches('.settingsTab')) {
+            // A section's tab: open it and go in, to its first row.
+            el.click();
+            const scope = el.closest('#SettingsScreen');
+            const row = scope && focusables(scope).find(e => e.classList.contains('settingsRow'));
+            if (row) setFocus(row);
+            return;
+        }
         if (el.matches('.settingsToggle')) el.querySelector('input')?.click();
         else if (el.matches('.settingsSlider, select')) return;          // left and right change these
         else if (el.matches('.worldFormInput')) el.focus();
@@ -339,16 +402,24 @@
     function menu(gp, down, hit, now) {
         const scope = topScope();
         if (!scope) { setFocus(null); scopeEl = null; return; }
+        // "Press any button to Play": any of them, at once (main.js: THE FIRST SCREEN).
+        if (scope.el.id === 'SplashScreen') {
+            scopeEl = scope.el;
+            if (gp.buttons.some((_, i) => hit(i))) document.getElementById('splashPress')?.click();
+            return;
+        }
         const fresh = scope.el !== scopeEl;
         if (fresh) { scopeEl = scope.el; settled = false; setFocus(firstFocus(scope.el)); }
         // Until the player moves it the ring keeps to the best place to start,
         // which can change after the screen comes up (the world list fills in
         // when the server answers).
         else if (!settled) setFocus(firstFocus(scope.el));
-        if (focus && (!focus.isConnected || focus.getClientRects().length === 0)) {
+        if (focus && (!focus.isConnected || focus.getClientRects().length === 0 || focus.closest('[inert]'))) {
             const old = focus;
             focus = null;
-            setFocus(again(old, scope.el) ?? firstFocus(scope.el));
+            old.classList.remove('padFocus');       // it may still be on screen (put away, on its way out)
+            const same = again(old, scope.el);      // the same control drawn again — if it can be reached
+            setFocus(same && same !== old && focusables(scope.el).includes(same) ? same : firstFocus(scope.el));
         }
 
         // A direction, from the D-pad or the left stick; held, it repeats.
@@ -372,14 +443,24 @@
             }
         }
 
+        // The right stick scrolls whatever the screen marks as its page (data-padscroll):
+        // the manual's, a settings section.
+        const ry = gp.axes[3] ?? 0;
+        const sdt = Math.min(0.1, Math.max(0, (now - scrollAt) / 1000));
+        scrollAt = now;
+        if (Math.abs(ry) > DEAD) {
+            const box = [...scope.el.querySelectorAll('[data-padscroll]')].find(b => b.getClientRects().length > 0 && !b.closest('.hidden'));
+            if (box) box.scrollTop += Math.sign(ry) * (Math.abs(ry) - DEAD) / (1 - DEAD) * SCROLL_RATE * box.clientHeight * sdt;
+        }
+
         if (scope.el.id === 'NameScreen' && window.__wwName?.entering() && (hit(X) || hit(Y) || hit(START))) {
             // On the keypad: X rubs out, Y is a space, Start is Done.
             window.__wwName.pad(hit(X) ? 'back' : hit(Y) ? '0' : 'done');
         }
         else if (hit(A) && focus) { settled = true; press(focus); carry(); }
         else if (hit(B) && scope.back) scope.back();
-        else if (hit(X) && focus?.classList.contains('invGridSlot')) {
-            // The right mouse button on a slot: take half, or put one down.
+        else if (hit(X) && (focus?.classList.contains('invGridSlot') || focus?.classList.contains('skinSlot'))) {
+            // The right mouse button on a slot: take half, or put one down; on a look's slot, clear it.
             focus.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         }
         else if (hit(Y) && scope.el.id === 'InventoryScreen') closeInventory();
@@ -394,6 +475,12 @@
             if (t) setFocus(t);
         }
         else if ((hit(LT) || hit(RT)) && scope.el.id === 'CharacterScreen') window.__wwCharacter?.turn(hit(RT) ? 0.7 : -0.7);
+        else if ((hit(LB) || hit(RB)) && scope.el.id === 'HowToPlayScreen') {
+            // The shoulder buttons turn the pages of the manual (main.js: THE MANUAL).
+            manualGo(_manualPage + (hit(RB) ? 1 : -1));
+            const c = scope.el.querySelector('.manualChapter.on');
+            if (c) setFocus(c);
+        }
         else if ((hit(LB) || hit(RB)) && scope.el.id === 'SettingsScreen') {
             // The shoulder buttons step through the sections.
             const tabs = [...scope.el.querySelectorAll('.settingsTab')].filter(t => t.getClientRects().length > 0);

@@ -1,0 +1,75 @@
+{
+  "name": "PAINTED_HILLS",
+  "slot": 53,
+  "since": 5,
+  "variantOf": "BADLANDS",
+  "category": "land",
+  "temperature": 0.88,
+  "humidity": 0.12,
+  "mapColor": "#e8a070",
+  "surface": {
+    "top": "WHITE_TERRACOTTA",
+    "layers": [
+      {
+        "block": "YELLOW_TERRACOTTA",
+        "depth": 1
+      },
+      {
+        "block": "RED_SANDSTONE",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "TERRACOTTA",
+      "layers": [
+        {
+          "block": "TERRACOTTA",
+          "depth": 1
+        }
+      ]
+    },
+    "underwater": {
+      "top": "RED_SAND",
+      "layers": [
+        {
+          "block": "RED_SAND",
+          "depth": 3
+        }
+      ]
+    },
+    "bands": [
+      "WHITE_TERRACOTTA",
+      "YELLOW_TERRACOTTA",
+      "WHITE_TERRACOTTA",
+      "RED_TERRACOTTA",
+      "WHITE_TERRACOTTA",
+      "ORANGE_TERRACOTTA",
+      "YELLOW_TERRACOTTA",
+      "WHITE_TERRACOTTA",
+      "BROWN_TERRACOTTA",
+      "WHITE_TERRACOTTA"
+    ],
+    "bandDepth": 48
+  },
+  "structures": {
+    "cactus": {
+      "frequency": 0.00036
+    }
+  },
+  "weather": {
+    "precipitation": 0.1,
+    "dusty": 0.8
+  },
+  "ores": [
+    {
+      "block": "GOLD_ORE",
+      "minY": 30,
+      "maxY": 150,
+      "frequency": 0.004,
+      "minSize": 2,
+      "maxSize": 7
+    }
+  ]
+}

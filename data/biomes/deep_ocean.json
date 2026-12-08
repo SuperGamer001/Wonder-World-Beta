@@ -1,5 +1,6 @@
 {
   "name": "DEEP_OCEAN",
+  "slot": 4,
   "category": "ocean",
   "temperature": 0.5,
   "humidity": 1,

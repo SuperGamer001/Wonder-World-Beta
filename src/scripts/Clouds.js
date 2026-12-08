@@ -46,7 +46,7 @@
  */
 
 import * as THREE from 'three';
-import { ATMOS_GLSL } from './AtmosGLSL.js';
+import { ATMOS_GLSL, CLOUD_PICTURE_GLSL } from './AtmosGLSL.js';
 import { CLOUD_TEX, CLOUD_PERIOD_A, CLOUD_PERIOD_B, CLOUD_MIX_A, DETAIL_SHIFT, COVER_SOFT, THICK_GAIN } from './engine/CloudField.js';
 
 export const CLOUD_LEVELS = ['fast', 'fancy'];
@@ -227,17 +227,11 @@ uniform sampler2D uCloudRT;
 uniform vec2 uCloudPx;
 uniform bool uLinearOut;
 out vec4 fragColor;
+${CLOUD_PICTURE_GLSL}
 void main() {
-    // Eight reads round the pixel, in two rings (the picture is at half
-    // resolution, and each read is already the mean of four of its pixels):
-    // together they even out the pattern the march sampled along its steps
-    // with, which at a low angle — long steps — is otherwise a hatching.
-    vec2 uv = gl_FragCoord.xy * uCloudPx, o = uCloudPx * 2.0, w = uCloudPx * 6.0;
-    fragColor = 0.125 * (
-        texture(uCloudRT, uv + vec2(o.x, o.y * 0.4)) + texture(uCloudRT, uv + vec2(-o.x * 0.4, o.y)) +
-        texture(uCloudRT, uv - vec2(o.x, o.y * 0.4)) + texture(uCloudRT, uv - vec2(-o.x * 0.4, o.y)) +
-        texture(uCloudRT, uv + vec2(w.x * 0.7, -w.y * 0.7)) + texture(uCloudRT, uv + vec2(w.x * 0.7, w.y * 0.7)) +
-        texture(uCloudRT, uv - vec2(w.x * 0.7, -w.y * 0.7)) + texture(uCloudRT, uv - vec2(w.x * 0.7, w.y * 0.7)));
+    // Read round the pixel (cloudPicture): the pattern the march sampled
+    // along its steps with is evened out, as it is in the veil on terrain.
+    fragColor = cloudPicture(gl_FragCoord.xy);
     if (fragColor.a < 0.002) discard;
     if (uLinearOut) fragColor.rgb = sRGBTransferEOTF(vec4(fragColor.rgb / fragColor.a, 1.0)).rgb * fragColor.a;
 }

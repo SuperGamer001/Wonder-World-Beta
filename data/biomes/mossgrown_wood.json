@@ -1,0 +1,63 @@
+{
+  "name": "MOSSGROWN_WOOD",
+  "slot": 58,
+  "since": 5,
+  "variantOf": "DENSE_FOREST",
+  "category": "land",
+  "temperature": 0.57,
+  "humidity": 0.75,
+  "mapColor": "#4c6a2c",
+  "surface": {
+    "top": "GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 3
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW_DIRT",
+    "underwater": {
+      "top": "MUD",
+      "layers": [
+        {
+          "block": "MUD",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 2
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "MOSS",
+        "scale": 10,
+        "threshold": -0.2
+      },
+      {
+        "block": "PODZOL",
+        "scale": 14,
+        "threshold": 0.5
+      }
+    ]
+  },
+  "structures": {
+    "large_oak_tree": {
+      "frequency": 0.0144
+    },
+    "oak_tree": {
+      "frequency": 0.0176
+    },
+    "huge_mushroom": {
+      "frequency": 0.00032
+    },
+    "dark_oak_tree": {
+      "frequency": 0.0096
+    },
+    "boulder": {
+      "frequency": 0.003
+    }
+  }
+}

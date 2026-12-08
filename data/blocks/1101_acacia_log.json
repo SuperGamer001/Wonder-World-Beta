@@ -1,0 +1,29 @@
+{
+  "id": 1101,
+  "name": "ACACIA_LOG",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 7
+  },
+  "textures": {
+    "top": "Acacia_Log_Top.png",
+    "side": "Acacia_Log.png",
+    "bottom": "Acacia_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.42,
+    0.38,
+    0.33
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "acacia_log",
+      "count": 1
+    }
+  ]
+}

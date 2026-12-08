@@ -1,0 +1,8 @@
+{
+  "id": "volcanic_ash",
+  "name": "Volcanic Ash",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "icon": "data/textures/blocks/Volcanic_Ash.png"
+}

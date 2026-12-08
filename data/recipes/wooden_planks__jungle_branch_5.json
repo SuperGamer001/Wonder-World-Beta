@@ -1,0 +1,14 @@
+{
+  "id": "wooden_planks__jungle_branch_5",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "wooden_planks",
+    "count": 2
+  },
+  "ingredients": [
+    {
+      "itemId": "jungle_branch_5",
+      "count": 1
+    }
+  ]
+}

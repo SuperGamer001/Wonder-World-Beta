@@ -18,19 +18,27 @@
  *
  * In it stand the player's own Quiddle, in the look they chose, and a few
  * animals, where the file says. They do not walk (there is no world under
- * them to walk on): they breathe, look about and graze.
+ * them to walk on): they breathe, look about and graze. Where the figure is
+ * on the screen is told to the page (`showFigure`: CSS variables on <body>),
+ * so the title screen can put the player's name over it and the Character
+ * button under it.
  *
  * **The camera does not move unless it is sent** (`goto`): it rests at one of
- * the file's views — `title` behind the title screen, `worlds` behind the
- * list of worlds — and goes from one to the other along the straight line
- * the bake looked along, so everything it passes was kept. main.js hides the
- * menu while it travels.
+ * the file's views — `intro` (high and far off) while the game loads, `title`
+ * behind the title screen, `worlds` behind the list of worlds — and flies
+ * from one to another along the way the file
+ * names (`paths`, flown by engine/MenuPath.js exactly as the bake looked
+ * along it, so everything it passes was kept): from the title, up over the
+ * figure's head and round onto the mountain, narrowing on it as it arrives.
+ * Back is the same flight in reverse. A file with no path between two views
+ * gets the straight line. main.js hides the menu while it travels.
  *
  * main.js drives it through `window.__wwMenuScene`:
  *   show(view?)   load (the first time) and start drawing; resolves when it is on screen, false if there is no scene
  *   hide()        stop, and give the graphics memory back
  *   goto(view)    travel to a view; resolves on arrival (at once if there is no scene)
  *   setSkin(skin) the player's look has changed
+ *   view(v)       for tools: the camera at a view of one's own (see `looks` in the bake tool)
  *   state()       for tests
  */
 
@@ -40,10 +48,11 @@ import { PlayerModel } from './PlayerModel.js';
 import { randomVariant } from './engine/MobShapes.js';
 import { DayCycle, newSkyState } from './engine/DayCycle.js';
 import { SUN_AMBIENT, SUN_TOP } from './engine/Sun.js';
+import { pathPose, ease } from './engine/MenuPath.js';
 
 const URL_SCENE = 'data/menu/scene.glb';
 const TEX = 32;                 // block textures are this square (others are scaled to it, unsmoothed)
-const TRAVEL = 2.4;             // seconds from one view to another
+const TRAVEL = 3.2;             // seconds from one view to another (all the way: part of the way takes its part)
 const WIDE = 16 / 9;            // the shape of the picture the scene was baked for
 const FPS = 30, FPS_AWAY = 12;  // a backdrop's frame rate; and with the window in the background
 const BLEND_REACH = 0.7, BLEND_REACH_HEMMED = 0.2;   // as the chunk shader's (world.js)
@@ -272,12 +281,32 @@ let models = null, figure = null, animals = [];
 let skin = null;
 let running = false, raf = 0, lastT = 0, lastDraw = 0, clock = 0;
 let loading = null, failed = false, triangles = 0;
-let at = 'title', travel = null;   // the view the camera rests at; or { from, to, t, done } on its way
+// The view the camera rests at; or, on its way, `travel`: { a, b, path, s0, s1, t, dur, name, done } —
+// flying `path` from view a to view b (s 0 … 1), this time from s0 to s1.
+let at = 'title', travel = null;
+const _pose = { at: [0, 0, 0], yaw: 0, pitch: 0, fov: 70 };
 const sky = newSkyState();
 const _dir = [0, 1, 0], _q = new THREE.Quaternion(), _qy = new THREE.Quaternion(), _qx = new THREE.Quaternion();
 const AXIS_Y = new THREE.Vector3(0, 1, 0), AXIS_X = new THREE.Vector3(1, 0, 0);
 
+/** The way from view `from` to view `to` as the file has it (or the same way backward), as a journey for `travel`; null if it has none. */
+function route(from, to) {
+    for (const p of info.paths ?? []) {
+        const a = info.views[p.from], b = info.views[p.to];
+        if (!a || !b) continue;
+        const base = { a, b, path: p, dur: TRAVEL, aName: p.from, bName: p.to };
+        if (p.from === from && p.to === to) return { ...base, s0: 0, s1: 1 };
+        if (p.from === to && p.to === from) return { ...base, s0: 1, s1: 0 };
+    }
+    return null;
+}
+
+const last = { at: [0, 0, 0], yaw: 0, pitch: 0, fov: 70 };     // where the camera was last put, as a view (its fov before the picture's shape)
 function place(v) {
+    last.at[0] = v.at[0]; last.at[1] = v.at[1]; last.at[2] = v.at[2];
+    last.yaw = v.yaw; last.pitch = v.pitch; last.fov = v.fov;
+    // A view of the file's says its haze, or has the scene's (on the way between two, frame() blends them).
+    if (v.fog || v === info?.views?.[at]) { const f = v.fog ?? info.fog; if (f && shared) shared.uFog.value.set(f[0], f[1]); }
     camera.position.set(v.at[0], v.at[1], v.at[2]);
     _q.identity().multiply(_qy.setFromAxisAngle(AXIS_Y, v.yaw)).multiply(_qx.setFromAxisAngle(AXIS_X, v.pitch));
     camera.quaternion.copy(_q);
@@ -392,6 +421,8 @@ function frame(now) {
     try { focused = !document.hidden && window.top.document.hasFocus(); } catch { focused = !document.hidden; }
     if (now - lastDraw < 1000 / (travel ? 60 : focused ? FPS : FPS_AWAY) - 2) return;
     const dt = Math.min(0.1, (now - (lastT || now)) / 1000);
+    // The flight keeps to the clock however slowly frames come (choppier, not slower), up to half a second a frame.
+    const flown = Math.min(0.5, (now - (lastT || now)) / 1000);
     lastT = lastDraw = now;
     clock += dt;
     shared.uTime.value = clock;
@@ -404,12 +435,14 @@ function frame(now) {
         if (!travel) place(info.views[at]);
     }
 
-    // The camera: at rest, or on its way — along the straight line the bake looked along.
+    // The camera: at rest, or on its way — along the path the bake looked along.
     if (travel) {
-        travel.t = Math.min(1, travel.t + dt / TRAVEL);
-        const k = travel.t * travel.t * (3 - 2 * travel.t), a = travel.from, b = travel.to;
-        place({ at: [0, 1, 2].map(i => a.at[i] + (b.at[i] - a.at[i]) * k), yaw: a.yaw + (b.yaw - a.yaw) * k,
-                pitch: a.pitch + (b.pitch - a.pitch) * k, fov: a.fov + (b.fov - a.fov) * k });
+        travel.t = Math.min(1, travel.t + flown / travel.dur);
+        const s = travel.s0 + (travel.s1 - travel.s0) * ease(travel.t);
+        place(pathPose(travel.a, travel.b, travel.path, s, _pose));
+        // The haze goes from one view's to the other's (a distant view sees further).
+        const fa = travel.a.fog ?? info.fog, fb = travel.b.fog ?? info.fog;
+        if (fa && fb) shared.uFog.value.set(fa[0] + (fb[0] - fa[0]) * s, fa[1] + (fb[1] - fa[1]) * s);
         if (travel.t >= 1) { const done = travel.done; at = travel.name; travel = null; done(); }
     }
 
@@ -418,6 +451,7 @@ function frame(now) {
     if (figure && info.figure) {
         const f = info.figure.at, dx = camera.position.x - f[0], dz = camera.position.z - f[2];
         figure.update(dt, { x: f[0], y: f[1], z: f[2], yaw: Math.atan2(-dx, -dz), pitch: 0.04, speed: 0, onGround: true, inWater: false, light: 1, lightDir: sky.lightDir });
+        if (!travel && at === info.figure.faces) showFigure(f);
     }
     for (const a of animals) {
         const s = a.inst.anim;
@@ -429,6 +463,29 @@ function frame(now) {
         models.pose(a.inst, 1, MobModels.toModelSpace(sky.lightDir, a.yaw, light));
     }
     renderer.render(scene, camera);
+}
+
+/**
+ * Where the player's figure is on the screen, for the title screen to put the
+ * player's name over it and the Character button under it: CSS variables on
+ * <body> — `--figX` (its middle), `--figTop` (over its head), `--figBottom`
+ * (its feet), in pixels — and `body.figureShown`. Written only when they move
+ * by more than a pixel (on a change of the picture's shape).
+ */
+const FIGURE_TOP = 1.95;                 // blocks from the feet to the top of the head, hair and all
+const _fv = new THREE.Vector3(), _figShown = { x: NaN, top: NaN, bottom: NaN };
+function showFigure(f) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const toScreen = (y) => { _fv.set(f[0], y, f[2]).project(camera); return [(_fv.x + 1) / 2 * w, (1 - _fv.y) / 2 * h]; };
+    const [x, top] = toScreen(f[1] + FIGURE_TOP), [, bottom] = toScreen(f[1]);
+    if (Math.abs(x - _figShown.x) < 1 && Math.abs(top - _figShown.top) < 1 && Math.abs(bottom - _figShown.bottom) < 1) return;
+    _figShown.x = x; _figShown.top = top; _figShown.bottom = bottom;
+    const s = document.body.style;
+    s.setProperty('--figX', `${x.toFixed(1)}px`);
+    s.setProperty('--figTop', `${top.toFixed(1)}px`);
+    s.setProperty('--figBottom', `${bottom.toFixed(1)}px`);
+    document.body.classList.add('figureShown');
 }
 
 /** Give everything back to the graphics card (a world is about to want it). */
@@ -459,7 +516,8 @@ const api = {
             // (It used to start drawing anyway, and went on drawing behind the world, unseen, all game.)
             if (!wanted) { if (!running) release(); return false; }
         }
-        if (!travel && info.views[view]) { at = view; place(info.views[view]); }
+        // A view the file does not have (an older scene has no `intro`): the title's.
+        if (!travel) { at = info.views[view] ? view : 'title'; place(info.views[at]); }
         if (!running) { running = true; lastT = 0; lastDraw = 0; raf = requestAnimationFrame(frame); }
         return true;
     },
@@ -469,6 +527,8 @@ const api = {
         wanted = false;
         running = false;
         cancelAnimationFrame(raf);
+        document.body.classList.remove('figureShown');
+        _figShown.x = NaN;
         if (travel) { const done = travel.done; travel = null; done(); }
         release();
     },
@@ -477,12 +537,26 @@ const api = {
     goto(view) {
         return new Promise((resolve) => {
             if (!running || !info?.views[view] || (at === view && !travel)) return resolve();
-            const from = { at: camera.position.toArray(), yaw: travel ? travel.from.yaw + (travel.to.yaw - travel.from.yaw) * travel.t : info.views[at].yaw,
-                           pitch: info.views[at].pitch, fov: camera.fov };
-            if (travel) travel.done();
-            travel = { from, to: info.views[view], name: view, t: 0, done: resolve };
+            // Already on its way there.
+            if (travel?.name === view) { const was = travel.done; travel.done = () => { was(); resolve(); }; return; }
+            let next = null;
+            if (travel) {
+                // Turned round on the way: back along the same path, from where it is.
+                const s = travel.s0 + (travel.s1 - travel.s0) * ease(travel.t);
+                const end = view === travel.bName ? 1 : view === travel.aName ? 0 : null;
+                if (end !== null) next = { ...travel, s0: s, s1: end, t: 0, dur: TRAVEL * Math.max(0.25, Math.abs(end - s)) };
+                travel.done();
+            } else {
+                next = route(at, view);
+            }
+            // No way between them in the file: the straight line from wherever the camera is.
+            next ??= { a: { ...last, at: [...last.at] }, b: info.views[view], path: null, s0: 0, s1: 1, dur: TRAVEL, aName: null, bName: view };
+            travel = { ...next, t: 0, name: view, done: resolve };
         });
     },
+
+    /** For tools: put the camera at a view of one's own ({ at: [x, y, z], yaw, pitch, fov }), such as a `look` the bake kept. */
+    view(v) { if (running && !travel && v?.at) place(v); },
 
     setSkin(next) {
         skin = next;

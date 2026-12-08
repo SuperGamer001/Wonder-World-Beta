@@ -149,6 +149,26 @@ await send('Network.enable');
 console.log('navigating to', `${base}/game.html`);
 await send('Page.navigate', { url: `${base}/game.html` });
 
+// ── The first screen ─────────────────────────────────────────────────────────
+// Once everything has loaded, the logo and "Press any button to Play", over
+// the place behind the menus seen from far off. A key goes on.
+let splashed = false;
+for (let i = 0; i < 120 && !splashed; i++) {
+    await sleep(500);
+    splashed = await evalJs(`!document.getElementById('SplashScreen').classList.contains('hidden') &&
+        document.getElementById('appLoadingContainer').classList.contains('hidden')`).catch(() => false);
+}
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+// It goes a quarter of a second after the key; on a busy machine drawing in
+// software that timer can be late, so it is given a few seconds.
+let splashGone = false;
+for (let i = 0; i < 25 && !splashGone; i++) {
+    await sleep(200);
+    splashGone = await evalJs(`document.getElementById('SplashScreen').classList.contains('hidden')`).catch(() => false);
+}
+console.log(`first screen waits for a key: ${splashed && splashGone ? 'OK' : 'WRONG'}`, JSON.stringify({ splashed, splashGone }));
+
 // ── The first time the game is opened ────────────────────────────────────────
 // A new data folder has no player: the game asks for a name before it shows
 // the title screen. It is given one the way a controller types it — the
@@ -168,7 +188,15 @@ const named = await evalJs(`(() => ({
     hidden: document.getElementById('NameScreen').classList.contains('hidden'),
     button: document.getElementById('titlePlayerBtn').textContent,
 }))()`).catch(() => null);
-const profiles = (await (await fetch(`${base}/api/settings`)).json().catch(() => ({})));
+// The name is sent to the server a quarter of a second after it is chosen, by a
+// timer; on a software renderer, drawing the place behind the menus can hold that
+// timer up for a while. So wait for it to arrive (5 s at most), rather than a fixed time.
+let profiles = {};
+for (let t = 0; t < 25; t++) {
+    profiles = await (await fetch(`${base}/api/settings`)).json().catch(() => ({}));
+    if (profiles.playerName === 'Sam' && profiles.profiles?.some(p => p.name === 'Sam')) break;
+    await sleep(200);
+}
 const nameOk = asked && named?.hidden && named.button === 'Playing as Sam' &&
                profiles.playerName === 'Sam' && profiles.profiles?.some(p => p.name === 'Sam');
 console.log(`first run asks for a name: ${nameOk ? 'OK' : 'WRONG'}`, JSON.stringify({ asked, named, saved: profiles.playerName }));
@@ -297,7 +325,7 @@ for (const [name, hours, weather] of scenes) {
     if (name.startsWith('simple')) await dispatch('applySettings', { sky: 'simple', clouds: 'fast', particles: 'medium' });
     // Snap straight to the weather: software rendering runs at a few frames a
     // second, far too slow to watch it roll in.
-    await dispatch('setAtmosphere', { hours, weather, immediate: true });
+    await dispatch('setAtmosphere', { hours, weather, immediate: true, weatherCycle: false });
     await sleep(4000);
     const a = (await evalJs(`window.__wwDebug ? window.__wwDebug().atmosphere : null`).catch(() => null)) ?? {};
     const h = parseInt(String(a.time).split(':')[0], 10);
@@ -324,7 +352,7 @@ console.log(`  ${farOk ? 'OK   ' : 'WRONG'} far-terrain            ${JSON.string
 // ── Torches, a lantern and a lamp at night ───────────────────────────────────
 // Block light (Blocklight.js) reaches the chunk shader, the models draw, and a
 // torch in hand lights the ground. Placed on the ground around the player.
-await dispatch('setAtmosphere', { hours: 0, weather: 'clear', immediate: true });
+await dispatch('setAtmosphere', { hours: 0, weather: 'clear', immediate: true, weatherCycle: false });
 const lit = await evalJs(`(() => {
     const p = window.me.position, x = Math.floor(p.x), z = Math.floor(p.z);
     const dbg = window.__wwDebug();
@@ -364,7 +392,7 @@ await evalJs(`document.getElementById('PauseScreen').style.visibility = ''`).cat
 // One of each around the player, by day: every one gets its model and stands
 // on the ground; a struck pig runs, a struck Quiddle comes for the player, and
 // a killed chicken falls and is gone.
-await dispatch('setAtmosphere', { hours: 11, weather: 'sunny', immediate: true });
+await dispatch('setAtmosphere', { hours: 11, weather: 'sunny', immediate: true, weatherCycle: false });
 await dispatch('applySettings', { eyeAdaptation: 'on' });
 const mobTypes = ['cow', 'pig', 'sheep', 'chicken', 'quiddle', 'quiddle', 'quiddle'];
 const spawned = await evalJs(`(() => {
@@ -457,7 +485,7 @@ if (!padOk) atmosOk = false;
 await evalJs(`navigator.getGamepads = () => []; window.dispatchEvent(new Event('gamepaddisconnected')); 1`);
 
 await evalJs(`window.__wwLook(0, 0)`);
-await dispatch('setAtmosphere', { weather: 'dynamic', daylightCycle: true });
+await dispatch('setAtmosphere', { weather: 'dynamic', daylightCycle: true, weatherCycle: true });
 
 // ── Quit and re-enter ────────────────────────────────────────────────────────
 // Exercises teardown (EntityManager.dispose, mesh disposal, worker pool
@@ -507,7 +535,7 @@ if (await evalJs(`document.visibilityState`).catch(() => '') === 'hidden') {
 console.log(`terrain styles: ${final.debug?.terrainStyle} -> ${afterReenter?.terrainStyle}  ${styleOk ? 'OK' : 'WRONG'}`);
 console.log(`atmosphere scenes: ${atmosOk ? 'OK' : 'WRONG'}`);
 console.log(`far terrain: ${farOk ? 'OK' : 'WRONG'}`);
-console.log(`first run and the place behind the menus: ${nameOk && menuOk && menuLeft ? 'OK' : 'WRONG'}`);
+console.log(`first run and the place behind the menus: ${splashed && splashGone && nameOk && menuOk && menuLeft ? 'OK' : 'WRONG'}`);
 
 // ── Report ───────────────────────────────────────────────────────────────────
 const errs  = consoleMsgs.filter(m => m.level === 'error');
@@ -518,6 +546,7 @@ for (const e of errs.slice(0, 25)) console.log('   ERROR  ', e.text.slice(0, 400
 console.log(`page exceptions: ${pageErrors.length}`);
 const excKinds = {}; for (const e of pageErrors) { const k = String(e).split(':')[0]; excKinds[k] = (excKinds[k]||0)+1; }
 console.log('   exception kinds:', JSON.stringify(excKinds));
+for (const e of pageErrors.slice(0, 10)) console.log('   EXC    ', String(e).slice(0, 800).replace(/\n/g, ' | '));
 console.log(`failed requests: ${failedReqs.length}`);
 for (const f of [...new Set(failedReqs)]) console.log('   HTTP   ', f);
 console.log(`console warnings: ${warns.length}`);
@@ -532,4 +561,4 @@ for (const w of warns) {
 try { ws.close(); } catch {}
 edge.kill();
 await sleep(500);
-process.exit(errs.length === 0 && pageErrors.length === 0 && styleOk && meshOk && atmosOk && farOk && nameOk && menuOk && menuLeft ? 0 : 1);
+process.exit(errs.length === 0 && pageErrors.length === 0 && styleOk && meshOk && atmosOk && farOk && splashed && splashGone && nameOk && menuOk && menuLeft ? 0 : 1);

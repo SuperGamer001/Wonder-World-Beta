@@ -1,0 +1,9 @@
+{
+  "id": "structure_connector",
+  "name": "Structure Connector",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "category": "Tools",
+  "icon": "data/textures/items/structure_connector.png"
+}

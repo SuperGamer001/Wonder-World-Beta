@@ -75,6 +75,7 @@
 import { CHUNK_SIZE, CHUNK_SIZE_Y } from '../engine/ChunkData.js';
 import { emitModel, isModel } from './BlockModels.js';
 import { compileShape, connCode } from '../engine/BlockShapes.js';
+import { WoodMesher, WOOD_R } from './WoodMesher.js';
 
 // The model block whose neighbours connCode is asking about (_emitModels).
 let _cx = 0, _cy = 0, _cz = 0;
@@ -83,6 +84,18 @@ import { FLUID_FALL, FLUID_SOURCE, WATER_SURFACE } from '../engine/BlockRegistry
 // A translucent mask cell of standing water whose surface is open (nothing but
 // air, or leaves, over it): its face is drawn a little lower (WATER_SURFACE).
 const SURF_BIT = 1 << 16;
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+// A stream down a smooth hillside (_sheet): how deep the water is drawn over a step's fall, at least.
+const SHEET_FALL_DEPTH = 0.25;
+// _emitModels with no trunk wood in the chunk: nothing is a log.
+const NO_LOGS = new Uint8Array(65536);
+// Big logs: the four ways along a level, and the most cells a square of trunk wood has (5 × 5).
+const DX4 = [1, -1, 0, 0], DZ4 = [0, 0, 1, -1];
+const LOG_MOST = 5;
+// … the bits of a square that say where it is and how big (not how thick its wood is); how many
+// levels a square must go on for to be a log (or as many as it is wide); the thinnest branch that
+// is trunk wood (r 7 → 6, as trunks thin).
+const LOG_FOOT = 0x7FFFF, LOG_TALL = 3, LOG_MIN_R = 6;
 import { packTints, packUVs, packIndices } from '../engine/MeshFormat.js';
 import { SECTIONS, SECTION_SHIFT, SECTION_SIZE } from '../engine/Visibility.js';
 
@@ -244,6 +257,105 @@ function _translucentKey(faceAxis, facesPositive, plane) {
     return family * 4096 + (facesPositive ? plane : 2048 - plane);
 }
 
+// Leaves' sprigs (_emitTuft): the styles (BlockRegistry TUFT_STYLES), and for
+// each face (+X −X +Y −Y +Z −Z) its normal, two directions across it (u × v =
+// n, so a card's corners go round anticlockwise seen from outside), the step to
+// the cell in front of it, and the normal it is lit by — a side's turned a
+// little up, as a sprig catches the sky.
+const TUFT_CODE = { puff: 1, needle: 2, hang: 3 };
+const TUFT_NEEDLE = 2, TUFT_HANG = 3;
+const tuftLight = (x, y, z) => { const l = Math.hypot(x, y, z); return [Math.round(x / l * 127), Math.round(y / l * 127), Math.round(z / l * 127)]; };
+const TUFT_FACES = [
+    { n: [1, 0, 0],  u: [0, 0, -1], v: [0, 1, 0],  dx: 1,  dy: 0,  dz: 0,  l: tuftLight(1, 0.35, 0) },
+    { n: [-1, 0, 0], u: [0, 0, 1],  v: [0, 1, 0],  dx: -1, dy: 0,  dz: 0,  l: tuftLight(-1, 0.35, 0) },
+    { n: [0, 1, 0],  u: [1, 0, 0],  v: [0, 0, -1], dx: 0,  dy: 1,  dz: 0,  l: tuftLight(0, 1, 0) },
+    { n: [0, -1, 0], u: [1, 0, 0],  v: [0, 0, 1],  dx: 0,  dy: -1, dz: 0,  l: tuftLight(0, -1, 0) },
+    { n: [0, 0, 1],  u: [1, 0, 0],  v: [0, 1, 0],  dx: 0,  dy: 0,  dz: 1,  l: tuftLight(0, 0.35, 1) },
+    { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0],  dx: 0,  dy: 0,  dz: -1, l: tuftLight(0, 0.35, -1) },
+];
+const TUFT_CX = [-1, 1, 1, -1], TUFT_CY = [-1, -1, 1, 1];
+
+// Round crowns (_emitLeaves): each face of a block of leaves open to the air,
+// its four corners in the order of TUFT_FACES (+X −X +Y −Y +Z −Z), anticlockwise
+// seen from outside, as 0/1 of the voxel; and which two axes its texture runs across.
+const LEAF_FACES = [
+    { c: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]], a: 2, b: 1 },
+    { c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]], a: 2, b: 1 },
+    { c: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]], a: 0, b: 2 },
+    { c: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], a: 0, b: 2 },
+    { c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], a: 0, b: 1 },
+    { c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], a: 0, b: 1 },
+];
+// How far a corner of a crown is drawn in (or, in a hollow, out), by how many
+// of the eight blocks round it are leaves (or anything solid): a corner of the
+// crown furthest, an edge less, a flat face not at all — so a crown is rounded
+// like a pebble rather than heaped up of cubes, and a step in it is a slope.
+const LEAF_PULL = [0, 0.4, 0.5, 0.45, 0, 0.45, 0.5, 0.4, 0];
+// … and on a flat face near the crown's edge (the user, 2026-12-04: "Leaves
+// still look a little blocky"): a corner whose eight blocks are a flat layer
+// looks at the ring of twelve round them on that layer, and for each that is
+// open it comes down LEAF_DOME / 12 into the crown and its normal leans
+// LEAF_LEAN / 12 out toward the open side. So the edge of a crown rounds over
+// two blocks, not one, and a big crown is a dome, not a box with its edges
+// bevelled; a flat face further in, and a sheet of leaves, stay flat.
+const LEAF_DOME = 0.3, LEAF_LEAN = 0.9;
+const TUFT_UV0 = 0.01, TUFT_UV1 = 0.99;
+// Each face of a round crown is a grid of three by three points (0 … 8, row by
+// row): its corners, in the order LEAF_FACES goes round them, are 0 2 8 6; the
+// middle of the edge from corner k to the next is LEAF_GRID_EDGE[k]; 4 is its middle.
+const LEAF_GRID_CORNER = [0, 2, 8, 6];
+const LEAF_GRID_EDGE   = [1, 5, 7, 3];
+// An edge whose middle stands off its chord by less than this runs straight, and a face
+// whose edges all do and whose middle stands off less is flat: drawn as two triangles.
+// (A lone block's edges bow 0.16. At 0.01 a forest drew 23% more triangles than with
+// flat faces, at 0.08 15%: most of a crown's edges bend a little.)
+const LEAF_BEND = 0.08;
+
+/**
+ * How far the middle of the chord from grid point A to B (q: eight numbers a
+ * point — x y z, normal x y z, u v) stands off the chord on the arc their
+ * normals make: the arc of a circle that leaves A along its normal's
+ * surface and comes to B along B's, out toward their mean normal where the
+ * surface is round (the normals open out from A to B), in where it is
+ * hollow. Half the chord times tan(θ/4), θ the angle between the normals.
+ * The same from either end, so two faces sharing an edge agree on it.
+ * Returned along `dir` (the part of the mean normal along it), or the mean
+ * normal itself into m (when m is given).
+ */
+function _leafBow(q, a, b, dir = null, m = null) {
+    const ax = q[a + 3], ay = q[a + 4], az = q[a + 5], bx = q[b + 3], by = q[b + 4], bz = q[b + 5];
+    const sx = ax + bx, sy = ay + by, sz = az + bz, ls = Math.hypot(sx, sy, sz);
+    if (_leafOdd[a >> 3] === 1 || _leafOdd[b >> 3] === 1) return 0;
+    if (ls < 0.2) return 0;       // normals all but opposed: no telling which way it bows
+    const dx = q[b] - q[a], dy = q[b + 1] - q[a + 1], dz = q[b + 2] - q[a + 2];
+    const turn = dx * (bx - ax) + dy * (by - ay) + dz * (bz - az);
+    if (Math.abs(turn) < 1e-9) return 0;   // the same normal at both ends: a straight run
+    const dot = Math.max(-1, Math.min(1, ax * bx + ay * by + az * bz));
+    const len = Math.hypot(dx, dy, dz);
+    const push = Math.min(len * 0.5, len * 0.5 * Math.tan(Math.acos(dot) * 0.25)) * (turn > 0 ? 1 : -1);
+    if (m) { m[0] = sx / ls; m[1] = sy / ls; m[2] = sz / ls; }
+    return dir ? push * (sx * dir[0] + sy * dir[1] + sz * dir[2]) / ls : push;
+}
+const _leafM = new Float64Array(3);
+// Grid points whose normal says nothing (the leaves round a corner balance out): no bow to or from them.
+const _leafOdd = new Uint8Array(9);
+
+/** The middle of the edge of a round crown from grid point A to B, into grid point M (see _leafBow); how far it bows. */
+function _leafEdge(q, a, b, mid, faceN) {
+    const push = _leafBow(q, a, b, null, _leafM);
+    q[mid]     = (q[a] + q[b]) * 0.5;
+    q[mid + 1] = (q[a + 1] + q[b + 1]) * 0.5;
+    q[mid + 2] = (q[a + 2] + q[b + 2]) * 0.5;
+    let nx = q[a + 3] + q[b + 3], ny = q[a + 4] + q[b + 4], nz = q[a + 5] + q[b + 5];
+    const l = Math.hypot(nx, ny, nz);
+    if (l > 0.2) { nx /= l; ny /= l; nz /= l; } else { nx = faceN[0]; ny = faceN[1]; nz = faceN[2]; }
+    if (push !== 0) { q[mid] += _leafM[0] * push; q[mid + 1] += _leafM[1] * push; q[mid + 2] += _leafM[2] * push; }
+    q[mid + 3] = nx; q[mid + 4] = ny; q[mid + 5] = nz;
+    q[mid + 6] = (q[a + 6] + q[b + 6]) * 0.5;
+    q[mid + 7] = (q[a + 7] + q[b + 7]) * 0.5;
+    return push;
+}
+
 // The eight columns around a voxel, in the order of a blend code's bits:
 // −x, +x, −z, +z, then the corners (−x−z, +x−z, −x+z, +x+z).
 const BLEND_DX = [-1, 1, 0, 0, -1, 1, -1, 1];
@@ -298,6 +410,18 @@ export class GreedyMesher {
         // One quad of flowing water: positions, uvs (_fluidQuad).
         this._fp = new Float32Array(12);
         this._fu = new Float32Array(8);
+        // _sheet's: each column's water (top and bottom level, depth); a block's corners and side.
+        this._shTop = new Float64Array(4); this._shBot = new Float64Array(4); this._shDep = new Float64Array(4);
+        this._shH = new Float64Array(4); this._shB = new Float64Array(4); this._shS = new Float64Array(4); this._sheetG = 0;
+        // Big logs (_logLevel, _logSquare): each cell's square on its level and as a log, worked
+        // out once a job; a piece of wood being looked through.
+        this._lvCache = new Map();
+        this._sqCache = new Map();
+        this._sqX = new Int16Array(32);
+        this._sqZ = new Int16Array(32);
+        this._logCells = false;
+        // The wood (branches from WOOD_R up, and big logs), drawn as one surface.
+        this._wood = new WoodMesher(this);
     }
 
     /**
@@ -355,6 +479,14 @@ export class GreedyMesher {
         this._layerTop    = new Int16Array(n).fill(-1);
         this._layerSide   = new Int16Array(n).fill(-1);
         this._layerBottom = new Int16Array(n).fill(-1);
+        // Leaves that grow sprigs out of their faces (_emitTuft): the style
+        // (TUFT_CODE) and the sprigs' texture layer; and _leafy, any leaves,
+        // which a leaf block's face against is not drawn (so no sprig either).
+        this._tuftStyle   = new Uint8Array(65536);
+        this._layerTuft   = new Int16Array(n).fill(-1);
+        this._leafy       = new Uint8Array(65536);
+        // _round: leaves drawn as a rounded mass (_emitLeaves), not in the greedy sweep: those that grow sprigs.
+        this._round       = new Uint8Array(65536);
         // colors[id*18 + ni*3 + c] — per-face RGB for all six faces.
         this._colors      = new Float32Array(n * 18);
         // glow[id] — full-bright share, 0..127, written into each vertex's normal.w
@@ -403,7 +535,9 @@ export class GreedyMesher {
                 this._layerTop[id]    = top;
                 this._layerSide[id]   = fe.side   ?? top;
                 this._layerBottom[id] = fe.bottom ?? top;
+                if (fe.tuft >= 0 && TUFT_CODE[block.tufts]) { this._layerTuft[id] = fe.tuft; this._tuftStyle[id] = TUFT_CODE[block.tufts]; this._round[id] = 1; }
             }
+            if (block.leaves) this._leafy[id] = 1;
 
             for (let ni = 0; ni < 6; ni++) {
                 const c = this._faceColor(block, ni);
@@ -412,6 +546,30 @@ export class GreedyMesher {
                 this._colors[base + 1] = c[1];
                 this._colors[base + 2] = c[2];
             }
+        }
+
+        // Trunk wood, which a square of draws as one round log (_logSquare): the
+        // trunk pieces (branches of r 6 and 7: 1 — a trunk thins from 7 to 6 as
+        // it rises) and the blocks of wood a trunk gives, full cubes with the same
+        // bark and rings as a trunk (2); _logR, how thick (a block of wood: 7).
+        // Told apart by their textures, so a pack's woods join in too.
+        this._log = new Uint8Array(65536);
+        this._logR = new Uint8Array(65536);
+        // _branchR: a branch's thickness (r, sixteenths from its axis), 0 for anything else.
+        this._branchR = new Uint8Array(65536);
+        const barks = new Set();
+        for (const id of ids) {
+            const block = this.reg.get(id);
+            if (block?.model === 'branch') this._branchR[id] = Math.max(1, Math.min(7, block.shape?.r ?? 1));
+            if (block?.model === 'branch' && (block.shape?.r ?? 0) >= LOG_MIN_R && this._layerSide[id] >= 0) {
+                this._log[id] = 1;
+                this._logR[id] = this._branchR[id];
+                barks.add(this._layerSide[id] * 4096 + this._layerTop[id]);
+            }
+        }
+        for (const id of ids) {
+            if (this._log[id] === 0 && this._solid[id] === 1 && this._model[id] === 0 && this._layerSide[id] >= 0
+                && this.reg.get(id)?.terrainType !== 'mesh' && barks.has(this._layerSide[id] * 4096 + this._layerTop[id])) { this._log[id] = 2; this._logR[id] = 7; }
         }
 
         // SOLID_SENTINEL stands in for "outside the world" and must cull faces.
@@ -454,6 +612,10 @@ export class GreedyMesher {
         around[7] = neighbors?.['0,1'] ?? null;  around[1] = neighbors?.['0,-1'] ?? null;
         around[8] = dg?.['1,1'] ?? null;         around[6] = dg?.['-1,1'] ?? null;
         around[2] = dg?.['1,-1'] ?? null;        around[0] = dg?.['-1,-1'] ?? null;
+        // Where the chunk is in the world (leaves' sprigs are turned by a hash of the place).
+        this._ox = (extra?.cx | 0) * N_XZ; this._oz = (extra?.cz | 0) * N_XZ;
+        this._lvCache.clear(); this._sqCache.clear();
+        this._logCells = false;
 
         const yMin = Math.max(0,       (yRange?.min ?? 0) | 0);
         const yMax = Math.min(N_Y - 1, (yRange?.max ?? (N_Y - 1)) | 0);
@@ -483,8 +645,12 @@ export class GreedyMesher {
         }
 
         smooth?.emit?.(opaque);
-        if (models && yMax >= yMin) this._emitModels(voxels, yMin, yMax, opaque, smooth);
-        if (extra?.fluids && yMax >= yMin) this._emitFluids(voxels, yMin, yMax, transp, smooth ? smooth.occ : this._solid);
+        if ((models || this._logCells) && yMax >= yMin) this._emitModels(voxels, yMin, yMax, opaque, smooth);
+        // The wood: the worker says on which levels the chunks round this one have any.
+        const wood = this._wood;
+        wood.yLo = N_Y; wood.yHi = -1;
+        if (extra?.wood) wood.emit(opaque, markSection, extra.wood.lo, extra.wood.hi);
+        if (extra?.fluids && yMax >= yMin) this._emitFluids(voxels, yMin, yMax, transp, smooth ? smooth.occ : this._solid, smooth);
         // Smooth worlds: standing water carried on over the ground of its shore, as far as that is under it.
         if (smooth?.shore && yMax >= yMin) smooth.shore(transp);
         const sections = this._sortSections(opaque);
@@ -505,7 +671,9 @@ export class GreedyMesher {
             transparentIndices:   t.indices,
             // Tight local-space Y bounds, so the render layer can set a bounding
             // sphere without Three.js scanning every position on the main thread.
-            yMin, yMax,
+            // (The wood drawn here may hang over the chunk's own levels: a neighbour's tree.)
+            yMin: wood.yHi >= wood.yLo ? Math.max(0, Math.min(yMin, wood.yLo)) : yMin,
+            yMax: wood.yHi >= wood.yLo ? Math.min(N_Y - 1, Math.max(yMax, wood.yHi)) : yMax,
             // Where each section's triangles are in `indices`: section s is
             // indices sections[s] … sections[s + 1] (engine/Visibility.js).
             sections,
@@ -570,9 +738,25 @@ export class GreedyMesher {
         return this.meshGroup(voxels, neighbors, [0, 1, 2, 3, 4, 5], yRange);
     }
 
-    /** Whether any id in `palette` is a model block (worldWorker, before meshing). */
+    /** Whether any id in `palette` is a model block, or leaves that grow sprigs (worldWorker, before meshing). */
     hasModels(palette) {
-        for (let i = 0; i < palette.length; i++) if (this._model[palette[i]] === 1) return true;
+        for (let i = 0; i < palette.length; i++) if (this._model[palette[i]] === 1 || this._tuftStyle[palette[i]] !== 0) return true;
+        return false;
+    }
+
+    /** Whether any id in `palette` is leaves drawn round (worldWorker: their corners read the diagonal chunks). */
+    hasRound(palette) {
+        for (let i = 0; i < palette.length; i++) if (this._round[palette[i]] === 1) return true;
+        return false;
+    }
+
+    /**
+     * Whether any id in `palette` is wood the WoodMesher draws: a branch from
+     * WOOD_R up, or trunk wood, a square of which is a log (worldWorker: its
+     * surface reaches into the chunks round it, which read it).
+     */
+    hasWood(palette) {
+        for (let i = 0; i < palette.length; i++) { const id = palette[i]; if (this._log[id] !== 0 || this._branchR[id] >= WOOD_R) return true; }
         return false;
     }
 
@@ -595,13 +779,101 @@ export class GreedyMesher {
         return a[(lx - dx * N_XZ) + ly * SY + (lz - dz * N_XZ) * SZ];
     }
 
-    /** Draw every model block in the band (BlockModels.js). */
+    // ── Big logs ────────────────────────────────────────────────────────────────
+    // The user, 2026-12-05: "When logs are in a 2x2 - 5x5, the logs should mesh
+    // together to make it look like a singular log" — placed wood too; and on
+    // 12-06, of the first try, "highly imperfect". A square of trunk wood on one
+    // level (thick branches, r 5 and up, and the blocks of wood a trunk gives),
+    // the whole of the wood of its kind joined to it there, that goes on up or
+    // down for as many levels as it is wide (3 at most: a floor of logs is not a
+    // log), is drawn as one round log: n blocks across less what its wood is
+    // thinner than a block (as a trunk piece r is 2r sixteenths), so a trunk
+    // that thins as it rises thins as one. Where it meets a smaller square of the
+    // same wood, or one branch, above or below it, the bigger tapers into it in
+    // its last level instead of ending flat. Each cell draws what of it lies in
+    // the cell, so it needs no cell of its own beyond its square. What stops a
+    // body and what the crosshair meets are still the blocks.
+
+    /** Whether the block `id` beside the chunk, at chunk-local (lx, ly, lz), hides a face drawn against it (_buildRows). */
+    _hides(occ, id, lx, ly, lz) {
+        if (occ[id] !== 1) return 0;
+        return this._log[id] !== 0 && this._logSquare(lx, ly, lz) >= 0 ? 0 : 1;
+    }
+
+    /**
+     * The square of trunk wood the block at chunk-local (lx, ly, lz) is part
+     * of on its own level, as (x0 + 32) | (z0 + 32) << 8 | n << 16 | r << 20:
+     * its corner, its size and the thinnest wood in it (a block of wood is 7);
+     * -1 if it is no such square's (not trunk wood; alone; part of a piece of
+     * wood that is not a square, or is bigger than 5 × 5). The same for every
+     * cell of the piece, in every chunk that reads it: it reads only that
+     * level's wood, up to 4 blocks past the cell.
+     */
+    _logLevel(lx, ly, lz) {
+        if (ly < 0 || ly >= N_Y) return -1;
+        const key = (lx + 32) | ((lz + 32) << 7) | (ly << 14);
+        const known = this._lvCache.get(key);
+        if (known !== undefined) return known;
+        const log = this._log, side = this._layerSide, logR = this._logR;
+        const id0 = this._read(lx, ly, lz);
+        if (log[id0] === 0) { this._lvCache.set(key, -1); return -1; }
+        const kind = side[id0], xs = this._sqX, zs = this._sqZ, most = LOG_MOST * LOG_MOST;
+        xs[0] = lx; zs[0] = lz;
+        let n = 1, head = 0, x0 = lx, x1 = lx, z0 = lz, z1 = lz, over = false, r = logR[id0];
+        walk: while (head < n) {
+            const x = xs[head], z = zs[head];
+            head++;
+            for (let d = 0; d < 4; d++) {
+                const nx = x + DX4[d], nz = z + DZ4[d];
+                let seen = false;
+                for (let k = 0; k < n; k++) if (xs[k] === nx && zs[k] === nz) { seen = true; break; }
+                if (seen) continue;
+                // Beyond the chunks round this one: so far from where it began it is no square.
+                if (nx < -N_XZ || nx >= 2 * N_XZ || nz < -N_XZ || nz >= 2 * N_XZ) { over = true; break walk; }
+                const id = this._read(nx, ly, nz);
+                if (log[id] === 0 || side[id] !== kind) continue;
+                if (n === most) { over = true; break walk; }
+                xs[n] = nx; zs[n] = nz; n++;
+                if (logR[id] < r) r = logR[id];
+                if (nx < x0) x0 = nx; else if (nx > x1) x1 = nx;
+                if (nz < z0) z0 = nz; else if (nz > z1) z1 = nz;
+            }
+        }
+        const w = x1 - x0 + 1;
+        const sq = !over && w >= 2 && w <= LOG_MOST && z1 - z0 + 1 === w && n === w * w
+            ? (x0 + 32) | ((z0 + 32) << 8) | (w << 16) | (r << 20) : -1;
+        for (let k = 0; k < n; k++) this._lvCache.set((xs[k] + 32) | ((zs[k] + 32) << 7) | (ly << 14), sq);
+        return sq;
+    }
+
+    /**
+     * _logLevel where the square is a log: the same square goes on up or down
+     * for at least as many levels as it is wide, or 3 (LOG_TALL); else -1.
+     */
+    _logSquare(lx, ly, lz) {
+        const key = (lx + 32) | ((lz + 32) << 7) | (ly << 14);
+        const known = this._sqCache.get(key);
+        if (known !== undefined) return known;
+        const lv = this._logLevel(lx, ly, lz);
+        let sq = -1;
+        if (lv >= 0) {
+            const F = lv & LOG_FOOT, need = Math.min((lv >>> 16) & 7, LOG_TALL);
+            let h = 1;
+            for (let y = ly + 1; h < need; y++, h++) { const o = this._logLevel(lx, y, lz); if (o < 0 || (o & LOG_FOOT) !== F) break; }
+            for (let y = ly - 1; h < need; y--, h++) { const o = this._logLevel(lx, y, lz); if (o < 0 || (o & LOG_FOOT) !== F) break; }
+            if (h >= need) sq = lv;
+        }
+        this._sqCache.set(key, sq);
+        return sq;
+    }
+
+    /** Draw every model block in the band (BlockModels.js), and the sprigs leaves grow (_emitTuft). */
     _emitModels(voxels, yMin, yMax, sink, smooth) {
-        const model = this._model;
+        const model = this._model, tuft = this._tuftStyle, log = this._logCells ? this._log : NO_LOGS, branchR = this._branchR;
         const tables = { top: -1, side: -1, bottom: -1, color: [1, 1, 1], glow: 0 };
         // What connCode reads, made once: the block beside the one being drawn, its shape, whether a fence reaches to it.
         if (!this._idAt) {
-            this._idAt = (dx, dz) => this._read(_cx + dx, _cy, _cz + dz);
+            this._idAt = (dx, dz, dy = 0) => this._read(_cx + dx, _cy + dy, _cz + dz);
             this._shapeOf = (id) => this._modelDef[id];
             this._joinOf = (id) => this._join[id] === 1;
         }
@@ -610,7 +882,14 @@ export class GreedyMesher {
                 const row = ly * SY + lz * SZ;
                 for (let lx = 0; lx < N_XZ; lx++) {
                     const id = voxels[row + lx];
-                    if (model[id] !== 1) continue;
+                    // The wood is drawn as one surface (WoodMesher): branches from WOOD_R up, and
+                    // squares of trunk wood (big logs). Thinner branches, twigs, are tubes of their own.
+                    if (log[id] !== 0 && this._logSquare(lx, ly, lz) >= 0) continue;
+                    if (branchR[id] >= WOOD_R) continue;
+                    if (model[id] !== 1) {
+                        if (tuft[id] !== 0) this._emitLeaves(sink, lx, ly, lz, id, tuft[id]);
+                        continue;
+                    }
                     markSection(sink, ly >> SECTION_SHIFT);   // a model is inside its own cell
                     const cb = id * 18 + 2 * 3;   // the top face's colour
                     tables.top    = this._layerTop[id];
@@ -630,9 +909,236 @@ export class GreedyMesher {
                     // A plant on smooth ground stands on the surface, not on the top of the voxel under it.
                     let lift = 0;
                     if (smooth && this._soft[id] === 1 && ly > 0 && smooth.isMesh?.(voxels[row + lx - SY])) lift = smooth.topHeight(lx, ly - 1, lz) - 1;
+                    tables.ox = this._ox; tables.oz = this._oz;     // where the chunk is: a plant's own turn (BlockModels)
                     emitModel(sink, lx, ly, lz, shape, tables, conn, lift);
                 }
             }
+        }
+    }
+
+    // ── Leaves that are not cubes ───────────────────────────────────────────────
+    //
+    // A leaf block is still drawn as a cube in the greedy pass — a solid mass
+    // of leaves, so a crown is not see-through — and out of every face of it
+    // that is open to the air grows a sprig: a card cut out of its tuftTexture,
+    // standing off the face, turned and bent a different way for each block
+    // (a hash of where it is), so the edge of a crown is leaves and not the
+    // edge of a cube. One card a face, seen from outside (two triangles);
+    // conifers' needles stand closer ('needle'); a willow's underside hangs in
+    // strands, two crossed cards seen from both sides ('hang'). The sprigs are
+    // in the leaves' run of texture layers, so they sway with the leaves.
+
+    /**
+     * A block of leaves drawn round (the user, 2026-12-02: "The trees and
+     * leaves are blocky. They need to be smooth and round"): each face of it
+     * open to the air, its corners drawn in or out by how many of the eight
+     * blocks round each are leaves or solid (LEAF_PULL) — the same corner for
+     * every face that shares it, so the crown is one closed surface — with a
+     * normal of its own at every corner, pointing away from the leaves round
+     * it, so the crown is shaded round. Then its sprigs, out of the faces as
+     * they are drawn.
+     */
+    _emitLeaves(sink, lx, ly, lz, id, style) {
+        const leafy = this._leafy, solid = this._solid, cache = this._leafCorners ?? (this._leafCorners = new Float64Array(48));
+        let known = 0;
+        const shift = this._leafShift ?? (this._leafShift = new Float64Array(18));
+        // A face is drawn as a grid of three by three: its corners, the middle
+        // of each edge and its middle (q: x y z, normal x y z, u v — nine of them).
+        const q = this._leafGrid ?? (this._leafGrid = new Float64Array(72));
+        const glow = this._glow[id];
+        for (let d = 0; d < 6; d++) {
+            const F = TUFT_FACES[d], L = LEAF_FACES[d];
+            shift[d * 3] = shift[d * 3 + 1] = shift[d * 3 + 2] = 0;
+            const nb = this._read(lx + F.dx, ly + F.dy, lz + F.dz);
+            if (leafy[nb] === 1 || solid[nb] === 1) continue;
+            const layer = d === 2 ? this._layerTop[id] : d === 3 ? this._layerBottom[id] : this._layerSide[id];
+            const fy = ly + F.dy;
+            markSection(sink, (fy < 0 ? 0 : fy >= N_Y ? N_Y - 1 : fy) >> SECTION_SHIFT);
+            // The corners (grid 0, 2, 8, 6 — round the face as LEAF_FACES has them).
+            for (let k = 0; k < 4; k++) {
+                const o = L.c[k], ci = o[0] | (o[1] << 1) | (o[2] << 2), at = ci * 6, g = LEAF_GRID_CORNER[k] * 8;
+                if (!(known & (1 << ci))) { this._leafCorner(lx + o[0], ly + o[1], lz + o[2], cache, at, F); known |= 1 << ci; }
+                q[g]     = lx + o[0] + cache[at];     q[g + 1] = ly + o[1] + cache[at + 1]; q[g + 2] = lz + o[2] + cache[at + 2];
+                q[g + 3] = cache[at + 3];             q[g + 4] = cache[at + 4];             q[g + 5] = cache[at + 5];
+                q[g + 6] = o[L.a];                    q[g + 7] = o[L.b];
+                _leafOdd[g >> 3] = this._leafOddCorner[ci];
+            }
+            // The middle of each edge that bends: on the arc its two corners' normals make
+            // (_leafEdge), so the face beside, which shares the edge, draws the same point —
+            // and an edge that runs straight has none, from either face.
+            let bent = 0;
+            for (let k = 0; k < 4; k++) {
+                const push = _leafEdge(q, LEAF_GRID_CORNER[k] * 8, LEAF_GRID_CORNER[(k + 1) & 3] * 8, LEAF_GRID_EDGE[k] * 8, F.n);
+                if (push > LEAF_BEND || push < -LEAF_BEND) bent |= 1 << k;
+            }
+            const bulge = this._leafMiddle(q, F, d, lx, ly, lz);
+            const sx = d * 3;
+            shift[sx] = q[32] - (lx + 0.5 + F.n[0] * 0.5);
+            shift[sx + 1] = q[33] - (ly + 0.5 + F.n[1] * 0.5);
+            shift[sx + 2] = q[34] - (lz + 0.5 + F.n[2] * 0.5);
+            const base = (sink.pos.n / 3) | 0;
+            if (bent === 0 && bulge <= LEAF_BEND) {
+                // Flat (a wall of a crown, a straight run of its edge): two triangles, as a cube's face.
+                for (let k = 0; k < 4; k++) this._leafVertex(sink, q, LEAF_GRID_CORNER[k] * 8, layer, glow);
+                sink.idx.push6(base, base + 1, base + 2, base, base + 2, base + 3);
+                continue;
+            }
+            // Round: a fan about its middle, through each corner and the middle of each edge that bends.
+            this._leafVertex(sink, q, 32, layer, glow);
+            let n = 0;
+            for (let k = 0; k < 4; k++) {
+                this._leafVertex(sink, q, LEAF_GRID_CORNER[k] * 8, layer, glow); n++;
+                if (bent & (1 << k)) { this._leafVertex(sink, q, LEAF_GRID_EDGE[k] * 8, layer, glow); n++; }
+            }
+            for (let i = 0; i < n; i++) {
+                const a = base + 1 + i, b = base + 1 + (i + 1) % n;
+                sink.idx.push3(a, b, base);
+            }
+        }
+        this._emitTuft(sink, lx, ly, lz, id, style, shift);
+    }
+
+    /**
+     * The middle of a face of a round crown (grid point 4): where the arcs its
+     * two diagonals' corners make meet, never further out than the face
+     * itself, with the normal of its four corners. How far it stands off the
+     * middle of its corners.
+     */
+    _leafMiddle(q, F, d, lx, ly, lz) {
+        let x = 0, y = 0, z = 0, nx = 0, ny = 0, nz = 0;
+        for (let k = 0; k < 4; k++) {
+            const g = LEAF_GRID_CORNER[k] * 8;
+            x += q[g]; y += q[g + 1]; z += q[g + 2];
+            nx += q[g + 3]; ny += q[g + 4]; nz += q[g + 5];
+        }
+        x *= 0.25; y *= 0.25; z *= 0.25;
+        // Out along the face's normal by the bulge of the two diagonals, on average.
+        const n = F.n;
+        const out = 0.5 * (_leafBow(q, 0, 64, n) + _leafBow(q, 16, 48, n));
+        let px = x + n[0] * out, py = y + n[1] * out, pz = z + n[2] * out;
+        // No further out than the face of the voxel.
+        const plane = n[0] !== 0 ? lx + (n[0] > 0 ? 1 : 0) : n[1] !== 0 ? ly + (n[1] > 0 ? 1 : 0) : lz + (n[2] > 0 ? 1 : 0);
+        const ax = n[0] !== 0 ? 0 : n[1] !== 0 ? 1 : 2, sgn = n[ax];
+        const at = ax === 0 ? px : ax === 1 ? py : pz;
+        if ((at - plane) * sgn > 0) { if (ax === 0) px = plane; else if (ax === 1) py = plane; else pz = plane; }
+        q[32] = px; q[33] = py; q[34] = pz;
+        const l = Math.hypot(nx, ny, nz);
+        if (l > 0.2) { q[35] = nx / l; q[36] = ny / l; q[37] = nz / l; } else { q[35] = n[0]; q[36] = n[1]; q[37] = n[2]; }
+        q[38] = 0.5; q[39] = 0.5;
+        return Math.hypot(px - x, py - y, pz - z);
+    }
+
+    /** One point of a round crown's face (q at g) into the opaque sink. */
+    _leafVertex(sink, q, g, layer, glow) {
+        sink.pos.push3(q[g], q[g + 1], q[g + 2]);
+        sink.col.push3(0, 0, 0);
+        sink.lay.push1(layer);
+        sink.nrm.push4(Math.round(q[g + 3] * 127), Math.round(q[g + 4] * 127), Math.round(q[g + 5] * 127), glow);
+        sink.uv.push2(q[g + 6], q[g + 7]);
+    }
+
+    /**
+     * The corner of a crown at lattice point (X, Y, Z): how far it is drawn in
+     * or out, and its normal, into out[at … at + 5]. (F: the face asking, whose
+     * normal it takes where the blocks round it say nothing.)
+     */
+    _leafCorner(X, Y, Z, out, at, F) {
+        const leafy = this._leafy, solid = this._solid;
+        let n = 0, sx = 0, sy = 0, sz = 0;
+        for (let k = 0; k < 8; k++) {
+            const ox = k & 1, oy = (k >> 1) & 1, oz = k >> 2;
+            const id = this._read(X - 1 + ox, Y - 1 + oy, Z - 1 + oz);
+            if (leafy[id] === 1 || solid[id] === 1) { n++; sx += ox - 0.5; sy += oy - 0.5; sz += oz - 0.5; }
+        }
+        // In toward the blocks there, where there are few (a corner, an edge of the crown); out toward the air, where it is a hollow.
+        const k = n < 4 ? LEAF_PULL[n] / n : n > 4 ? -LEAF_PULL[n] / (8 - n) : 0;
+        out[at] = sx * k; out[at + 1] = sy * k; out[at + 2] = sz * k;
+        const l = Math.hypot(sx, sy, sz), odd = this._leafOddCorner ?? (this._leafOddCorner = new Uint8Array(8));
+        if (l > 1e-6) { out[at + 3] = -sx / l; out[at + 4] = -sy / l; out[at + 5] = -sz / l; odd[at / 6] = 0; }
+        else { out[at + 3] = F.n[0]; out[at + 4] = F.n[1]; out[at + 5] = F.n[2]; odd[at / 6] = 1; }
+        // A flat layer (four, all on one side along one axis): rounded further by the ring round it (LEAF_DOME).
+        if (n === 4 && Math.abs(sx) + Math.abs(sy) + Math.abs(sz) === 2) {
+            const a = sx !== 0 ? 0 : sy !== 0 ? 1 : 2, sg = (a === 0 ? sx : a === 1 ? sy : sz) > 0 ? 1 : -1;
+            const b = (a + 1) % 3, c = (a + 2) % 3, layer = sg > 0 ? 0 : -1;
+            let open = 0, tb = 0, tc = 0;
+            const P = [X, Y, Z], q = [0, 0, 0];
+            for (let i = -2; i <= 1; i++) for (let j = -2; j <= 1; j++) {
+                if ((i === -1 || i === 0) && (j === -1 || j === 0)) continue;
+                q[a] = P[a] + layer; q[b] = P[b] + i; q[c] = P[c] + j;
+                const id = this._read(q[0], q[1], q[2]);
+                if (leafy[id] === 1 || solid[id] === 1) continue;
+                open++; tb += i + 0.5; tc += j + 0.5;
+            }
+            if (open > 0) {
+                out[at + a] += sg * LEAF_DOME * open / 12;
+                const tl = Math.hypot(tb, tc), lean = LEAF_LEAN * open / 12;
+                if (tl > 1e-6) {
+                    out[at + 3 + b] += tb / tl * lean; out[at + 3 + c] += tc / tl * lean;
+                    const nl = Math.hypot(out[at + 3], out[at + 4], out[at + 5]);
+                    out[at + 3] /= nl; out[at + 4] /= nl; out[at + 5] /= nl;
+                }
+            }
+        }
+    }
+
+    /**
+     * The sprigs of the leaf block `id` at (lx, ly, lz): one out of each face
+     * open to the air — moved with the face as it is drawn (`shift`, three
+     * numbers a face, from _emitLeaves).
+     */
+    _emitTuft(sink, lx, ly, lz, id, style, shift = null) {
+        const layer = this._layerTuft[id];
+        const wx = lx + this._ox, wz = lz + this._oz;
+        for (let d = 0; d < 6; d++) {
+            const F = TUFT_FACES[d];
+            if (this._read(lx + F.dx, ly + F.dy, lz + F.dz) !== 0) continue;     // only where it meets the air
+            let h = (Math.imul(wx, 73856093) ^ Math.imul(ly, 19349663) ^ Math.imul(wz, 83492791) ^ Math.imul(d + 1, 2654435761)) >>> 0;
+            const rnd = () => { h = (Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) + 0x9e3779b9) >>> 0; return (h >>> 8) / 16777216; };
+            const fy = ly + F.dy;
+            markSection(sink, (fy < 0 ? 0 : fy >= N_Y ? N_Y - 1 : fy) >> SECTION_SHIFT);   // seen from the cell in front of it
+            if (style === TUFT_HANG && d === 3) { this._hangTuft(sink, lx, ly, lz, layer, rnd); continue; }
+            const needle = style === TUFT_NEEDLE;
+            const off = needle ? 0.04 + 0.08 * rnd() : 0.08 + 0.16 * rnd();
+            const s = needle ? 0.5 + 0.1 * rnd() : 0.58 + 0.14 * rnd();
+            const th = rnd() * Math.PI * 2, cs = Math.cos(th) * s, sn = Math.sin(th) * s;
+            const n = F.n, u = F.u, v = F.v;
+            let cx = lx + 0.5 + n[0] * (0.5 + off), cy = ly + 0.5 + n[1] * (0.5 + off), cz = lz + 0.5 + n[2] * (0.5 + off);
+            if (shift) { cx += shift[d * 3]; cy += shift[d * 3 + 1]; cz += shift[d * 3 + 2]; }
+            // Bent: each corner further out or in a little (a top one more out:
+            // the crown's outline is bumpy, not flat-topped).
+            const lo = d === 2 ? -0.05 : -0.14, span = needle ? 0.2 : d === 2 ? 0.42 : 0.34;
+            const base = (sink.pos.n / 3) | 0;
+            for (let k = 0; k < 4; k++) {
+                const a = TUFT_CX[k], b = TUFT_CY[k];
+                const pu = a * cs - b * sn, pv = a * sn + b * cs, w = lo + span * rnd();
+                sink.pos.push3(cx + u[0] * pu + v[0] * pv + n[0] * w, cy + u[1] * pu + v[1] * pv + n[1] * w, cz + u[2] * pu + v[2] * pv + n[2] * w);
+                sink.col.push3(0, 0, 0);
+                sink.lay.push1(layer);
+                sink.nrm.push4(F.l[0], F.l[1], F.l[2], 0);
+                sink.uv.push2(a < 0 ? TUFT_UV0 : TUFT_UV1, b < 0 ? TUFT_UV0 : TUFT_UV1);
+            }
+            sink.idx.push6(base, base + 1, base + 2, base, base + 2, base + 3);
+        }
+    }
+
+    /** A willow's underside: two crossed strands hanging into the air below, seen from both sides. */
+    _hangTuft(sink, lx, ly, lz, layer, rnd) {
+        const len = 0.55 + 0.4 * rnd(), th = rnd() * Math.PI;
+        const y0 = ly + 0.04, y1 = ly - len;
+        for (let p = 0; p < 2; p++) {
+            const a = th + p * Math.PI / 2, ca = Math.cos(a) * 0.46, sa = Math.sin(a) * 0.46;
+            const X = [lx + 0.5 - ca, lx + 0.5 + ca], Z = [lz + 0.5 - sa, lz + 0.5 + sa];
+            const base = (sink.pos.n / 3) | 0;
+            for (let k = 0; k < 4; k++) {
+                const e = k === 1 || k === 2 ? 1 : 0, top = k >= 2;
+                sink.pos.push3(X[e], top ? y0 : y1, Z[e]);
+                sink.col.push3(0, 0, 0);
+                sink.lay.push1(layer);
+                sink.nrm.push4(0, 127, 0, 0);
+                sink.uv.push2(e ? TUFT_UV1 : TUFT_UV0, top ? TUFT_UV1 : TUFT_UV1 - (TUFT_UV1 - TUFT_UV0) * len);
+            }
+            sink.idx.push6(base, base + 1, base + 2, base, base + 2, base + 3);
+            sink.idx.push6(base, base + 2, base + 1, base, base + 3, base + 2);
         }
     }
 
@@ -685,9 +1191,108 @@ export class GreedyMesher {
         this._tq.push3(_translucentKey(faceAxis, false, plane), base + 4, 0);
     }
 
-    _emitFluids(voxels, yMin, yMax, sink, occ) {
+    /**
+     * Smooth worlds: how far below the bottom of its block the ground under a
+     * flow is at the lattice corner (X, Z) of level ly (0 … 1). A flow on a
+     * hillside lies on the slope (the user, 2026-12-05: "Water needs to adapt
+     * to mesh to avoid making water surface appear floating at a slope"): drawn
+     * standing on the bottom of its block, it hung in the air wherever the
+     * ground under it was cut away. The ground's corner is the one every voxel
+     * round that corner draws, so every flow that shares the corner comes down
+     * as far, and the sheet stays whole.
+     */
+    _groundDrop(smooth, X, ly, Z) {
+        if (!smooth?.corner || ly <= 0) return 0;
+        let mesh = false;
+        for (let k = 0; k < 4; k++) {
+            const id = this._read(X - (k & 1), ly - 1, Z - (k >> 1));
+            if (smooth.isMesh(id)) mesh = true;
+            else if (this._solid[id] === 1) return 0;       // a block that is a cube holds the corner up
+        }
+        if (!mesh) return 0;
+        const c = smooth.corner(X, ly - 1, Z);
+        return c >= 1 ? 0 : Math.min(1, 1 - c);
+    }
+
+    /**
+     * Smooth worlds: a stream down a hillside, at the lattice corner (X, Z) of
+     * the block on level ly — the height of the water's surface there, or NaN
+     * where it is drawn level by level as before. The water simulator makes a
+     * slope of steps: a flow on each level and, where the ground steps down, a
+     * flow over a fall one block high. On smooth ground the step is a ramp, and
+     * drawn level by level the fall stood up a block over it, its sides a fin
+     * of water across the stream at every step (the user, 2026-12-06: "Water
+     * needs to adapt to mesh to avoid making water surface appear floating over
+     * a slope"). Here such a corner is at one height for every block that draws
+     * it, at whatever level: the ground under the water there (the highest of
+     * the ground under each column's water, as the smooth mesher draws it), and
+     * the depth of the water round it (a column with a fall in it, at least
+     * SHEET_FALL_DEPTH). Into _sheetG: that ground.
+     *
+     * Only where a column's water is a flow, or a flow over one fall standing on
+     * smooth ground; where the columns round it hold one at different levels,
+     * or one of those. Standing water and a waterfall (falls over falls) are
+     * drawn as before, and so is a stream on one level (its corners come down
+     * with the ground under it: _groundDrop).
+     */
+    _sheet(X, ly, Z, smooth) {
+        const flow = this._flow, top = this._shTop, bot = this._shBot, dep = this._shDep;
+        let step = false, lo = Infinity, hi = -Infinity, cols = 0;
+        for (let k = 0; k < 4; k++) {
+            const x = X - (k & 1), z = Z - (k >> 1);
+            // The column's water near this level — the same water whichever of its blocks asks.
+            const y0 = flow[this._read(x, ly, z)] !== 0 ? ly : flow[this._read(x, ly + 1, z)] !== 0 ? ly + 1 : flow[this._read(x, ly - 1, z)] !== 0 ? ly - 1 : NaN;
+            if (y0 !== y0) { top[k] = -1e9; continue; }
+            let a = y0, b = y0;
+            while (a < y0 + 3 && flow[this._read(x, a + 1, z)] !== 0) a++;
+            while (b > y0 - 3 && flow[this._read(x, b - 1, z)] !== 0) b--;
+            const ft = flow[this._read(x, a, z)];
+            if (ft >= FLUID_FALL || a - b > 1) return NaN;               // standing water on top, a waterfall
+            if (a !== b) {
+                if (flow[this._read(x, b, z)] !== FLUID_FALL || !smooth.isMesh(this._read(x, b - 1, z))) return NaN;
+                step = true;
+            }
+            top[k] = a; bot[k] = b; dep[k] = a !== b ? Math.max(ft / 8, SHEET_FALL_DEPTH) : ft / 8;
+            if (a < lo) lo = a;
+            if (a > hi) hi = a;
+            cols++;
+        }
+        if (cols === 0 || (!step && lo === hi)) return NaN;
+        let g = -Infinity, sum = 0, n = 0;
+        for (let k = 0; k < 4; k++) {
+            if (top[k] === -1e9) {
+                // A column with no water: open, the water thins out toward it; ground, not counted.
+                if (this._dam[this._read(X - (k & 1), hi, Z - (k >> 1))] === 0) n++;
+                continue;
+            }
+            const y = bot[k] - 1, gy = this._groundUnder(smooth, X, y, Z);
+            if (gy > g) g = gy;
+            sum += dep[k]; n++;
+        }
+        this._sheetG = g;
+        return g + Math.max(0.03, sum / n);
+    }
+
+    /** The top of the ground at the lattice corner (X, Z) of level y: as every voxel round it draws it. */
+    _groundUnder(smooth, X, y, Z) {
+        let mesh = false;
+        for (let k = 0; k < 4; k++) {
+            const id = this._read(X - (k & 1), y, Z - (k >> 1));
+            if (smooth.isMesh(id)) mesh = true;
+            else if (this._solid[id] === 1) return y + 1;       // a cube holds the corner up
+        }
+        return mesh ? y + clamp01(smooth.corner(X, y, Z)) : y + 1;
+    }
+
+    _emitFluids(voxels, yMin, yMax, sink, occ, smooth = null) {
         const flow = this._flow, p = this._fp, u = this._fu;
-        const set = (k, x, y, z, s, t) => { p[k * 3] = x; p[k * 3 + 1] = y; p[k * 3 + 2] = z; u[k * 2] = s; u[k * 2 + 1] = t; };
+        // (Its texture's v is one tile up: a side that comes down below its block has no negative coordinate to pack.)
+        const set = (k, x, y, z, s, t) => { p[k * 3] = x; p[k * 3 + 1] = y; p[k * 3 + 2] = z; u[k * 2] = s; u[k * 2 + 1] = t + 1; };
+        // A corner's surface comes down with the ground under it — not where it meets standing,
+        // falling or covered water, whose height is that water's (it is not drawn here).
+        const sinks = (h, X, ly, Z) => (h >= WATER_SURFACE - 1e-6 ? 0 : this._groundDrop(smooth, X, ly, Z));
+        // Smooth worlds: a side against ground on its own level shows above that ground's surface.
+        const groundAt = (X, ly, Z) => (smooth?.corner ? clamp01(smooth.corner(X, ly, Z)) : 1);
         for (let lz = 0; lz < N_XZ; lz++) {
             for (let ly = yMin; ly <= yMax; ly++) {
                 const row = ly * SY + lz * SZ;
@@ -698,8 +1303,32 @@ export class GreedyMesher {
                     const up = this._read(lx, ly + 1, lz);
                     const under = flow[up] !== 0;        // more water over it: full to the top
                     // The surface at the four corners: A (x, z)  B (x, z+1)  C (x+1, z+1)  D (x+1, z).
-                    const hA = under ? 1 : this._fluidCorner(lx, ly, lz),         hB = under ? 1 : this._fluidCorner(lx, ly, lz + 1);
-                    const hC = under ? 1 : this._fluidCorner(lx + 1, ly, lz + 1), hD = under ? 1 : this._fluidCorner(lx + 1, ly, lz);
+                    let hA = under ? 1 : this._fluidCorner(lx, ly, lz),         hB = under ? 1 : this._fluidCorner(lx, ly, lz + 1);
+                    let hC = under ? 1 : this._fluidCorner(lx + 1, ly, lz + 1), hD = under ? 1 : this._fluidCorner(lx + 1, ly, lz);
+                    // Where the ground under it falls away, it lies on the ground: its bottom (bA …) and its surface come down.
+                    let bA = under ? 0 : -sinks(hA, lx, ly, lz),         bB = under ? 0 : -sinks(hB, lx, ly, lz + 1);
+                    let bC = under ? 0 : -sinks(hC, lx + 1, ly, lz + 1), bD = under ? 0 : -sinks(hD, lx + 1, ly, lz);
+                    hA += bA; hB += bB; hC += bC; hD += bD;
+                    // A stream down a hillside: its corners on one sheet at every level (_sheet).
+                    // What is drawn of a side stays in its block where there is water over or under it.
+                    let sheet = false;
+                    const over = under, below = flow[this._read(lx, ly - 1, lz)] !== 0;
+                    const sh = this._shH, sb = this._shB;
+                    sh[0] = hA; sh[1] = hB; sh[2] = hC; sh[3] = hD; sb[0] = bA; sb[1] = bB; sb[2] = bC; sb[3] = bD;
+                    if (smooth?.corner) {
+                        for (let c = 0; c < 4; c++) {
+                            const X = lx + (c >> 1), Z = lz + (((c + 1) >> 1) & 1);
+                            const w = this._sheet(X, ly, Z, smooth);
+                            if (w !== w) continue;
+                            sheet = true;
+                            sh[c] = w - ly; sb[c] = this._sheetG - ly;
+                        }
+                        if (sheet) {
+                            hA = sh[0]; hB = sh[1]; hC = sh[2]; hD = sh[3];
+                            if (over) { bA = sb[0]; bB = sb[1]; bC = sb[2]; bD = sb[3]; }
+                            else { bA = Math.min(bA, sb[0]); bB = Math.min(bB, sb[1]); bC = Math.min(bC, sb[2]); bD = Math.min(bD, sb[3]); }
+                        }
+                    }
 
                     if (!under && !(occ[up] === 1 && hA + hB + hC + hD >= 4)) {
                         // The slope's normal, from how the surface falls across the block.
@@ -722,29 +1351,58 @@ export class GreedyMesher {
                         set(2, lx + 1, ly, lz + 1, 1, 1); set(3, lx + 1, ly, lz, 0, 1);
                         this._fluidQuad(sink, 1, ly, layer, 0, 127, 0);
                     }
-                    // The sides, where there is neither water nor a block against them.
-                    let n = this._read(lx - 1, ly, lz);
-                    if (flow[n] === 0 && occ[n] !== 1) {
-                        set(0, lx, ly, lz, 0, 0);           set(1, lx, ly + hA, lz, 0, hA);
-                        set(2, lx, ly + hB, lz + 1, 1, hB); set(3, lx, ly, lz + 1, 1, 0);
+                    // The sides, where there is neither water nor a block against them — from the
+                    // bottom (the ground under it, on a slope) to the surface. Against smooth ground on
+                    // its own level, only what shows above that ground's surface.
+                    const side = (n, xa, za, xb, zb, ha, hb, ba, bb) => {
+                        if (flow[n] !== 0) return null;
+                        if (sheet) {
+                            const ta = over ? Math.min(ha, 1) : ha, tb = over ? Math.min(hb, 1) : hb;
+                            const la = below ? Math.max(ba, 0) : ba, lb = below ? Math.max(bb, 0) : bb;
+                            if (ta <= la + 0.01 && tb <= lb + 0.01) return null;
+                            const s = this._shS;
+                            s[0] = Math.min(la, ta); s[1] = Math.min(lb, tb); s[2] = Math.max(ta, la); s[3] = Math.max(tb, lb);
+                            if (occ[n] !== 1) return s;
+                            if (!smooth.isMesh(n)) return null;
+                            // Ground with water over it: that water lies on it, down to here (a step's
+                            // fall, against the ramp the flow above came down): inside the sheet.
+                            if (flow[this._read(xa === xb ? (xa === lx ? lx - 1 : lx + 1) : lx, ly + 1, za === zb ? (za === lz ? lz - 1 : lz + 1) : lz)] !== 0) return null;
+                            const ga = Math.max(s[0], groundAt(xa, ly, za)), gb = Math.max(s[1], groundAt(xb, ly, zb));
+                            if (ga >= s[2] - 0.01 && gb >= s[3] - 0.01) return null;
+                            s[0] = Math.min(ga, s[2]); s[1] = Math.min(gb, s[3]);
+                            return s;
+                        }
+                        if (occ[n] !== 1) return [ba, bb];
+                        if (!smooth || !smooth.isMesh(n)) return null;
+                        const ga = Math.max(ba, groundAt(xa, ly, za)), gb = Math.max(bb, groundAt(xb, ly, zb));
+                        return ga < ha - 0.01 || gb < hb - 0.01 ? [Math.min(ga, ha), Math.min(gb, hb)] : null;
+                    };
+                    let s = side(this._read(lx - 1, ly, lz), lx, lz, lx, lz + 1, hA, hB, bA, bB);
+                    if (s) {
+                        const ta = s.length > 2 ? s[2] : hA, tb = s.length > 2 ? s[3] : hB;
+                        set(0, lx, ly + s[0], lz, 0, s[0]);  set(1, lx, ly + ta, lz, 0, ta);
+                        set(2, lx, ly + tb, lz + 1, 1, tb); set(3, lx, ly + s[1], lz + 1, 1, s[1]);
                         this._fluidQuad(sink, 0, lx, layer, 127, 0, 0);
                     }
-                    n = this._read(lx + 1, ly, lz);
-                    if (flow[n] === 0 && occ[n] !== 1) {
-                        set(0, lx + 1, ly, lz, 0, 0);           set(1, lx + 1, ly + hD, lz, 0, hD);
-                        set(2, lx + 1, ly + hC, lz + 1, 1, hC); set(3, lx + 1, ly, lz + 1, 1, 0);
+                    s = side(this._read(lx + 1, ly, lz), lx + 1, lz, lx + 1, lz + 1, hD, hC, bD, bC);
+                    if (s) {
+                        const ta = s.length > 2 ? s[2] : hD, tb = s.length > 2 ? s[3] : hC;
+                        set(0, lx + 1, ly + s[0], lz, 0, s[0]);  set(1, lx + 1, ly + ta, lz, 0, ta);
+                        set(2, lx + 1, ly + tb, lz + 1, 1, tb); set(3, lx + 1, ly + s[1], lz + 1, 1, s[1]);
                         this._fluidQuad(sink, 0, lx + 1, layer, 127, 0, 0);
                     }
-                    n = this._read(lx, ly, lz - 1);
-                    if (flow[n] === 0 && occ[n] !== 1) {
-                        set(0, lx, ly, lz, 0, 0);           set(1, lx + 1, ly, lz, 1, 0);
-                        set(2, lx + 1, ly + hD, lz, 1, hD); set(3, lx, ly + hA, lz, 0, hA);
+                    s = side(this._read(lx, ly, lz - 1), lx, lz, lx + 1, lz, hA, hD, bA, bD);
+                    if (s) {
+                        const ta = s.length > 2 ? s[2] : hA, tb = s.length > 2 ? s[3] : hD;
+                        set(0, lx, ly + s[0], lz, 0, s[0]);      set(1, lx + 1, ly + s[1], lz, 1, s[1]);
+                        set(2, lx + 1, ly + tb, lz, 1, tb); set(3, lx, ly + ta, lz, 0, ta);
                         this._fluidQuad(sink, 2, lz, layer, 0, 0, 127);
                     }
-                    n = this._read(lx, ly, lz + 1);
-                    if (flow[n] === 0 && occ[n] !== 1) {
-                        set(0, lx, ly, lz + 1, 0, 0);           set(1, lx + 1, ly, lz + 1, 1, 0);
-                        set(2, lx + 1, ly + hC, lz + 1, 1, hC); set(3, lx, ly + hB, lz + 1, 0, hB);
+                    s = side(this._read(lx, ly, lz + 1), lx, lz + 1, lx + 1, lz + 1, hB, hC, bB, bC);
+                    if (s) {
+                        const ta = s.length > 2 ? s[2] : hB, tb = s.length > 2 ? s[3] : hC;
+                        set(0, lx, ly + s[0], lz + 1, 0, s[0]);      set(1, lx + 1, ly + s[1], lz + 1, 1, s[1]);
+                        set(2, lx + 1, ly + tb, lz + 1, 1, tb); set(3, lx, ly + ta, lz + 1, 0, ta);
                         this._fluidQuad(sink, 2, lz + 1, layer, 0, 0, 127);
                     }
                 }
@@ -853,7 +1511,7 @@ export class GreedyMesher {
      * or buried rock, and has none.
      */
     _buildRows(voxels, nbr, yMin, yMax, occ, skip) {
-        const rowSrc = this._rowSrc, rowOcc = this._rowOcc;
+        const rowSrc = this._rowSrc, rowOcc = this._rowOcc, round = this._round, log = this._log;
         rowSrc.fill(0);
         rowOcc.fill(0);
         for (let lz = 0; lz < N_XZ; lz++) {
@@ -862,7 +1520,14 @@ export class GreedyMesher {
                 for (let x = 0; x < N_XZ; x++, i++) {
                     const id = voxels[i];
                     if (id === 0) continue;
-                    if (skip === null || skip[i] === 0) src |= 1 << x;
+                    if (log[id] !== 0) {
+                        // A square of trunk wood is drawn as one round log (WoodMesher): it has
+                        // no faces of its own here, and what is beside it shows its own.
+                        this._logCells = true;
+                        if (this._logSquare(x, ly, lz) >= 0) continue;
+                    }
+                    // (Leaves drawn round are drawn by _emitLeaves, not the sweep.)
+                    if ((skip === null || skip[i] === 0) && round[id] === 0) src |= 1 << x;
                     if (occ[id] === 1) oc |= 1 << x;
                 }
                 const r = ly * N_XZ + lz;
@@ -876,8 +1541,8 @@ export class GreedyMesher {
             for (let lz = 0; lz < N_XZ; lz++) {
                 for (let ly = yMin; ly <= yMax; ly++) {
                     const i = ly * SY + lz * SZ, r = ly * N_XZ + lz;
-                    if (px !== null) ePX[r] = occ[px[i]];                    // its x = 0
-                    if (nx !== null) eNX[r] = occ[nx[i + N_XZ - 1]];         // its x = 15
+                    if (px !== null) ePX[r] = this._hides(occ, px[i], N_XZ, ly, lz);              // its x = 0
+                    if (nx !== null) eNX[r] = this._hides(occ, nx[i + N_XZ - 1], -1, ly, lz);     // its x = 15
                 }
             }
         }
@@ -887,8 +1552,8 @@ export class GreedyMesher {
                 const i = ly * SY;
                 let a = 0, b = 0;
                 for (let x = 0; x < N_XZ; x++) {
-                    if (pz !== null && occ[pz[i + x]] === 1) a |= 1 << x;          // its z = 0
-                    if (nz !== null && occ[nz[i + x + last]] === 1) b |= 1 << x;   // its z = 15
+                    if (pz !== null && this._hides(occ, pz[i + x], x, ly, N_XZ) === 1) a |= 1 << x;          // its z = 0
+                    if (nz !== null && this._hides(occ, nz[i + x + last], x, ly, -1) === 1) b |= 1 << x;     // its z = 15
                 }
                 ePZ[ly] = a;
                 eNZ[ly] = b;
@@ -917,6 +1582,8 @@ export class GreedyMesher {
     _sweepFace(fd, voxels, nbr, opaque, transp, yMin, yMax, smooth) {
         const { faceAxis, uAxis, vAxis, positive, ni } = fd;
         const solid = this._solid, glassy = this._glassy, cutout = this._cutout, airLike = this._airLike, surf = this._surf;
+        // A cell the row words let through though its block hides faces is part of a big log (_logSquare).
+        const log = this._log;
         // Tops of natural ground blend with their neighbours (smooth worlds).
         const blendRead = ni === 2 && this._anyBlend && smooth?.read ? smooth.read : null;
         const blendT = this._blend;
@@ -1010,16 +1677,16 @@ export class GreedyMesher {
             for (let k = 0; k < n; k++) {
                 const src = cSrc[k], id = voxels[src], adjId = adj[src + shift];
                 if (solid[id] === 1) {
-                    if (occ[adjId] === 1) continue;
+                    if (occ[adjId] === 1 && log[adjId] === 0) continue;
                 } else if (cutout[id] === 1) {
                     // Leaves, glass: against anything that does not hide
                     // them, but not against more of themselves.
-                    if (adjId === id || occ[adjId] === 1) continue;
+                    if (adjId === id || (occ[adjId] === 1 && log[adjId] === 0)) continue;
                 } else {
                     // Water, ice: against air (or a torch), and against a
                     // cutout block, which shows what is behind it. Model
                     // blocks are neither: they draw themselves (_emitModels).
-                    if (glassy[id] === 1 && (airLike[adjId] === 1 || cutout[adjId] === 1)) {
+                    if (glassy[id] === 1 && (airLike[adjId] === 1 || cutout[adjId] === 1 || log[adjId] !== 0)) {
                         const u = cU[k], v = cV[k];
                         let mv = id;
                         // Standing water with its surface open: the top, and

@@ -1,0 +1,25 @@
+{
+  "id": 1195,
+  "name": "DARK_OAK_WOOD",
+  "terrainType": "solid",
+  "color": [
+    0.26,
+    0.19,
+    0.11
+  ],
+  "hardness": 2,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "dark_oak_log",
+      "count": 1
+    }
+  ],
+  "textures": {
+    "top": "Dark_Oak_Log_Top.png",
+    "side": "Dark_Oak_Log.png",
+    "bottom": "Dark_Oak_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15
+}

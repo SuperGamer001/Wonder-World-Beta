@@ -1,0 +1,14 @@
+{
+  "id": "stick__spruce_branch_3",
+  "station": "hand",
+  "result": {
+    "itemId": "stick",
+    "count": 2
+  },
+  "ingredients": [
+    {
+      "itemId": "spruce_branch_3",
+      "count": 1
+    }
+  ]
+}

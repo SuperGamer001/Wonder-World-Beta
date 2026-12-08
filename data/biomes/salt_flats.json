@@ -1,0 +1,78 @@
+{
+  "name": "SALT_FLATS",
+  "slot": 31,
+  "since": 4,
+  "category": "land",
+  "priority": 2,
+  "temperature": 0.92,
+  "humidity": 0.04,
+  "mapColor": "#ece6dc",
+  "select": {
+    "temperature": [
+      0.72,
+      1.2
+    ],
+    "humidity": [
+      -0.2,
+      0.18
+    ],
+    "elevation": [
+      58,
+      74
+    ],
+    "slope": [
+      0,
+      0.25
+    ],
+    "plateau": [
+      0,
+      0.2
+    ]
+  },
+  "surface": {
+    "top": "SALT",
+    "topDepth": 2,
+    "layers": [
+      {
+        "block": "CLAY",
+        "depth": 3
+      },
+      {
+        "block": "SAND",
+        "depth": 2
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SALT",
+    "steep": {
+      "top": "SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "CLAY",
+      "layers": [
+        {
+          "block": "CLAY",
+          "depth": 3
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "CLAY",
+        "scale": 18,
+        "threshold": 0.74
+      }
+    ]
+  },
+  "structures": {},
+  "weather": {
+    "precipitation": 0.08,
+    "dusty": 0.8
+  }
+}

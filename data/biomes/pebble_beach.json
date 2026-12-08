@@ -1,0 +1,64 @@
+{
+  "name": "PEBBLE_BEACH",
+  "slot": 54,
+  "since": 5,
+  "variantOf": "BEACH",
+  "category": "beach",
+  "temperature": 0.6,
+  "humidity": 0.5,
+  "mapColor": "#cbc6a8",
+  "surface": {
+    "top": "SAND",
+    "layers": [
+      {
+        "block": "SAND",
+        "depth": 3
+      },
+      {
+        "block": "SANDSTONE",
+        "depth": 4
+      }
+    ],
+    "stone": "STONE",
+    "snow": "SNOW",
+    "steep": {
+      "top": "SANDSTONE",
+      "layers": [
+        {
+          "block": "SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "SAND",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "GRAVEL",
+        "scale": 9,
+        "threshold": -0.1
+      },
+      {
+        "block": "ANDESITE",
+        "scale": 7,
+        "threshold": 0.78
+      }
+    ]
+  },
+  "structures": {
+    "boulder": {
+      "frequency": 0.0006
+    }
+  }
+}

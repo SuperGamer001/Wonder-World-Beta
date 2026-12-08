@@ -1,0 +1,21 @@
+{
+  "id": 1117,
+  "name": "PALM_FRONDS",
+  "terrainType": "solid",
+  "transparent": true,
+  "noCollision": true,
+  "leaves": true,
+  "color": [
+    0.32,
+    0.6,
+    0.22
+  ],
+  "hardness": 0.2,
+  "drops": [],
+  "texture": "Palm_Fronds.png",
+  "render": "cutout",
+  "flammable": 70,
+  "sound": "leaves",
+  "tufts": "hang",
+  "tuftTexture": "Palm_Fronds_Sprig.png"
+}

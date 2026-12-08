@@ -1,0 +1,41 @@
+{
+  "name": "FROZEN_SHELF",
+  "slot": 61,
+  "since": 5,
+  "variantOf": "FROZEN_OCEAN",
+  "category": "ocean",
+  "temperature": 0.05,
+  "humidity": 1,
+  "mapColor": "#9090e0",
+  "surface": {
+    "top": "SNOW",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 1
+      }
+    ],
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "CLAY",
+          "depth": 2
+        }
+      ]
+    },
+    "underwaterPatches": [
+      {
+        "block": "SAND",
+        "scale": 16,
+        "threshold": 0.4
+      },
+      {
+        "block": "ANDESITE",
+        "scale": 10,
+        "threshold": 0.7
+      }
+    ]
+  },
+  "structures": {}
+}

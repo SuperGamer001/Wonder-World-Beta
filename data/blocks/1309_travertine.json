@@ -1,0 +1,21 @@
+{
+  "id": 1309,
+  "name": "TRAVERTINE",
+  "terrainType": "mesh",
+  "color": [
+    0.84,
+    0.78,
+    0.66
+  ],
+  "hardness": 1.4,
+  "requiresTool": "pickaxe",
+  "drops": [
+    {
+      "itemId": "travertine",
+      "count": 1
+    }
+  ],
+  "texture": "Travertine.png",
+  "blend": 8,
+  "sound": "stone"
+}

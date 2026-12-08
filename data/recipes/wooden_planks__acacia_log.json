@@ -1,0 +1,14 @@
+{
+  "id": "wooden_planks__acacia_log",
+  "station": "crafting_table",
+  "result": {
+    "itemId": "wooden_planks",
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "itemId": "acacia_log",
+      "count": 1
+    }
+  ]
+}

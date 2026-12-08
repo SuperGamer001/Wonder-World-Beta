@@ -1,5 +1,6 @@
 {
   "name": "BADLANDS",
+  "slot": 0,
   "category": "land",
   "temperature": 0.88,
   "humidity": 0.12,

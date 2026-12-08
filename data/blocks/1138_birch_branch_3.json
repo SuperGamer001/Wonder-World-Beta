@@ -1,0 +1,30 @@
+{
+  "id": 1138,
+  "name": "BIRCH_BRANCH_3",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 3
+  },
+  "textures": {
+    "top": "Birch_Log_Top.png",
+    "side": "Birch_Log.png",
+    "bottom": "Birch_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.85,
+    0.83,
+    0.78
+  ],
+  "hardness": 1.05,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "birch_branch_3",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

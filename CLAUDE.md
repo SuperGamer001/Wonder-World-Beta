@@ -34,16 +34,22 @@ src/
     BlockIcons.js                The inventory's pictures of the blocks that are not cubes, drawn from their models
     MenuScene.js                 The place behind the menus: draws the baked model (its own small renderer)
     Online.js                    Playing over the internet, as this page does it: Ably's SDK, the one room (see *Online*)
+    GamePacks.js                 A world's GamePacks on this page: laid down and let go of, downloaded from a host (see *GamePacks*)
     Shadows.js / Particles.js    Sun shadow map / block-break debris
+    StructurePreview.js          The structure post's picture of a structure: a little model that turns (see *Structures*)
+    Explosions.js                A bomb going off: flash, fireball, sparks, embers, smoke, dust (see *What the world does by itself*)
     MobModels.js                 Draws the mob models: one mesh per mob, skinned on the CPU
     PostFX.js                    Eye Adaptation: auto-exposure + bloom (post-processing)
+    Underwater.js                The camera in the water: the wash, the light, the waterline across the lens, drops on it
     FarTerrain.js                Far Terrain: low-detail land, trees and buildings beyond the render distance
     engine/                      Main-thread engine modules (no Three.js dependency)
       BlockRegistry.js           Block type definitions loaded from GamePack
       BlockTextures.js           Which texture file is which layer of the block texture array (shared)
       BlockShapes.js             What a block that is not a cube is made of: what is drawn, what stops a body, what the crosshair meets (shared)
       ItemRegistry.js            Item definitions loaded from GamePack
-      ChunkData.js               16×448×16 column storage (palette-compressed, filled rows only)
+      GamePackData.js            What a GamePack may hold, checked; packs laid over the game's definitions (shared with the server)
+      Assets.js                  Where one of the game's files is fetched from: a GamePack's, while one stands in for it
+      ChunkData.js               16×640×16 column storage (palette-compressed, filled rows only)
       MeshFormat.js              How chunk-mesh vertices are packed (meshers + shaders, shared)
       Visibility.js              Which parts of the loaded chunks the camera could see at all (shared)
       WorldState.js              Authoritative chunk map and block get/set
@@ -58,6 +64,7 @@ src/
       PlayerPhysics.js           AABB collision, gravity, jump, fall damage
       Inventory.js               Slots, hotbar, equipment, quiver
       Commands.js                What a line of chat beginning with "/" does, and who may (no Three.js, no DOM)
+      StructureFile.js           A structure as a file (.wwstruct): written, read, checked (see *Structures*)
       CraftingSystem.js          Recipe matching
       EntityManager.js           Mob spawning and upkeep, dropped items
       FlatWorld.js               What a Flat world is made of: its settings, checked (shared)
@@ -75,6 +82,7 @@ src/
       SmoothShape.js             Smooth-terrain Mesh block shapes + collision (shared)
       Sun.js                     Sun direction, face shading, sky-light constants (shared)
       DayCycle.js                World clock, sun/moon path, light and sky palette
+      MenuPath.js                The menu camera's flight between two views: the menu flies it, the bake looks along it (shared)
       Weather.js                 Weather types, Markov chain, climate localisation
       Climate.js                 Temperature/humidity/biome weather at a position
       CloudField.js              The cloud pattern — CPU twin of the GPU cloud field
@@ -82,12 +90,15 @@ src/
       worldWorker.js             Worker entry point — handles generate and mesh jobs
       noise.js                   Seeded simplex noise (Simplex class per field), FBM, ridged, PRNG
       Geography.js               The shape of the land: continents, mountains, rivers, lakes, climate
+      Hydrology.js               Where the water runs (worldGen 6 on): the drainage network, its rivers and lakes
       Biomes.js                  Biome definitions, per-column biome choice, block-name fallbacks
       TerrainGenerator.js        Voxels from the geography: rock, soil, water, caves, blobs, ores
       Caves.js                   Tunnels, noodles, caverns, underground valleys, shafts, ravines
       StructurePlacer.js         Cross-chunk structures (trees, plants, boulders, houses)
       legacy/                    The generator worlds made before `worldGen` 2 keep using (frozen)
+        v2/                      … and worlds of `worldGen` 2: rivers at sea level, trees of cubes (frozen)
       GreedyMesher.js            Greedy meshing algorithm
+      WoodMesher.js              Wood drawn as one surface round a skeleton: branches, trunks, big logs
       BlockModels.js             Draws the blocks that are not cubes, from BlockShapes: slabs, stairs, fences, doors, plants, torches
       SmoothMesher.js            Smooth-terrain pass for deformed Mesh blocks
       Skylight.js                Sky-light propagation for one chunk (+ its neighbours)
@@ -98,7 +109,7 @@ data/
   blocks/ items/ biomes/         Live definitions, one JSON per entry, discovered
   entities/ recipes/ terrain/    via GET /api/data/manifest (terrain/: geology.json)
   textures/                      Block, item, UI and mob (entities/) textures
-  sounds/                        blocks/ entities/ ambiant/ ui/ (made by tools/gen_sounds.mjs) and music/
+  sounds/                        blocks/ entities/ ambiant/ ui/ (all made: tools/gen_sounds.mjs), music/
   menu/scene.glb                 The place behind the menus, baked (tools/gen_menu_scene.mjs)
   online.json                    Where the online token service is (`auth`; empty: this copy of the game has no online play)
 tools/
@@ -108,12 +119,14 @@ tools/
   gen_item_textures.py           Paints the item icons, 64 × 64 (see *Item icons*)
   gen_mob_textures.mjs           Paints the mob textures from the model definitions (a Quiddle's: quiddle_textures.mjs), a process a core
   gen_quiddle_icons.mjs          Renders the Character screen's pictures (quiddle_icons.html, real GPU) → data/textures/UI/quiddle/
-  gen_sounds.mjs                 Makes the sounds in data/sounds/ (see *Sound*)
+  gen_sounds.mjs                 Makes every sound in data/sounds/ but the music (see *Sound*)
   gen_menu_scene.mjs             Bakes the place behind the menus into one glTF model (see *The place behind the menus*)
-gamepacks/                       Optional add-on packs (HD, Minecraft, Pre-Release)
+gamepacks/                       GamePacks that come with the game (none at present); the player's are in user/gamepacks/ (see *GamePacks*)
 server/
   server.js                      Express static host + REST API + WebSocket chunk I/O; the listener for guests
   multiplayer.js                 Sessions: who is in which world, and what they are told
+  gamepacks.js                   The GamePacks this machine has: found, checked, served, imported from a .zip
+  mediaWatch.js                  Whether other media is playing on this machine (Windows), for the music to make way (see *Sound*)
 online/                          The online token service (Ably): deployed by itself, never shipped to players.
                                  Its README is the guide to setting online play up (see *Online*)
 QuiddleFake/                     The reference model the Quiddle is built after (see *Models*): not loaded, not shipped
@@ -137,6 +150,7 @@ test/
   mobshare.test.mjs              Mobs with several players: round each of them, shared between those together, handed from game to game
   multiplayer.test.mjs           Sessions, each player's own state, and what a guest from the network may reach
   commands.test.mjs              Commands: a line read, who may run it, and what each asks of the world
+  structure.test.mjs             Structures: copied, written to a .wwstruct file and read back; every kind of bad file refused
   worldfile.test.mjs             A world exported to one file and imported again; every kind of bad file refused
   worldfile-ui.test.mjs          … and in the real page: the list keeping itself up to date, Export, Import World
   releasenotes-ui.test.mjs       The release notes: shown once for a newer version, and from Settings
@@ -146,6 +160,8 @@ test/
   smoke.mjs                      Headless end-to-end run of the real game
   play.test.mjs                  … and played with a mouse and keys, the pointer really held (playHarness.mjs): menus, dying, slots, crafting, chests, mobs
   online.test.mjs                The token service, and rooms of several games through a stand-in for Ably (fakeAbly.mjs)
+  gamepacks.test.mjs             GamePacks: what one may hold, packs laid over the game, the server's routes and a .zip, a guest of the network, an online download
+  gamepacks-ui.test.mjs          … and in the real page: the GamePacks screen, a world played with a pack, a guest told of the host's packs
   online.live.mjs                … and through Ably itself, with a key (not part of npm test)
   online.smoke.mjs               … and two real games in a browser, playing one world through it
   worldmap.mjs                   Top-down map or vertical section of a seed's world (PNG)
@@ -192,18 +208,18 @@ is wanted.
 |---|---|---|
 | `CHUNK_SIZE` | 16 | Blocks per XZ axis per chunk column |
 | `CHUNK_SHIFT` | 4 | `log2(CHUNK_SIZE)`, used for fast bit-shift math |
-| `CHUNK_SIZE_Y` | 448 | Full world height in blocks (319 − (−128) + 1) |
+| `CHUNK_SIZE_Y` | 640 | Full world height in blocks (511 − (−128) + 1). It was 448 (to 319) until 2026-12-05: see *Save format compatibility* |
 | `WORLD_MIN_Y` | -128 | Bottom of the world (bedrock floor) |
-| `CHUNK_VOLUME` | 114,688 | `16 × 448 × 16` — voxels per chunk column |
+| `CHUNK_VOLUME` | 163,840 | `16 × 640 × 16` — voxels per chunk column |
 | `SEA_LEVEL` | 64 | World Y coordinate of ocean surface |
-| `WORLD_MAX_Y` | 319 | Maximum world Y |
-| `WORLD_FORMAT` | 2 | Save-format version; bump when dimensions change |
+| `WORLD_MAX_Y` | 511 | Maximum world Y |
+| `WORLD_FORMAT` | 3 | Save-format version; bump when dimensions change |
 | `MAX_PALETTE` | 256 | Distinct block types per chunk (`_indices` is Uint8) |
 | World X/Z range | ±2,000,000 | |
 | Default render distance | 8 chunks | Adjustable on `ChunkManager`; UI range 2–16. The loaded area is the square of chunks within that many of the player's chunk on both axes, (2rd+1)² |
-| `WORLD_GEN` | 2 | World generator version stamped into new worlds (see *World Generation*) |
+| `WORLD_GEN` | 7 | World generator version stamped into new worlds (see *World Generation*) |
 
-**Chunk columns:** Each chunk is a 16×448×16 column spanning the full world height.
+**Chunk columns:** Each chunk is a 16×640×16 column spanning the full world height.
 Chunks are addressed by `(cx, cz)` only — there is no vertical chunk coordinate.
 The chunk key format is `"cx,cz"` (a 2-component string).
 
@@ -281,6 +297,8 @@ Textures (optional; `BlockRegistry.resolveTextures`):
 | `texture` | One file in `data/textures/blocks/` for every face |
 | `textures` | `{ top, side, bottom }` — a missing face falls back to `top` |
 | `leaves` | Sways in the wind like leaves (`uSwayLayer` / `uSwayRange` in `CHUNK_VERT`) |
+| `tufts` | Leaves: a sprig grown out of every face that shows, so a crown is not a heap of cubes — `puff`, `needle` (closer and smaller: conifers), `hang` (a willow's underside hangs in strands). See *Trees of branches* |
+| `tuftTexture` | … the cut-out picture the sprigs are; given a layer in the leaves' run, so they sway (a built-in block, LEAVES, is listed for it too) |
 
 At world load `_extendBlockTextures` (`world.js`) adds a texture-array layer for
 every such file the built-in `BLOCK_TEX_LAYERS` / `BLOCK_FACE_MAP` do not already
@@ -395,7 +413,7 @@ Terrain, tree and mushroom blocks (world generation; all textured by JSON):
 | 57 | BROWN_TERRACOTTA | 71 | BROWN_MUSHROOM_BLOCK |
 
 The natural ground among them is `mesh`; logs, leaves, cactus and mushroom
-blocks are `solid`. Spruce and birch logs drop `wood_log`; the stones, sands,
+blocks are `solid`. Spruce and birch logs drop their own log items (see *Trees of branches*); the stones, sands,
 mud, moss, terracottas and cactus drop items of their own (`data/items/`).
 
 **72 and up are written by a tool** (`npm run decor`: `tools/gen_decor.mjs`), a
@@ -429,6 +447,22 @@ one at a new number, never renumber:
 | 718–728 | PLATE, and a plate with each of ten foods on it |
 | 736–738 | ANVIL turned the other three ways (24 is the anvil, east) |
 | 740–1027 | Paintings of several blocks — wide 2 × 1, tall 1 × 2, large 2 × 2, grand 4 × 2, huge 4 × 3: a block for each piece of each picture, each way round |
+| 1100–1104 | Logs of the woods that had none: JUNGLE_LOG, ACACIA_LOG, DARK_OAK_LOG, WILLOW_LOG, CHERRY_LOG (oak, spruce and birch keep 6, 62, 64) |
+| 1110–1112 | Leaves of the new trees: DARK_OAK_LEAVES, WILLOW_LEAVES, CHERRY_LEAVES (the rest keep 7, 63 … 67) |
+| 1113–1116 | Leaves of trees grown of another's wood (the biomes of worldGen 4): OLIVE_LEAVES (on acacia's grey wood), AUTUMN_RED_LEAVES and AUTUMN_GOLD_LEAVES (no biome grows them: kept for seasons to come, and to build with), FERN_FRONDS (a tree fern's, on dark oak's wood) |
+| 1117 | PALM_FRONDS: a palm's (worldGen 5's palm coast), on jungle wood; its sprigs `hang` |
+| 1120–1183 | Branches: `<WOOD>_BRANCH_<r>`, r 1 … 6, at 1120 + 8 · wood + (r − 1), the woods in the order oak, spruce, birch, jungle, acacia, dark oak, willow, cherry (room for r 7–8 a wood), each with an item of its own name. See *Trees of branches* |
+| 1190–1197 | `<WOOD>_WOOD`: a wood's block of wood, a full cube (bark round it, rings on its ends) — what its trunk gives, and what its log item puts down (`places`) |
+| 1200–1207 | LOOSE_WATER_1 … _8: water nothing feeds, that many eighths of it (`loose`). See *Water* |
+| 1210–1219 | Plants of the biomes of worldGen 4 and 5 (110–123 is full): HEATHER; REEDS (1211), LAVENDER, COTTONGRASS, SPINIFEX (1214) |
+
+**1250 and 1300 up are written by hand again**, like 44–71: 1250 STRUCTURE_POST
+and 1251 STRUCTURE_CONNECTOR (see *Structures*); the natural ground of the biomes of worldGen 4 — 1300 SALT
+(salt flats), 1301 SCORIA and 1302 VOLCANIC_ASH (volcanic fields) — and of
+worldGen 5: 1303 PEAT, 1304 LOESS, 1305 CHALK, 1306 BLACK_SAND, 1307
+SHELL_SAND, 1308 RED_EARTH, 1309 TRAVERTINE, 1310 SULFUR_CRUST, 1311 SILT,
+1312 LICHEN_STONE, each with an item of its own name (`Biomes.js` FALLBACK says
+what stands in for each in a pack that lacks it).
 
 IDs are also mirrored in `BLOCK_TYPES` in `src/main.js`.
 
@@ -462,8 +496,17 @@ with no `hit` is walked through whatever its file says.
   line up with the planks beside it, and a model's texture is a *view of the
   whole model from that side* (a cake's side texture has the cake where the
   cake is). No sheet of rectangles to keep in step. (The torch and the lantern
-  still pick rectangles of a 16-pixel sheet: `uv`.) A `cross` is a plant: two
-  upright planes, seen from both sides, lit as the ground is.
+  still pick rectangles of a 16-pixel sheet: `uv`.) A `cross` is a plant: a
+  clump of three blades a sixth of a turn apart (`emitCross`, `PLANT_BLADES`),
+  each seen from both sides and in two parts, its upper part curling out to
+  one side (`PLANT_CURL` 0.11 of a block, from `PLANT_MID` 0.45 of the way
+  up), the clump turned its own way at each place in the world (a hash of the
+  world position: the mesher hands `tables.ox` / `oz`), a little off the middle
+  and 0.82 to 1 of its height — all inside the box its model gives. Lit as the
+  ground is, its normal leaning a little out from the clump, so no side of a
+  leaf is the dark one. (It was the two diagonals of its box, the same way
+  round everywhere: the user, 2026-12-07, "Plants and flowers need to be less
+  Minecraft like and more 3D-ish".)
 - **A fence joins its neighbours** (`connect`): its arms are worked out from
   the four blocks beside it — a full opaque cube, or anything that `joins` —
   by the mesher (`_read`, a block past the chunk's edge) and by the collision
@@ -505,7 +548,11 @@ it has a `support`, and nobody standing there.
 unless the player sneaks, which is how a torch goes on a door or a block
 against a chest. `toggle` swaps the block for another (and its `twin` with
 it, and every piece of a painting with it: `group`): a door, a gate, a
-curtain, and a painting's next picture. A gate's `away` is what it becomes
+curtain, and a painting's next picture. A curtain opens and shuts with every
+curtain joined to it — beside it in the same wall, along it and up and down,
+turned the same way and as it was, and beside those, of any colour
+(`_toggleJoinedCurtains`, at most `CURTAIN_RUN_MOST` 64; the user,
+2026-12-04). A gate's `away` is what it becomes
 when opened by someone in front of it: it swings away from whoever opens it.
 `use.sound` says what it sounds like, opened and shut: `door` and `gate` have
 sounds of their own (`door_open`, `gate_close` …: `_toggleSound`, which another
@@ -533,6 +580,7 @@ worked out from the four blocks beside it:
 | `side` | a bit for each side (its left, model −z; its right) with one of its own model the same way round | chairs (a row is a bench), shelves (brackets only at the ends) |
 | `sofa` | as `side` (a sofa turned across, which is the corner a row turns at, joins it too); or, as stairs do, a corner — one turned across it in front: an inner corner, its back running on along the side that one's back is on (`SOFA_INNER_L` / `_R`, + 1 when a row carries on past its open side); one behind: an outer corner, only a post where the backs meet (`SOFA_OUTER_L` / `_R`) — unless a straight row carries on past where the corner would be | sofas (arms only at the ends of a row) |
 | `table` | a bit for each side with another table, of any wood | tables: legs only at the outer corners |
+| `branch` | three bits for each of the six directions (`BRANCH_DIRS`): how thick its arm that way is — the thinner of the two branches, 0 for none; down into the ground under it; a thick one (`BRANCH_SOLID_R` 5 and up) also to a full cube beside or above it. 2¹⁸ codes, so its boxes are worked out when a code is first met and kept (`lazy`) | branches and logs (see *Trees of branches*) |
 
 **Doors and gates shut on whoever is in them** (`closes`): a body inside one
 when it shuts walks on out of it (`PlayerPhysics._shutOn`, `MobAI._shutOn`:
@@ -571,7 +619,7 @@ for half a second.
 
 `test/shapes.test.mjs` holds the definitions together — every block named by
 another exists, whatever toggles comes round again, halves know each other,
-every texture, item and recipe is there, 185 texture layers of 255 — and
+every texture, item and recipe is there, 218 texture layers of 255 — and
 checks what stops a body and that every model is drawn inside its own block.
 `npm run test:decor` uses them in the real game.
 
@@ -585,63 +633,369 @@ checks what stops a body and that every model is drawn inside its own block.
 
 ---
 
+## Trees of branches (`BlockShapes` 'branch', `StructurePlacer`, `GreedyMesher._emitTuft`)
+
+The log and the leaf cube are gone from trees (the user's ask, 2026-11-30:
+"a new kind of wood log element that creates a new kind of custom mesh that
+allows branches and custom leaves"). A tree is made of **branches**: a block
+of wood `r` sixteenths from its middle to its side — a twig (r 1, two
+sixteenths thick) … a trunk (r 7, fourteen) — which reaches out to the wood
+beside it in all six directions (connCode `branch`, above): its middle box runs
+through to the edge of its voxel along the axis it is joined on most, and
+every other arm is a box of its own, as thick as the thinner of the two
+branches it joins (`branchBoxes` — what stops a body and what the crosshair
+meets; it is drawn round, below). A thick branch (r ≥ 6) stops light and rain as a cube does; r 3
+and up stops a body (thick branches can be stood on); a twig is walked through
+and still picked (`pick` at least r 2).
+
+- **Round, and one piece of wood** (the user, 2026-12-02: "The trees and
+  leaves are blocky. They need to be smooth and round"; 2026-12-04: "trees
+  look like Link-n-logs"; 2026-12-06: "Logs need a new mesh system that is
+  not the 'pipe system' we currently have. It need to look natural and blend
+  smoothly"). Wood r 3 and up (`WOOD_R`) and the trunk squares of *Big logs*
+  are drawn as one surface round a skeleton (`workers/WoodMesher.js`, see
+  *The wood surface* below); twigs (r 1, 2) are still drawn as tubes
+  (`branchRound` → `tube` elements, `BlockModels.emitTube`), and the
+  surface reaches out to meet each at the face between them. What stops a body
+  and what the crosshair meets are still the boxes (`branchBoxes`);
+  BlockIcons draws the boxes round the round wood.
+- **The log is the trunk.** WOOD (6), SPRUCE_LOG (62) and BIRCH_LOG (64) are
+  r 7 branches, as are the new woods' logs (1100–1104), and trees' trunks are
+  made of them. A branch broken off is a piece of itself (the user: a thin
+  piece put down thick "makes no sense"): each of 1120–1183 drops the item of
+  its own name (`oak_branch_3`: an Oak Branch; Twig, Thin Branch, Branch,
+  Thick Branch, Bough, Heavy Bough), which puts down that same branch; r ≤ 4
+  make sticks by hand, r 5–6 planks. **A trunk gives its wood's block of
+  wood** (1190–1197, `OAK_WOOD` …: a full cube, bark round it and the rings
+  on its ends): it drops the log item (`wood_log`, `spruce_log` …, now named
+  "Oak Wood" …), whose `places` says it puts down that block (world.js
+  `_buildItemToBlock` pass 0; main.js's creative entries the same), so every
+  log already in an inventory or a chest is one. **In the worlds made before
+  trees were grown of branches** (worldGen 1 and 2) the logs already there —
+  their trees and their builds — are that block (world.js `OLD_LOGS`: each
+  chunk's palette swapped as it comes, `ChunkData.remapIds`), so they look as
+  they always did. A round trunk itself is in no inventory.
+- **Leaves are still blocks of leaves**, drawn round (`_emitLeaves`): a solid
+  mass (`leaves.png` and the rest, painted opaque) left out of the greedy
+  sweep (`_round`: leaves that grow sprigs), each face of it open to the air
+  drawn with its four corners pulled in or out by how many of the eight blocks
+  round each are leaves or solid (`LEAF_PULL`: a corner of the crown furthest,
+  an edge less, a flat face not at all; a hollow's corner out) and a normal of
+  its own at each corner — the same for every face sharing it, so the crown is
+  closed, rounded like a pebble, and a step in it a slope. **And bowed between
+  them**: the middle of an edge stands off the line between its corners on the
+  arc their normals make (`_leafBow`: half the chord × tan(θ/4), out where the
+  normals open out, in where the surface is hollow), worked out from the edge
+  alone, so the face beside it draws the same point; the middle of the face
+  stands out the same way, never past the face of its voxel. A face whose
+  edges and middle bow less than `LEAF_BEND` (0.08 of a block) is two
+  triangles; any other is a fan about its middle through its corners and the
+  middles of the edges that bow (4 to 8 triangles). So a block of leaves alone
+  is a ball (48 triangles, 0.50 to 0.52 from its middle), and a wall of a
+  crown, or a straight run of its edge, is as flat and cheap as a cube's face.
+  (Every edge bowing at 0.01 drew 23% more triangles in a forest than flat
+  faces; at 0.08, 15% — and the wood drawn with fewer sides above paid for it:
+  on two seeds the whole is within 1% of what it was before.) **Near the edge
+  of a crown a flat face is domed** (the user, 2026-12-04: "Leaves still look a
+  little blocky"): a corner whose eight blocks are a flat layer looks at the
+  ring of twelve round them on its layer, and for each that is open comes
+  down `LEAF_DOME` (0.3) / 12 into the crown, its normal leaning `LEAF_LEAN`
+  (0.9) / 12 out toward the open side: the edge of a crown rounds over two
+  blocks, not one, so a big crown is a dome rather than a box with bevelled
+  edges, while a face further in, or a sheet of leaves, stays flat. A crown's corner at
+  a chunk's corner reads the diagonal chunk (`hasRound`: the worker expands
+  them). And out of every face of one that meets the air the mesher
+  grows a **sprig** (`tufts`, `tuftTexture`; `_emitTuft`, after the greedy
+  sweep, with the model blocks: `hasModels` counts them): a card of the
+  sprig's cut-out picture standing a little off the face, larger than it,
+  turned and bent a different way for each block (a hash of the world
+  position — the chunk's origin comes in `extra.cx/cz`), each corner further
+  out or in, more so on top, so the edge of a crown is leaves, not the edge of
+  a cube. One card a face, seen from outside: two triangles. `needle`
+  (conifers) stands closer and smaller; a willow's undersides `hang` in two
+  crossed strands seen from both sides. A card is lit by its face's normal (a
+  side's turned a little up) and is in the leaves' run of texture layers, so it
+  sways with them. None grow inside a crown, against a branch or under water.
+  Each stands off its face as the face is drawn (moved with its corners).
+- **The trees** (`StructurePlacer` `BUILDERS`): `limb` lays a run of blocks
+  from one point to another, each beside the last (a step along whichever axis
+  is furthest behind — wood joins only across a face), thinning from r0 to r1;
+  `stem` a trunk; `bough` a limb out at an angle; where two meet the thicker
+  stays (`Shape.wood`). Leaves (`blob`, `disk`) never replace wood.
+  `test/shapes.test.mjs` grows every type a dozen times and checks its wood is
+  one piece from its root. Eight woods (`TREE_WOODS`), each a texture pair and a
+  sprig: oak, spruce, birch, jungle, acacia, dark oak, willow, cherry.
+- **Textures**: 32 × 32, `tools/gen_block_textures.py` — the new barks and cut
+  ends, three leaf masses, and a sprig a kind of leaves (`sprig()`: twigs out
+  from near the middle, leaves along and between them, nothing within a texel of
+  the border; `broad`, `needle`, `strand`, `blossom`). The family's definitions
+  are written by `tools/gen_decor.mjs` (`TREES`), which also patches the old log
+  and leaf blocks.
+- In far terrain a tree is still its trunk and a crown (`proxies`: everything
+  that is not leaves is the trunk).
+
+### The wood surface (`workers/WoodMesher.js`)
+
+The user, 2026-12-06: "Logs need a new mesh system that is not the 'pipe
+system' we currently have. It need to look natural and blend smoothly." The
+wood had been a tube a block (elbows at every turn, a staircase of blocks a
+coil, one pipe pushed into another where a bough left its trunk) and a square
+of trunk wood a log of its own, of 32-sided rings (*Big logs*, 12-05, "highly
+imperfect" the next day). Now the wood of a tree is a **skeleton**, and what
+is drawn is the surface of a distance field round it:
+
+- **Nodes**: one in the middle of every branch r ≥ `WOOD_R` (3), and one at
+  each level of a square of trunk wood (below), as wide as the square. Wood
+  beside wood is joined. A node with two joins and nothing else is pulled
+  toward the line through its neighbours (`SMOOTH_STEPS` 3 times,
+  `SMOOTH_PULL` 0.6 of the way, never more than `SMOOTH_MOST` 0.42 from its
+  block's middle): a limb laid as a staircase of blocks is a straight slanting
+  limb, an elbow a curve, a bough leaves its trunk at a slant. A limb lying on
+  the ground (nothing over it, wood beside it) rests on it (`LIE_SINK`).
+- **Pieces**: between two nodes a round cone (`CONE`), so a trunk thins
+  smoothly; a thick end with nothing beyond it, and wood alone, a cylinder cut
+  flat (`CYL`: its rings, the block's top texture); a level of a big log an
+  upright frustum (`FRUSTUM`), whose end that goes on into the next level is
+  open (`P_OPEN`: no disc inside the log). A trunk on the ground flares into
+  it (`ROOT_FLARE`); thick wood beside a full cube runs on into it.
+- **Limbs**: through a fork the straightest, thickest pair of joins goes on as
+  one limb, and the others begin limbs of their own. Within a limb the field is
+  the plain minimum of its pieces' distances; limbs are blended with a smooth
+  minimum (`BLEND` 0.12 blocks, counted to `TAIL` 6 of it; each cell looks
+  `REACH` 0.6 past a piece's box): a bough grows out of its trunk with a
+  fillet round its foot. (0.07 and 0.35 until 2026-12-07: the user found the
+  logs "still … wonky and artificial", and every join was a crease.)
+- **Ends in a crown are grown, not sawn**: a thick end (r 6 and up) with
+  leaves beside it ends rounded (a ball the width of the wood) where elsewhere
+  it is cut flat with its rings — a sawn plate inside every crown was a thing
+  made.
+- **The mesh**: surface nets on a grid of `GRID` (4) a block, set half a step
+  off the blocks. A vertex for each connected group of a little cell's inside
+  corners (`COMP`: corners that only meet across a diagonal are two pieces,
+  so a thin branch on a slant is not pinched), moved onto the surface by
+  `NEWTON_STEPS` (2) steps along the field's slope (worked out exactly with
+  the field: `_fieldGrad`, `_distG`), kept in its cell; a quad across each
+  grid edge the surface crosses, split along the diagonal that leaves no
+  triangle facing against its corners' normals (`_against`); the normal the
+  field's slope. The bark is wrapped round the nearest piece (u round it, a
+  block of bark to a block of girth; v the world's own coordinate along the
+  axis the piece mostly runs on — up, for a trunk — so the grain runs on
+  unbroken from piece to piece as the wood bends: taken from where each piece
+  began, it jumped where two met, a band round every trunk), the rings laid across a cut
+  end; where u or v comes round again a quad's corners are copied on.
+- **Fast enough** by working the field out only where the surface may be:
+  each cell has the list of pieces near it; its 64 points are worked out an
+  eighth at a time, an eighth far from the surface skipped (`OCT_FAR`), and
+  each eighth looks only at the pieces that can matter there (`OCT_KEEP`).
+- **The same in every chunk.** Each chunk draws the quads of the grid edges
+  that begin in its own columns, and reads the skeleton `MARGIN` (8) blocks
+  round it (the eight chunks round it come with every mesh job). Everything is
+  reckoned from the wood itself — a node as its block plus an offset — and the
+  pieces are taken in an order keyed by their place in the world, so two
+  chunks work out the same surface where they meet. In a blocky world an edit
+  in a chunk with wood re-meshes the chunks within 8 blocks of it
+  (`ChunkManager.woodIds`, `WOOD_EDIT_REACH`), not only those on its seam.
+
+**Big logs** (the user, 2026-12-05: "When logs are in a 2x2 - 5x5, the logs
+should mesh together to make it look like a singular log"). A square of trunk
+wood is one round log:
+
+- **Trunk wood** (`_log`, `_logR`): branches of r 6 and 7 (`LOG_MIN_R`: a
+  trunk thins from 7 to 6; a bough of 5 stays a bough), and full blocks with
+  the same bark and rings as a trunk's (the `<WOOD>_WOOD` blocks; told apart by
+  their textures, so a pack's woods join in).
+- **A square on its level** (`_logLevel`): the whole piece of one wood joined
+  to a cell on its level is exactly a square, 2 × 2 … 5 × 5 (`LOG_MOST`), read
+  up to 4 blocks past the cell, so every cell of it, in every chunk, finds the
+  same square — and the thinnest wood in it.
+- **… that is a log, not a floor** (`_logSquare`): the same square goes on up
+  or down for as many levels as it is wide, or 3 (`LOG_TALL`). A floor of
+  logs, or a 3 × 3 two high, stays blocks.
+- Each level is a node of the skeleton as wide as the square (n/2 less
+  (8 − r)/16 from its middle); a smaller square of its wood on it, or a branch,
+  is joined to it like any wood, so the log tapers into it.
+
+**Cost**: a dense forest about 6,700 triangles of wood a chunk and 10 ms of
+meshing (13.5 a chunk in all, where the tubes were about 4); a jungle of
+giants about 22,000 and 26–29 ms (about 33 in all, against 8). Meshing is in
+the workers, a few chunks at a time, so it is felt only as land coming in
+more slowly where there are trees. The 25 chunks round the pipeline
+bench's spawn (`npm run bench:pipeline`, trees among them) mesh in 6.7 ms a
+chunk blocky and 13.8 smooth, where they took about 2 and 9.7; the other
+meshing times in this file are from before the wood surface.
+
+`test/mesher.test.mjs` (*Wood*): 2 × 2, 3 × 3 and 5 × 5 logs round, closed,
+facing out, their tops discs and no end between their levels; a floor of logs
+and a 2 × 2 one high as blocks; a trunk thinning from r 7 to 6 with no end
+where it changes; a 3 × 3 under a 2 × 2; a branch on a 2 × 2; a log and a limb
+across a chunk's edge (each chunk draws its part, one closed surface); a limb
+lying on the ground; a tree of branches one closed surface, facing out, its
+vertices on the field's zero.
+
 ## Water (`engine/WaterSimulator.js`)
 
-Water is one of three things: a **source** (WATER: the sea, a lake, what a
-bucket puts down — it stays until it is taken), a **flow** of a level from 7
-beside its source to 1 at the end of its reach (WATER_7 … WATER_1), or a
-**fall**: water coming down from the block above (WATER_FALL). (It was one
-block, a full cube, that spread seven blocks and never went away.)
+Water is one of three kinds (the user, 2026-11-30: "more realistic and unique
+and not like Minecraft"). It used to be Minecraft's: any source block spread a
+diamond seven blocks across and stayed for ever, and two sources made a third.
 
-Every block that is not a source is only what its neighbours make it:
+| Kind | Blocks | What it is |
+|---|---|---|
+| **Body water** | WATER (5) | The sea, a lake, a river, as the world was made. Fed by the whole of its body: it never runs dry and takes in whatever runs into it. Nothing makes more of it — not a bucket, not two of it side by side |
+| **Fed water** | WATER_1 … WATER_7 (72–78), WATER_FALL (79) | Water running out of body water: a depth in eighths, or a fall. Only what its neighbours make it, so a stream that has run its course stands still and costs nothing |
+| **Loose water** | LOOSE_WATER_1 … _8 (1200–1207, `loose` 1 … 8) | Water nothing feeds — a bucketful, what a stream leaves when it is cut off: 1 … 8 eighths of it, and only that much. Drawn as water that deep is (`fluid` 1 … 7; the full one as standing water) |
 
-1. water above it → a fall;
-2. two sources beside it, on something that holds water → a source (a hole
-   dug in a lake fills; a pool two wide never runs dry);
-3. else the fullest water beside it that spreads, less one level. A source
-   always spreads; a flow or a fall only where the block under it holds water
-   up — water runs off an edge and down before it runs on;
-4. else nothing: it is, or becomes, air. That is how a stream goes when its
-   source is taken — level by level, in a couple of seconds.
+**Fed water**, for a block that is open, fed or loose (`_fed`):
+
+1. body or fed water above it → a fall;
+2. body water beside it → 7 (level with it: 7/8 is `WATER_SURFACE`);
+3. a 7 beside it, in a space on that level that is **closed** — at most
+   `BASIN_MOST` (512) blocks, with at most `BASIN_SPILLS` (4) edges it pours
+   over — and opens onto the body (its mouth: `_basin`) → 7. So a pit or a
+   channel dug from a lake or the sea fills to its level all the way, as water
+   finds its own level; open land, or the top of a ledge, is no such space;
+4. the foot of a fall beside it → `FOOT` (6);
+5. a stream beside it that runs this way → its depth less `LEVEL_LOSS` (2): a
+   stream runs toward the nearest way down within `SEEK` (4) blocks on its
+   level — every first step of a shortest way there (`_seek`) — and all ways
+   at once only with none in sight. So on level ground it is a sheet 7, 5, 3,
+   1, and down a hillside a stream;
+6. else it is cut off, and becomes **loose water, as much as it was** (a fall:
+   eight eighths where it fills a shaft — nothing open beside it — else two).
+
+A fed block runs on sideways only where it cannot go down. A 7 feeds only while
+it is fed itself (beside its body, or in a space that opens onto it): else a
+pond cut off would feed itself. Fed water reaching loose water takes it in,
+unless the loose water stands higher than the fed would.
+
+**Loose water** (`_loose`), a step at a time, from what it had when the step
+began (what came this step waits for the next):
+
+- **Down** first, as much as there is room for: over open air as a slug, up to
+  `FALL_MOST` (4) blocks a step; into body water it is the body's.
+- **Then sideways**, a unit at a time, to the lowest neighbour while it stands
+  two or more higher. An open block over a drop counts as a whole block lower,
+  so nearly all of it runs over an edge before any spreads on the level.
+  Fed water counts by its depth (a fall and body water as full); given water,
+  a fed block becomes loose with the sum, and is fed again once its feed is as
+  deep as that. Ties go round by place and step, so a puddle spreads evenly.
+- So a bucket on level ground is a puddle of films an eighth or two deep; four
+  in a pit of four fill it (7 or 8 eighths each: water a unit apart does not
+  move, and 7/8 is drawn as high as a full block); poured at the top of a
+  slope it ends at the bottom.
+- **Films dry.** Loose water `THIN` (2) eighths deep or less is kept in a list
+  (`_films`, up to 40,000) and loses an eighth every `DRY_SOIL` (20) seconds on
+  soil (`blend` over 12: grass, dirt, sand …) or `DRY_HARD` (60) on anything
+  else — not while it rains on the player (`raining`, set by world.js). A
+  night slept through dries them as far as it would have (`dryFor`).
+
+**Buckets** (world.js `bucket`, `pour`; `_lookAtWater` meets any water):
+
+- `scoop`: body water gives a block of itself (and fills in again as fed
+  water: the lake closes over the gap); a stream (fed, 3 eighths or more) gives
+  a bucketful and is none the less for it; loose water gives eight eighths, the
+  deepest first, from the block looked at (3 or more) and the loose water joined
+  to it on its level within three blocks — a puddle cannot be scooped.
+- `pour`: a block of loose water, eight eighths; into body or fed water it is
+  part of it; into loose water the block fills and the rest goes on top.
 
 - **By touch.** `WorldState.onEdit` tells of every block that changes where a
   chunk is; that block and the six round it are looked at on the next step
   (`WATER_STEP` 0.2 s, at most 800 a step), and whatever changes then is
   touched in turn. The sea as the world was made costs nothing until someone
-  digs beside it. A chunk that comes with flowing water in it (by its palette)
-  has it looked at again (`scanChunk`); a block beside land that is not loaded
-  waits.
+  digs beside it. A chunk that comes with fed or loose water in it (by its
+  palette) has it looked at again (`scanChunk`), and its films dry on; a block
+  beside land that is not loaded waits.
+- **The rivers of the generator stand still**: a step of a river is a fall
+  with a 7 on top beside the higher body, which these rules leave as it is
+  (`test/terrain.test.mjs`, "water holds").
+- **Saved worlds**: their sources are body water. Flows the old rules made are
+  worked out afresh as fed water when touched; what the new rules do not feed
+  becomes loose water, runs on and dries.
 - **It takes what it washes** (`wash`: torches, plants, fire, carpets) and goes
   round everything else.
-- **Drawn as one sheet** (`GreedyMesher._emitFluids`). A source with open air
-  over it stands a little lower than its block: `WATER_SURFACE` (0.875,
-  `BlockRegistry.js`; its top and the open part of its sides are let down in
-  the greedy pass, `SURF_BIT`). A flowing block's surface has a height at each
-  corner, worked out from the (up to four) blocks that meet there — the
-  source's height where a source touches the corner, full where a fall or
-  water under more water does, else the average of the flows there (a level
-  f at f/8) with open blocks counting as nothing — and all four work it out
-  alike: the surface slopes from the source down to nothing at the edge of
-  the flow, with no step. Corners at a chunk's corner read the diagonal chunks
-  (`extra.diagonals`, expanded before meshing only when the palette has a flow).
-- **It meets smooth ground along a curve.** Ground beside water comes down to
-  the bottom of its block at the water's edge, under the water's surface, and
-  the surface of standing water is drawn on over it as far as it stays under
-  (`SmoothMesher._emitShores`, see *Smooth Terrain*): no edge of water hangs in
-  the air beside the land.
-- **Buckets**: a bucket takes up the source looked at (the look goes through
-  water otherwise: `_lookAtWater`); a water bucket puts one down.
+- **Drawn as one sheet** (`GreedyMesher._emitFluids`). Standing water (body,
+  and a full block of loose) with open air over it stands a little lower than
+  its block: `WATER_SURFACE` (0.875, `BlockRegistry.js`; its top and the open
+  part of its sides are let down in the greedy pass, `SURF_BIT`). A flowing
+  block's surface has a height at each corner, worked out from the (up to
+  four) blocks that meet there — the standing water's height where standing
+  water touches the corner, full where a fall or water under more water does,
+  else the average of the depths there (f at f/8) with open blocks counting as
+  nothing — and all four work it out alike: the surface slopes with no step.
+  Corners at a chunk's corner read the diagonal chunks (`extra.diagonals`,
+  expanded before meshing only when the palette has a flow). **On a smooth
+  hillside a flow lies on the slope** (`_groundDrop`; the user, 2026-12-05:
+  "Water needs to adapt to mesh to avoid making water surface appear
+  floating at a slope"): a corner of its surface not held at standing water's
+  height comes down as far as the ground under it is cut away at that corner —
+  the corner every voxel round it draws, so every flow sharing it comes down
+  as far and the sheet stays whole. (Drawn on the bottom of its block, it hung
+  in the air over the cut-away ground.) A cube under it holds the corner up.
+  **And a stream running down a smooth hillside is one sheet on it**
+  (`_sheet`; the user, 2026-12-06, the same ask again). The simulator makes a
+  slope a stair: a flow on each level and, where the ground steps down, a flow
+  over a fall one block high. Drawn level by level, each fall stood a block
+  high over the ramp, a fin of water across the stream at every step. Now a
+  corner where the columns round it hold such water — a flow, or a flow over
+  one fall standing on smooth ground — at different levels, or a fall, is at
+  one height for every block that draws it, at whatever level: the ground
+  under the water there (the highest under each column's water, as the smooth
+  mesher draws it) and the depth round it (a column with a fall in it, at least
+  `SHEET_FALL_DEPTH`, 0.25). Its sides keep inside their own block where there
+  is water over or under it, and a side against ground that has water over it
+  is inside the sheet and not drawn. Standing water, a waterfall (falls over
+  falls) and a stream on one level are drawn as before.
+- **It does not change the shape of the ground.** Water is open ground to the
+  smooth shapes, as air is: the bed of a lake and its shore are as smooth as
+  dry land (the user, 2026-12-04, choosing "smooth, like on land"; from
+  2026-12-02 to then ground under and beside water was held to cubes, which
+  turned every lake bed into blocks). A shore comes down under the water's
+  surface, and the surface is carried on over it as far as the ground stays
+  under it (`SmoothMesher._emitShores`, see *Meshing*): the water meets the
+  shore along a curve, and no edge of the water's block hangs in the air over
+  ground sloping away under it.
 - **The player** is in water only under the surface of the block of it there,
-  so a thin flow is waded, not swum; any water breaks a fall.
+  so a thin flow or a puddle is waded, not swum; any water breaks a fall.
+  Swimming at the surface: see *Player physics*.
+- **Currents** (`waterCurrent`, the user, 2026-12-02: "more advanced,
+  realistic, and unique"). Running water carries what is in it: fed water
+  pushes down the slope of its surface — from each side, the difference of
+  levels, `CURRENT_PER_LEVEL` (0.42 m/s an eighth), at most `CURRENT_MOST`
+  (3.2); open air over nothing beside it counts as level 0 (it pours over the
+  edge that way) — and a fall pulls down (`FALL_PULL` 4.5). Standing water
+  (body, loose) pushes nothing. The player (`PlayerPhysics.current`, joined to
+  the walking target), the mobs (`MobAI._physics`) and things dropped
+  (`EntityManager._updateDrops`) all ride it. **Things dropped float**: up to
+  the surface, riding there, carried by a current and slowed by still water,
+  never into the bank.
+- **Rain collects** (`rainOn`; `_rainFill` in world.js). While it rains on the
+  player, `RAIN_TRIES` (8) columns within `RAIN_REACH` (20) blocks a second or
+  so are rained into: the block over a hollow — the open block over ground,
+  closed in on all four sides at its level (ground, a wall, water) — gathers an
+  eighth of loose water, and a puddle another eighth, up to `RAIN_MOST` (8).
+  Only the game whose player is nearest each column does it (`_mine`), and it
+  is made as any change to a block is (`_worldSet`: told to the others), so
+  two games' rain does not differ. After a storm the dips hold water, which
+  soaks away or dries.
+- **The climate dries it** (`dryRate`, set each tick from the climate at the
+  player): films dry `1 + 1.6 (temp − ½) + 0.9 (½ − humidity)` times as fast,
+  between 0.3 and 2.2: twice as fast in a desert, a third in the tundra.
+- **Heard** where it runs: streams and falls within `RUN_REACH` (12) blocks
+  (`_runningWater`, world.js) play the `stream` and `waterfall` loops.
 - **Every game works it out for itself.** What the water does is not told to
   the other games (`_tickWater` sets `_mpApplying`): they are told what started
-  it — a block dug, a bucket emptied — and run the same rules.
+  it — a block dug, a bucket emptied or filled — and run the same rules.
 
-`test/water.test.mjs`: a source's diamond, level by level; over an edge and
-down; draining; the two-source rule; a breached lake; what is washed away; the
-edge of the loaded land; and the mesh — one height at every corner where
-blocks meet. `__wwWaterRun(steps)` runs it on by hand (it stands still while
-the game is paused).
+`test/water.test.mjs`: a bucketful spreading into a puddle and soaking away
+(and not in rain); four buckets filling a pit; loose water running down a slope
+and falling fast; two buckets staying two buckets, and scooped back; a lake
+untouched, a channel dug from it filling to its level, a bucket from it, the
+channel dammed and kept; a spring's sheet on open land, a stream running to the
+nearest way down and on as loose water when stopped; over an edge and the foot
+of a fall; the generator's river step standing still; washing; the edge of the
+loaded land; a space too big to fill; and the mesh — one height at every
+corner where blocks meet. `__wwWaterRun(steps)` runs it on by hand (it stands
+still while the game is paused).
 
 ---
 
@@ -662,7 +1016,7 @@ host's game in one piece (`wset`), which does them and tells everyone.
 |---|---|
 | `fire` | Every half second or so: each block beside it that will burn (`flammable`) may catch — upward more readily than down — and becomes fire (a bomb is lit instead; its other half goes with a door). It goes out by water or rain, with nothing left under or beside it, or in the end by itself. At most `FIRE_MOST` (140) burn near one player; past that, what burns just goes. Standing in it hurts |
 | `sapling` | After about two minutes (`SAPLING_MEAN`), the tree the generator would build (`StructurePlacer.treeBlocks`), if its trunk has room |
-| `bomb` | `BOMB_FUSE` 3.2 s after it is lit (flint and steel, a torch, or fire): a ragged ball `BLAST_RADIUS` 3.4 across is gone — not water, not bedrock — chests spill, other bombs are lit with a short fuse, a quarter of the blocks are left lying, mobs and players near are hurt and thrown (`boom` tells every game, for the noise and its own player). The noise is the weather's own thunder, made as it happens |
+| `bomb` | `BOMB_FUSE` 3.2 s after it is lit (flint and steel, a torch, or fire): a ragged ball `BLAST_RADIUS` 3.4 across is gone — not water, not bedrock — chests spill, other bombs are lit with a short fuse, a quarter of the blocks are left lying, mobs and players near are hurt and thrown (`boom` tells every game, for the noise, the look and its own player). It is seen (`Explosions.js`; the user, 2026-12-05: "a special effect like smoke, fire, sparks"): a flash that lights the ground for a moment (`uBlast`), a fireball of puffs cooling from white to dull red, sparks flying and bouncing, embers drifting up, smoke rolling up and spreading, a ring of dust the colour of the ground, and the crater burning on for `BURN_TIME` (1.6 s) — cards from two fixed pools, glow added and smoke laid over, nothing allocated a blast; Graphics → Particles says how many. It is heard as `explosion` (made, like every sound), or the weather's thunder where a pack has none |
 | `campfire` | Heavy rain in the open puts it out |
 
 **Beds.** Lying in one (*Sitting and lying down*) makes it where dying brings
@@ -703,7 +1057,11 @@ flowers and mushrooms on the ground they grow on (`SMALL_PLANTS`: so much of
 that ground, in such a mix; more in a meadow, fewer in the snow), a hash of
 the seed and the place a column, thicker in patches. After the trees, only
 over ground the terrain left as it was. Not in a world of the old generator,
-nor a Flat world without decorations; far terrain does not show them.
+nor a Flat world without decorations; far terrain does not show them. A biome
+may have its own on a ground (`BIOME_PLANTS`, by its name: heather on the
+heath, wildflowers on the steppe and in the scrub, ferns in the cloud forest,
+ferns thick on the fern forest's moss, only dead bushes in the rocky desert) — only
+biomes of worldGen 4 do, so no older world's plants change.
 
 ### Adding a Block
 
@@ -756,7 +1114,7 @@ In a blocky world none of the code below runs: the worker builds no
 
 | Type | Blocks |
 |---|---|
-| `mesh` | GRASS, DIRT, STONE, SAND, GRAVEL, the three ores, SNOW, SANDSTONE, CLAY, SNOW_DIRT, GRANITE, DIORITE; ANDESITE, SLATE, LIMESTONE, COARSE_DIRT, PODZOL, MUD, MOSS, RED_SAND, RED_SANDSTONE, the terracottas, PACKED_ICE, DRY_GRASS, MYCELIUM |
+| `mesh` | GRASS, DIRT, STONE, SAND, GRAVEL, the three ores, SNOW, SANDSTONE, CLAY, SNOW_DIRT, GRANITE, DIORITE; ANDESITE, SLATE, LIMESTONE, COARSE_DIRT, PODZOL, MUD, MOSS, RED_SAND, RED_SANDSTONE, the terracottas, PACKED_ICE, DRY_GRASS, MYCELIUM; SALT, SCORIA, VOLCANIC_ASH; PEAT, LOESS, CHALK, BLACK_SAND, SHELL_SAND, RED_EARTH, TRAVERTINE, SULFUR_CRUST, SILT, LICHEN_STONE |
 | `solid` | AIR, WATER, LEAVES and the other leaves, ICE, GLASS (see-through/liquid); WOOD and the other logs, CACTUS, the mushroom blocks, BEDROCK; the interactables; all crafted building blocks; torches, lanterns and the lamp |
 
 Structures built from Mesh blocks (the house's stone frame) are smoothed too.
@@ -775,7 +1133,13 @@ each on random ground:
 
 1. **Inside its own block.** A voxel's top and bottom are heights in [0, 1] of
    the voxel: nothing of it is drawn, stood on or aimed at outside its cube.
-   No surface dips into the block under it or rises into the cell over it.
+   No surface rises into the cell over it. Two exceptions, both where the
+   ground is steep: a top comes down through the ground of its own column
+   under it to meet ground two or three blocks lower (see *Steep ground*: the
+   user, 2026-11-30, "Fix the sharp slopes and angles to be less blocky and
+   triangular (allow super steep slopes if that's what it requires)"), and on
+   a slope that climbs in x and in z at once the ground meets half way, half
+   a block over or under its block (*Half corners*).
 2. **It always shows.** Every open top off a slope reaches the top of its
    block somewhere, at a corner it shares with ground as high — except where
    every corner drops (a lone block, a ridge one wide): that is a low crest,
@@ -783,8 +1147,8 @@ each on random ground:
    subtle, but visible", the user's word of 2026-11-26, when a crest the full
    height of the block jolted out of the ground — and a two-by-two standing
    alone, a low mound `SMOOTH_KNOB` (0.35) high at its middle ("lower the 2x2
-   mounds too", the same day). Beside water on its level either keeps its
-   full height, to stand out of the water. A top on a slope is part of
+   mounds too", the same day). Beside water it is no different: put down in a
+   pond at its level, it is a swell under the water's surface. A top on a slope is part of
    the slope's plane and is never level. A block put down off a slope raises
    the middle of its column by at least 0.4 of a block (the least, at the
    outer corner of a group: its one raised corner at full height, the rest
@@ -813,18 +1177,87 @@ each on random ground:
    slope round it — up to `SMOOTH_EDIT_REACH` (15) blocks away, though in
    practice within the radius of the step it pairs with.
 
-What rule 1 costs: ground two or more above the ground beside it cannot slope
-down to it inside its own block, so the rest is a wall (a cliff, a pillar, the
-side of a hole two deep); where a corner has ground higher and lower round
-it — a slope that climbs in x and in z at once, as many mountainsides and sea
-cliffs do — the higher ground keeps the corner, and a triangle of wall shows on
-the lower side of every block: such a slope is a sawtooth. (Meeting half way at
-those corners was tried: every slope with a drop beside it, the side of a
-staircase, broke into tiles, and blocks put down there showed less.) And on a
-diagonal slope, whose step lines zigzag, two corners of every tooth are held
-at a whole level, so the plane keeps a ripple: about an eighth of a block on a
-slope of steps two wide on each axis, a twelfth at three; a slope of one-block
-steps on both axes (the sawtooth above) cannot lean at all.
+What rule 1 cost, before steep ground: ground two or more above the ground
+beside it could not slope down to it inside its own block, so the rest was a
+wall (a cliff, the side of a hole two deep); and where a corner has ground
+higher and lower round it at once — many mountainsides and sea cliffs — the
+higher ground kept the corner, and a triangle of wall showed on the lower side
+of every block: rows of little lit triangles on every steep face ("blocky and
+triangular"). Steep ground takes both away for steps of up to `SMOOTH_DEEP`
+(3) blocks; a taller cliff is a slope three high over a wall, and a pillar or a
+ridge one wide still stands on walls. On a diagonal slope, whose step lines
+zigzag, two corners of every tooth are held at a whole level, so the plane
+keeps a ripple: about an eighth of a block on a slope of steps two wide on each
+axis, a twelfth at three.
+
+**Steep ground** (`SmoothField.dip`, `SMOOTH_DEEP`). Where the tops of the
+columns round a corner are two or more apart (`_dipBase`: each column's top
+near the level, `_colSurface` — water counts as ground at its surface, a plant
+as nothing), every top there meets at one height H: the lowest of them within
+`SMOOTH_DEEP` (3) of the highest. Ground further down is no ground for this, so
+a cliff taller than that keeps its rounded edge over a wall, as it was. A top
+above H comes down to it through the ground under it — its corner is H − y,
+under its block — and the rest keep the edge rule's corner (a top under H,
+held at its own top, has a wall up to H). So a step of two or three blocks is
+one steep slope (two to one or three to one), and where three heights meet
+round a corner — the sawtooth of every mountainside — no triangle of wall
+shows.
+
+- **The same from every column, or not at all.** Only where each column above H
+  is Mesh down to under H, each column is open from its top up to the highest,
+  no Solid block is in reach, and water is met only as the lowest ground; then
+  every column round the corner finds the same tops and the same H (the reach
+  is reckoned from the highest, which every column sees). Not where a top above
+  H is **thin** (`_thin`: every corner of it at or under the bottom of its
+  block — a ridge or a pillar one wide, a lone block, the middle of three
+  heights all round), which would sink out of sight: those stand on walls as
+  they did. A bank comes down to the top of the water's block, never under it.
+- **Not at the inside corner of the edge of a level top** (three columns of it,
+  one lower): coming down there, it cut a notch two blocks into the top at every
+  inside corner of an edge that runs at a slant. A slanting edge is a row of
+  steep facets down to its outside corners.
+- **A top that would come down at one corner alone** (`_alone`: a ledge under
+  the rim of a top meets it there) comes down there at most a block under its
+  own block, and the lower ground has a wall up to that: down to a ledge two or
+  three under, the rim of every cliff was a row of teeth. (Not coming down at
+  all there brought the mountainsides' triangles back: theirs are a block deep.)
+- **The blocks it cuts.** The top's patch is the whole surface, drawn below its
+  block. The blocks of its column it passes through are *cut*: the collider
+  gives each of them the top's grid, shifted, as its own top
+  (`SmoothTerrain._build`, `shiftGrid(…, j)`); the mesher takes them out of the
+  greedy pass (`partial`, which also leaves them open to *What the camera
+  cannot see*) and draws, on each level, their side toward open ground from
+  their foot up to the top's edge, and toward other ground the wall of that
+  ground above their own surface (`SmoothMesher._emitCut`). Between two
+  columns the lower one draws the wall, on every level, clipped to it
+  (`_clippedStrip`), as a top does on its own level (`_emitWall`, now clipped
+  at the bottom of its level too). What the look meets in a cut block is the
+  top's block (`ownerAt`: +j; world.js climbs to it). (A half corner's block
+  under it is not cut: it is drawn as it was.)
+- **Its texture.** A steep patch that comes down under its block shows the
+  block's bottom texture (`_emitPatch`: earth under grass, rock under rock),
+  not its side, whose top edge — a grass block's fringe — would come round
+  again at every level and draw the slope as steps.
+- **Straight edges.** An edge ending at such a corner is straight on the lower
+  side of higher ground (`_higher`): both come down to the same height there,
+  and a shoulder, which bulges, would rise above the higher ground's straight
+  edge with nothing to close the gap.
+- **Not walked up.** The player's step-up refuses ground that keeps rising
+  faster than `STEEP_WALK` (1.6 a block) just past the step (*Player
+  physics*): a cliff wants a jump, smooth or not.
+- **… but looks like the ground it is.** For two days (2026-12-02 to 12-04)
+  natural ground steeper than the walk was drawn as rock in ledges, a shader
+  branch (`steepLook`); the user found it ugly ("Steep slopes textures look
+  ugly. Remove them.") and it is gone. What is left is *Its texture*, above:
+  a patch that comes down under its block shows the block's bottom texture.
+- **Drawn in its top's section.** A patch that comes down into the section
+  under its own is still drawn: one section more is drawn above the highest
+  reached (*What the camera cannot see*; the test allows `SMOOTH_DEEP − 1`).
+- Bottoms (ceilings) do not come down.
+- `test/smooth.test.mjs` section 9 builds steep ground (a plateau three high, a
+  cliff of five, a pillar, a bank over a pond) and checks it is a slope, closed,
+  met where it is drawn, owned by its top, and not walked up; the rules on
+  random ground let a top come down under its block only at such corners.
 
 **The model.** A deformed Mesh voxel is its unit cube cut from above by a
 smooth **top surface** and from below by a smooth **bottom surface**, both
@@ -848,9 +1281,15 @@ at one level:
   voxel comes down to the bottom of its block to meet it
 - `b > t` (a sheet with air above and below) → both meet at ½.
 
-"Filled" means neither air, a liquid nor a plant (`soft`): water is open
-ground, so a lake's bed smooths like dry land, and the ground runs on under a
-flower. Every height is 0, ½ or 1.
+"Filled" means neither air, a liquid nor a plant (`soft`): the ground runs on
+under a flower. Every height is 0, ½ or 1. **Water is open ground, as air
+is** (the user, 2026-12-04, asked how ground under water should look:
+"smooth, like on land"): it changes nothing of the shape, so the bed of a
+lake and its shore are shaped as dry ground is, and the mesher carries the
+water's surface on over a shore that comes down under it (*Meshing*). (From
+2026-12-02 to 12-04 water held a corner as a Solid block does, and ground
+under and beside it was a cube: the user had found the shore under the
+water's edge "turns mesh blocks into an actual block" the other way round.)
 
 **Edge curves.** Level between corners of one height. Between a dropped
 corner and a full one the edge rises across the block, as its own
@@ -904,10 +1343,10 @@ other, `down + up` apart, with the world's gentle radius R (`gentleRadius`):
   counts half a step less there (`_seek`: both corners beside the line just
   before are past the step too). Measured at the corner beyond, every
   diagonal slope leaned half a block wrong.
-- Nothing leans toward water (a shore stays level to its edge, which leaning
-  would sink under the water's surface) or up to a Solid block (a tree trunk,
-  a wall: the ground would dip toward every tree near the edge of a step).
-  Such corners stop a line (`SPAN_WET`, `SPAN_CUBE` in the packed span).
+- Nothing leans up to a Solid block (a tree trunk, a wall: the ground would
+  dip toward every tree near the edge of a step): such corners stop a line
+  (`SPAN_CUBE` in the packed span). Water is open ground to a slope, as air
+  is: a shore leans down under the water as any slope does.
 - A *tooth* — a voxel whose other three corners drop, the outer corner of a
   group — keeps at least half of its one raised corner (`TOOTH_LEAN`), so a
   block put down there still stands out; unless it is one of a row of teeth
@@ -952,15 +1391,10 @@ whose corners are half a block under it, rose a block and a half.) Because the
 rise is measured from the corners, a lone block in the air (corners at ½) is a
 lens a quarter thick each way, not a flat sheet.
 
-**A crest beside water** (a corner of it has water round it on its level:
-`SPAN_WET`) rises to the top of its block, as it used to — lower, it would be
-under the water's surface (`WATER_SURFACE`), and a lone block or a path of
-blocks put down in a pond would be drawn as if under the water. Decided for
-each side by its own two corners (`tall`), and for the crest's middle by all
-four (`tallC`); each arm of a crest runs from the middle's height to its
-side's (`crestAdd`: the larger of the arms' and the dome's), so a path from
-dry land into a pond is low on the land, full in the water, and one smooth
-ridge between.
+**Beside water a crest is no different** (until 2026-12-04 it rose to the top
+of its block there, to stand out of the water): a lone block or a path of
+blocks put down in a pond at its level is a low swell under the water's
+surface, as it would be under air.
 
 **Knobs.** A corner of level ground (`C_LEVEL`) whose eight neighbouring
 corners all drop (`C_DOWN`) is the middle of a two-by-two standing alone
@@ -968,9 +1402,9 @@ corners all drop (`C_DOWN`) is the middle of a two-by-two standing alone
 `SMOOTH_KNOB` (0.35) instead of 1, returned by the lean (`_computeLean`), and
 the four blocks round it are a low mound — each the product of its two edges
 up to the knob, scaled to it (`patchAt`, `s.knob`), those edges shoulders.
-(It was a full block's mound, while one wide was a quarter.) Not beside water
-or a Solid block (their corners are not `C_DOWN`), so an islet of two by two
-stands out of the water. A knob reads the columns round the two-by-two —
+(It was a full block's mound, while one wide was a quarter.) Not beside a
+Solid block (its corners are not `C_DOWN`); beside water, as anywhere, so an
+islet of two by two at the water's level is a mound under its surface. A knob reads the columns round the two-by-two —
 two blocks from the far side of it — so on level ground a block put down
 there reshapes the far blocks of a two-by-two too. Three by three is not a
 knob: a top with a level middle at full height, rounded at its edges.
@@ -1022,6 +1456,15 @@ side between the two edge curves. `meshGroup(…, smooth)` takes
   faces and strips take over). Nothing in the shape rules therefore has to
   make two columns agree for the mesh to be closed: they agree where the
   ground is a sheet, and where they do not, the gap is drawn.
+  **Ceilings the same, upside down** (`_emitWall(…, flip)`): a voxel with air
+  under it draws whatever of the column beside hangs below its bottom edge,
+  down to the bottom of its level. A ceiling that climbs a block a block in x
+  and in z at once — a tunnel running up a diagonal — meets the ceilings
+  beside it half way (*Half corners*), while a block held up by the one under
+  it keeps its corner: a sliver of that block's side shows under the ceiling
+  beside it. Until 2026-12-01 nothing drew it, and every such cave roof had
+  holes to see the sky and the land through (the user: "openings in the
+  ceiling allowing me to x-ray").
 - **Strips end exactly where their two lines cross** (`_strip`): a strip is
   drawn only where its upper line is above its lower one, and a stretch where
   they cross ends in a point on both, so it leaves no crack and nothing pokes
@@ -1035,19 +1478,19 @@ side between the two edge curves. `meshGroup(…, smooth)` takes
   wall, drawn as above.
 - **Transparent faces are never drawn against Mesh voxels.** Drawing water faces
   there would double-tint the sea floor wherever voxels are partially filled.
-- **Water on a shore** (`_emitShores`). Ground beside water comes down to the
-  bottom of its block at the water's edge (water is open ground to it), under
-  the water's surface (`WATER_SURFACE`). So the water's surface is drawn on
-  over the ground, at its height, wherever the ground is under it: each
-  triangle of the ground's top cut to where it is lower than the water, into
-  the transparent mesh, twice like all water. The shoreline is where the ground
-  comes up out of the water — a curve across the block, the same in both
-  blocks either side of a seam — and the edge of the water's own block, which
-  hung in the air over the ground sloping away under it, is covered. Only
-  standing water open to the sky, on the voxel's level, beside it or at a
-  corner; and only on the part of the voxel nearer that water than any dry
-  open ground beside it, so it does not run on over ground dropping into a
-  dry hole.
+- **Water on the shore** (`_emitShores`, through the context's `shore` into
+  the transparent sink). Ground beside standing water comes down under its
+  surface (water is open ground), so the water's surface is carried on over
+  the ground of the shore wherever the ground is under it — each triangle of
+  the voxel's top grid cut to where the ground is under `WATER_SURFACE` —
+  only for water open to the sky whose surface is as high as standing water's
+  — standing water, or a flow seven eighths deep (the 7 on top of every step a
+  river comes down, and a stream level with the water it runs out of: the user,
+  2026-12-06, "Water should be allowed to flow over terrain that is lower than
+  the surface of water") — on the level of the top or one it comes down to, and only on the part of the voxel nearer that water than any
+  dry open ground beside it (so it does not run on to ground that drops away
+  somewhere dry). The shoreline is a curve, the same in both voxels either
+  side of a seam. In the transparent mesh twice, like all water.
 - **Smooth shading:** each patch vertex carries the surface normal there (the
   `normals` attribute), and the chunk shader lights every pixel from the
   interpolated normal (see *Lighting*). Neighbours compute the same normal along
@@ -1129,6 +1572,14 @@ point of its top surface under the box footprint is above the box bottom (exact,
 by clipping each triangle to the footprint, allocation-free). Every shape is
 inside its own voxel, so no voxel is cut to another's surface.
 
+It is asked only as far as needed (`cellBlocks`, `gridExceeds`): each shape
+keeps the highest and lowest its top and bottom go (`tHi`, `tLo`, `bHi`,
+`bLo`), which settle most tests at once — the voxels round a body's feet are
+wholly under it or wholly over its bottom — and otherwise a grid cell none of
+whose corners passes the line is skipped and the first triangle over it ends
+the search. The answer is exactly the clipped one (`test/smooth.test.mjs`
+compares the two on 7,000 boxes over rough ground).
+
 Shapes and what they are worked out from are cached **chunk by chunk**, and a
 change drops only the chunk it happened in and the eight round it
 (`WorldState.changeLog` — the chunk of each of the last 256 changes, with
@@ -1153,7 +1604,7 @@ part of a slope to whatever is behind. The block looked at glows (see *The block
 
 ## Chunk Data (`ChunkData.js`)
 
-Each chunk column is 16×448×16 voxels (`CHUNK_VOLUME = 114,688`).
+Each chunk column is 16×640×16 voxels (`CHUNK_VOLUME = 163,840`).
 
 **Voxel index formula:**
 ```js
@@ -1252,6 +1703,17 @@ nothing — its callback gets `{ type: 'cancelled' }`.
 
 **Important:** Transferable buffers sent **to** workers for meshing are copies — `WorldState` retains ownership. Only geometry output buffers are transferred back (zero-copy).
 
+**Snapshot buffers come back** (`takeBuffer`, a reply's `recycle`). A mesh or
+light job's nine snapshots were nine fresh ArrayBuffers of 50–110 KB, garbage
+as soon as the worker had expanded them — and allocating one is ten times the
+cost of the copy into it (25 µs against 2.3 for a typical chunk). The worker
+now hands the buffers its snapshots came in back with its reply, the pool
+keeps them by size (a power of two, 96 of each at most), and
+`ChunkData.snapshot(take)` copies the next snapshot into one. About nine in
+ten are reused while terrain streams in (`__wwDebug().recycledBuffers`);
+copying for the workers went from 7% of the main thread to 1.4%, flying at
+render distance 16.
+
 ---
 
 ## Chunk Manager (`ChunkManager.js`)
@@ -1266,6 +1728,16 @@ square, which hid the corners the player could otherwise see down a diagonal;
 the chunk fog is shaped to match the square (see *Scene Setup*). The player's
 chunk is `floor(x / 16)` (a `| 0` truncation put the sliver x ∈ (−1, 0) in
 chunk 0). Jobs are still ordered by Euclidean distance, nearest first.
+
+**One ring more is loaded than is drawn** (`LOAD_MARGIN`, 1; the user,
+2026-12-06: "Something is causing a massive CPU spike every so often", worst
+at a long render distance). The chunks at the edge of the render distance were
+meshed with nothing beyond them, so each time the player crossed into another
+chunk the whole edge row was meshed again with its new neighbours — at render
+distance 16, 33 chunks meshed twice for every 33 new ones, in one burst. Now
+the ring past the edge is generated but not meshed or drawn
+(`onChunkHide`: its mesh goes, its voxels stay), so every drawn chunk is
+meshed once, with all its neighbours there. It costs that ring's voxels.
 
 ### Residency set caching
 
@@ -1546,7 +2018,7 @@ from forest through taiga to snow, or cross from desert into grassland.
 | `workers/Caves.js` | Tunnels, noodles, caverns, underground valleys, shafts, ravines |
 | `workers/StructurePlacer.js` | Trees, cacti, huge mushrooms, boulders, houses |
 | `workers/legacy/` | The generator from before this one, frozen, for worlds made with it (below) |
-| `data/biomes/*.json` | 28 biomes |
+| `data/biomes/*.json` | 52 biomes and a variant of each, 104 files (`slot`: each one's place; `since`: the version that brought it; `variantOf`: the biome it is a variant of) |
 | `data/terrain/geology.json` | World-wide materials: deep stone, rock blobs, ores, cave densities |
 | `engine/Climate.js` | The climate at the player, for weather — from the same geography |
 
@@ -1557,16 +2029,62 @@ from does. `test/terrain.test.mjs` checks determinism, seams and more.
 
 ### Which generator a world uses (`worldGen`)
 
-New worlds are stamped `"worldGen": 2` (`WORLD_GEN` in `server/server.js`,
-matching `TerrainGenerator.WORLD_GEN`). A world with no value predates this
-generator and keeps using the one it was made with —
+New worlds are stamped `"worldGen": 7` (`WORLD_GEN` in `server/server.js`,
+matching `TerrainGenerator.WORLD_GEN`). A world keeps the generator it was made
+with, so unexplored land still matches what the player already has, with no
+seam: one with no value predates the overhaul and uses
 `workers/legacy/LegacyTerrainGenerator.js` with its structure placer and a
-frozen copy of the biomes of that time (`legacyBiomes.js`) — so unexplored land
-still matches what the player already has, with no seam. `worldWorker` picks by
-the `worldGen` sent in `init`; `Climate` does the same. **Do not change what the
-legacy generator produces**: `test/terrain.test.mjs` pins it to a hash of its
-output. To change terrain for existing worlds, bump `WORLD_GEN` and keep the
-current generator as the next legacy one.
+frozen copy of the biomes of that time (`legacyBiomes.js`); one stamped 2 uses
+`workers/legacy/v2/` — Geography, TerrainGenerator, Caves, StructurePlacer and
+Biomes as they were on 2026-11-30, before rivers came down from the hills and
+trees were grown of branches. `worldWorker` picks by the `worldGen` sent in
+`init`; `Climate` and the spawn search in `world.js` do the same. **Do not
+change what a legacy generator produces**: `test/terrain.test.mjs` pins both to
+a hash of their output. They share the data, and stay the same because blocks
+are looked up by name and a biome's structure types they do not know are
+skipped — so add new types to a biome's `structures`, never change an old
+one's frequency. (Old worlds' leaves do look new — the blocks are the same
+ids — and their logs are the woods' blocks of wood: see *Trees of branches*.) To change terrain for existing worlds, bump `WORLD_GEN` and keep
+the current generator as the next legacy one.
+
+**Worlds of 3, 4 and 5 are made by the same code; they differ in their biomes**
+(5 also in its lakes' floors and its mountains: *Lakes*, *Mountains*, which go
+by the `BiomeSet`'s `worldGen` — Geography's `lakeBowls` and `tall`)
+(and in rivers running into standing water: see *Rivers*, which goes by the
+`BiomeSet`'s `worldGen` too)
+(`Biomes.js` `biomesOf`; the user's ask of 2026-12-01: take out the mushroom
+fields — "copying Minecraft directly and is not permitted" — and add ten
+biomes). A biome JSON may say which version brought it (`"since": 4`): an
+older world goes on without it, so its land is what it was always going to be.
+And a biome's place in the list seeds its patches and its bands
+(`TerrainGenerator._compile`, `biomeIndex`), so every biome of ours says where
+it goes (`"slot"`: the order the files happened to be read in, which differs
+from one system to another, no longer decides it). The slot of a biome taken
+out stays, empty — `RETIRED_<slot>`, which no column can choose — so the ones
+after it keep theirs: MUSHROOM_FIELDS was slot 12, and worlds of 2 and 3 are
+the same chunk for chunk except where its land was (a mushroom island is now
+whatever was next best there). A pack's biome without a slot goes after ours.
+`BiomeSet(defs, worldGen)` and `TerrainGenerator(…, flat, worldGen)` apply it,
+`biomesOf(defs, 2)` is handed to the frozen v2, and `worldWorker`, `Climate`
+and the spawn search pass the world's version. Without one a `BiomeSet` has
+every biome (the tools). **`test/terrain.test.mjs` pins worldGen 3 to a hash
+too**: change what the current generator makes for 4 and you must freeze a
+copy of it for 3 first, as v2 was. A new biome takes the next slot and
+`since` the version it comes with (and bump `WORLD_GEN`). **worldGen 4 is
+pinned to a hash as well**, since 5 came (2026-12-05), **and worldGen 5**,
+since 6 came (2026-12-06), **and worldGen 6**, since 7 came (2026-12-07).
+
+**Worlds of 6** are 5's but for their rivers and lakes, which come from a
+drainage network (*Rivers and lakes of worldGen 6*, below); Geography makes
+it only for a `BiomeSet` of worldGen 6 on (`_hy`), and a house's roof there
+is the block of oak wood (below), so worlds of 5 are as they were.
+
+**Worlds of 7** (2026-12-07; `Geography.wide`, for a `BiomeSet` of worldGen 7
+on) are 6's with gentler, fewer mountains (*Mountains*, `WIDE`), biomes
+`BIOME_SCALE` (3.2) times as wide (*Biomes*), and banks that hold water up a
+block higher than it (*Rivers and lakes of worldGen 6*). Their `RegionBuffers`
+work out the corners of the ring round a chunk too (`corners`), which the
+banks read, so one column is still the chunk's value bit for bit.
 
 ### Flat worlds (`engine/FlatWorld.js`, New World → World Type)
 
@@ -1640,6 +2158,42 @@ low and well inland; lone massifs sit elsewhere. Height is a broad massif plus
 ridged noise (1/640), kept to slopes smooth terrain can draw — past a rise of
 ~1.5 per block it breaks up into spikes, so cliffs are left to the features
 meant to have them. The very highest peaks ease toward `MAX_HEIGHT` (292).
+**In worlds of worldGen 5** (`tall`; the user, 2026-12-05: "Up the height
+limit so we can have even bigger mountains") the world is 640 high and the
+mountains are taller and broader (`TALL`: wider belts, ridges at 1/1000 and up
+to 265 high on a massif of 80), easing above `PEAK_SOFT_TALL` (380) toward
+`MAX_HEIGHT_TALL` (470) — broader so their slopes stay ones smooth terrain can
+draw. Worlds of 4 and before keep `LOW`, under the old 319 top. **A tall
+mountain is no higher than `MTN_SLOPE` (2.5) a block of how far it stands in
+from the edge of its belt or massif** (`_shape`: the field's margin over its
+gradient — `rn` and the massif noise, `A.rn`, `A.iz`, against the mountain's
+share of the height, `A.hm`). Now and then the range noise runs ten times as
+steeply as it usually does and a belt is fifty blocks across, not hundreds: at
+full height its ridges were a wall 270 blocks high, 25 to the block (seed
+4242, about 1728, 1771), which the far terrain drew as a curtain of vertical
+streaks. The estimate swings deep inside a range, so it only caps: a range of
+the usual width is untouched. Even so the tall mountains are steeper than
+worldGen 4's — on three seeds 15% of mountain ground rises more than 3 a
+block, against 5.6% — since their ridges are twice as tall on belts a quarter
+wider; a ramp held to a length in blocks (tried, 2026-12-06) took that to 9%
+but lowered the typical mountain by a third, and its distance estimate made
+slopes of its own.
+
+**In worlds of worldGen 7** (`WIDE`; the user, 2026-12-07: "The mountains
+are more like walls instead of giant hills. There are also way too many of
+them. They should be common, but not by an absurd amount") a mountain is a
+giant hill: ranges further apart (the range noise at 1/5600, belts a narrower
+band of it, `belt` 0.06, only where the land is rugged), fewer lone massifs
+(`isoEdge` 0.42), more of the height a broad dome (`massif` 125) and less of
+it ridges (`ridges` 150), which are longer (1/1900), fewer (`oct` 3) and
+softer (`gain` 0.38, crests raised to `ridgePow` 1.15), rising from the foot
+of the range at no more than `slopeCap` (0.8) a block of how far it stands in.
+Where the land is too worn or too near the sea for a range, the range is
+narrower, down to nothing — it tapers out (its belt's width `bw` and a
+massif's threshold `ie` go with the land) — where before its height was
+multiplied down over the eighty blocks in which the erosion changes, which
+made a wall of the end of every range. On three seeds 8–13% of high ground is
+steeper than 1.5 to 1, against 27–40% in worldGen 6.
 
 **Hills and detail**: 3-octave hills (1/700), local relief (1/170) and micro
 detail (1/30), all scaled by erosion and kept low in the fine octaves — each
@@ -1658,24 +2212,146 @@ wide beaches and a sandy shelf.
 **Fjords**: in cold, rugged country the coast is raised and cut by U-shaped
 channels 24–32 blocks below sea level, fading inland into dry glacial valleys.
 
-**Rivers**: along the zero lines of two noises — rivers (every ~1000 blocks)
-and finer creeks in lower, wetter country. The water sits just below sea level,
-so rivers meet the sea and each other; the valley's width follows the land
-(broad floodplains in worn lowland, gorges in rugged ground, canyons in dry
-plateau country). On high ground (above ~110–160) the valley stays but runs
-dry — that is where a river rises. Distance to a centre line is `|R| / |∇R|`.
+**Rivers** (worldGen 3; the user's ask of 2026-11-30: "rivers that start
+uphill and go down, rivers that make small caves into mountains", and the
+river that cuts into the ground "rare and meet specific requirements"): along
+the zero lines of two noises — rivers (every ~1000 blocks) and finer creeks in
+wetter country; distance to a centre line is `|R| / |∇R|`. Both have the one
+water level at any place, so where they cross they join:
+
+- **The level follows the land down.** It is the land's broad lie (`rs` in
+  `_raw`: the continent, the high ground, hills and the foot of the mountains,
+  without the local relief, mesas or ridges) `RIVER_MARGIN` (4) under it,
+  brought down to the sea's toward the coast (`RIVER_TO_SEA`: a block per 18
+  inland, so rivers reach the sea at sea level ~40 blocks in) and in swamps, and
+  taken in steps of `RIVER_STEP` (2) up from the sea's (`riverLevel`). A
+  channel is carved under the level; the ground beside the water is held up
+  to it (`BANK_BAND`, and in `_finish` any dry column is raised to the highest
+  water beside it — a step down a slope can be steeper than a bank was made
+  for); a valley opens over it as far as the land stands higher. **Only on
+  land**: where a river's line runs on out to sea, the sea floor beside it is
+  left as it is (the water there is the sea's, and a river standing higher
+  falls into it), and inside a lake the lake's ground is the lake's. (Held up
+  everywhere, it stood two lines of land up out of the sea along every river
+  that reached the coast: about 2% of the deep sea. `test/terrain.test.mjs`
+  holds the new generator to the frozen one's sea, sample for sample.)
+  **And over ground under the sea, or low ground near it that is under the
+  river's level** (below `min(level + 0.5, SEA_LEVEL + 6)`), the river is at
+  the sea's level: a fjord is cut below the sea hundreds of blocks inland,
+  where a river's level stands well above it, and rivers ran across fjords on
+  their own level as ridges of water with falls down both sides. Now a river
+  falls into the inlet where the land drops away (a test scans the fjord on
+  seed 2026 where they were). Rivers fade
+  where their level is high (above ~115–150) and in dry country — a channel
+  carved less deep runs dry: that is where a river rises.
+- **Where the level steps down the water falls.** A column whose water has
+  water beside it standing higher (`fall`, from `_finish`) holds a fall
+  (WATER_FALL) up to that level with a flow (WATER_7) on top: exactly what the
+  water simulator leaves there. Steps of two or more matter: a flow over a fall,
+  unlike one over standing water, never becomes standing water (simulator rule
+  2), so nothing it does spreads. Lakes stand on a step too (their level is a
+  `riverLevel`) and keep further from rivers. A column with water of another
+  level beside it does not freeze (`calm`): a fall onto ice would run on.
+- **Through high ground in a cave.** Where the land stands `TUNNEL_DEPTH` (14,
+  ± noise) over the water — a mountain, a mesa, a sea cliff — the land is left
+  as it is and the river goes through it in a hollow (`tunTop`, `tunLo`,
+  `tunWater` per column; `TUNNEL_SIDE` 2 wider than the water each side, its
+  ceiling an arch 3–6 over the bank level), level or stepping down inside, and
+  out of a cave mouth where the land falls away. Caves keep below its bed for
+  three blocks round (`caveCap`). A river that rises inside one starts in a cave.
+- **Cutting to the sea is rare.** Only in gorge country (`gorge`, its own noise,
+  ~4% of the land, away from the mountains) and dry plateau country (`pl × dry`)
+  does the level go to the sea's, with the old wide valley — a canyon — and
+  waterfalls where a river comes down into it.
+- **Into standing water it is that water** (worldGen 4 on; `STILL_EDGE`, `B.lr`:
+  the ground before any river cut it). Where a river at the sea's level runs
+  into a swamp's pools or out into the sea, a column of it whose ground was
+  under that water anyway — and, by a noise, one whose ground was up to
+  `STILL_EDGE` (2) over it — takes the pool's or the sea's category, and so its
+  biome and its bed: the river's sand gives way to the pool's mud or the sea's
+  floor a little ahead of it, raggedly. (It ran on across a pool as a stripe of
+  river sand: the user, 2026-12-01.) Lakes need nothing of the kind: their
+  shore ring dams a river off. `Geography.stillRivers` is off for a `BiomeSet`
+  of worldGen 3 or less (`BiomeSet.worldGen`), so older worlds are as they were.
+
+`test/terrain.test.mjs` finds a river stepping down and one in a cave, and
+checks that no source block is beside air and that the water simulator, run
+over every block of water, changes nothing.
 
 **Lakes** are placed one per cell for three sizes (ponds, lakes, large lakes;
 cells 144 / 416 / 1408 blocks), their centres kept in from the cell edge so two
 of a size never touch, and a smaller one dropped where a bigger one reaches.
 Each has one flat water level, taken from the land around it (just under the
 lowest point of its rim), so lakes can sit high above the sea. A lake is
-rejected in the sea, on a river, on ground too uneven, or where it would be a
-pit in a hill. Inside the shore every column is under the level; a flat shore
+rejected in the sea, on or near a river (its centre four river widths
+off, its rim three), on ground too uneven, or where it would be a pit in a
+hill; its level is on a river's step (`riverLevel`). Inside the shore every column is under the level; a flat shore
 ring 3 blocks wide is held at the level (it gets the biome's lakebed cover,
 `COL_SHORE`); beyond it the land slopes down to the shore at 0.8 per block, so
 the lake lies in a basin. The shore wobbles on noise scaled to the lake. The
-water is always enclosed — a valley running past becomes a dam.
+water is always enclosed — a valley running past becomes a dam. **In worlds
+of worldGen 5 a lake's floor only goes down toward its middle** (`lakeBowls`,
+`_lakeFloor`; the user, 2026-12-05: lakes "go up and down … They should only
+go straight or down. Never up in any way"): the floor is the bowl alone, by q,
+how far out toward the shore a column is — and since the shore wobbles and a
+bay behind a narrow neck has a middle of its own, each lake walks its water
+once outward from its middle (`_lakeFloorGrid`, breadth first) and a column's
+q is at least that of the shallowest neighbour one step further in. From any
+column there is a way in through the water on which the floor never rises
+(`test/terrain.test.mjs`; worlds of 4 keep theirs, which rise here and there).
+
+**Rivers and lakes of worldGen 6** (`workers/Hydrology.js`; the user,
+2026-12-06: "Lakes should always start from one large body of water (either
+from a high place or at the same level) to another body of water (a low place
+or same level as). Lakes in current worlds keep moving up and down through the
+same stream over and over again"). The rivers above follow the zero lines of a
+noise, which knows nothing of the land: their water stood at the land's lie
+wherever they went, so one stream climbed and fell, and two could flow away
+from one place. In worlds of 6 the water runs downhill:
+
+- **The network.** The land's broad lie (`rs`, with half the mountains'
+  ridges, so rivers keep to the valleys between them) is read on a lattice, a
+  node every `HYDRO_STEP` (64) blocks, and each node drains to the neighbour
+  it falls to most steeply, of eight. A node lower than all of them is a pit
+  and fills, as a flood does — the lowest of what is round it first — until it
+  can run on toward the sea; the nodes under that height round it are a
+  **lake**, spilling at its outlet over the saddle into the land beyond. Two
+  hollows that spill into each other fill as one lake; a flood past
+  `FLOOD_MOST` nodes has no outlet and keeps its water. So every drop goes
+  down to the sea, through lakes on the way, and never up.
+- **Rivers.** A node carries the rain of all the land that drains through it
+  (by how wet the climate is), counted to `QMOST`; from `Q0` a river runs,
+  wider the more (`hydroWidth`, up to 8.5), and where it begins there is a
+  spring, a pool. A river's level at a node is the land's lie under the margin,
+  on a step (`riverLevel`), and never lower than downstream — the node it runs
+  to, or the lake or sea it runs into — so along a river the water only goes
+  down, a step at a time, with falls between, as before. A lake stands a block
+  or two under its outlet, on a step too.
+- **Drawn** (Geography: `_hydroRivers`, `_hydroLake`) a stretch at a time
+  from node to node, the column's place moved about by a noise (`HYDRO_WARP`
+  26 blocks) so rivers meander and shores wind and the lattice does not show;
+  carved, banked, through high ground in a cave, and down to the sea's level in
+  gorge and dry plateau country (`cut`) as the rivers above are. A lake's
+  basin is the land's lie across its nodes, smoothed, at least a block and a
+  half deep, with a flat shore at its level and the land rising round it.
+  Lakes of the network replace the lakes placed by cell.
+- **Banks a block over the water** (worldGen 7; the user, 2026-12-07: "Water
+  needs to adapt to mesh to avoid making water surface appear floating over a
+  slope. Water should be allowed to flow over terrain that is lower than the
+  surface of water"). A bank held only level with its water is, in a smooth
+  world, a low crest that comes down to the water's edge on one side and to
+  the lower ground on the other — under the water's surface (7/8 of a block),
+  which then hung in the air over it. So in `_finish` a dry column between
+  water and land lower than it, or beside a river's step (water at two levels
+  round it, `_lv9`: the 3 × 3 round it), stands a block over the highest water
+  beside it: a fall is in a little gorge, and a pool on a hillside has a rim.
+- Everything is a pure function of the seed and the node, worked out when first
+  asked and kept (`NODES_MOST`). Far terrain shows the rivers up to a step of
+  `HYDRO_SEGS_STEP` (32) and the lakes to `HYDRO_LAKES_STEP` (128).
+
+`test/terrain.test.mjs` splits every river's water into runs of one level and
+finds none that dips (higher water on both sides) but where it meets a lake or
+the sea — where a world of 5 has them.
 
 **Climate**: temperature and humidity (3-octave fbm at 1/5200 and 1/4400, on
 their own warp), humidity leaning against temperature (hot country is drier).
@@ -1683,7 +2359,8 @@ Temperature cools above `LAPSE_START` (96) at `LAPSE_RATE` (0.0038/block): the
 snow line is near y 190 in a temperate climate and y 150 in a cool one.
 
 **Water**: a column below sea level holds sea water up to 64; a lake column up
-to the lake's level; anything else is dry. `wetFloor` records the lowest top
+to the lake's level; a river's channel up to the river's (and a fall over it
+where the river steps down beside it); anything else is dry. `wetFloor` records the lowest top
 among a column's side neighbours that hold water, which caves stay below.
 
 ### Biomes (`workers/Biomes.js`, `data/biomes/*.json`)
@@ -1700,6 +2377,16 @@ biome bounded by "hotter than a, drier than b" came out as a straight-sided
 polygon. The selection therefore reads climate a little way off (a two-scale
 warp of ~45 blocks) and jitters the plateau value, which winds every border.
 The terrain itself uses the unwarped values.
+
+**Bigger in worldGen 7** (the user, 2026-12-07: "Biomes need to be much bigger
+than how the game currently generates it. Some of the biomes are way too
+small"): the climate's fields, its warp, the weirdness rare biomes need, the
+patches of variants and the wander of every border are `BIOME_SCALE` (3.2)
+times as wide; and a biome is chosen by the broad lie of the land and its
+slope (`A.el`), not by every hill — on hilly plains every hilltop over y 112
+had been a patch of meadow. A straight walk on three seeds met a biome's edge
+every 56–72 blocks in worldGen 6; a biome's patch is now 730–970 blocks across
+where it was about 270.
 
 ```json
 {
@@ -1744,7 +2431,10 @@ The terrain itself uses the unwarped values.
 | `topDepth` | How deep the top block goes on flat ground (dunes, snowfields) |
 | `structures` | Plants and buildings and their frequency per block (see below) |
 | `ores` | Extra ores for the chunk's commonest biome, on top of the geology's |
-| `weather` | `precipitation` multiplier and weather-type weights (see *Weather*) |
+| `weather` | `precipitation` multiplier and weather-type weights (see *Weather*): `dusty`, `ashy`, `misty` |
+| `slot` | Its fixed place in the list (see *Which generator a world uses*): ours are 0–104, 12 empty (38–52 worldGen 5's, 53–104 the variants) |
+| `variantOf` | A variant: the base biome whose land it takes patches of (see *Variants*) |
+| `since` | The generator version that brought it; an older world goes without it |
 
 Old-style definitions (`surfaceBlock`, `subsurfaceBlock`, `stoneBlock`,
 `deepBlock`) still load; their height fields are ignored. A pack with no biome
@@ -1759,10 +2449,48 @@ to a similar block (`blockIdOf`) — never to AIR, which would punch holes.
 | land, cold | TAIGA (spruce, podzol), SNOWY_TAIGA, SNOWY_PLAINS, TUNDRA (coarse dirt, gravel, boulders), COLD_HIGHLANDS |
 | land, warm | SAVANNA (dry grass, acacias), JUNGLE (giant 2×2 trees), SWAMP (mud, pools, swamp oaks), DESERT (dunes, cacti), BADLANDS (red sand, terracotta mesas), WARM_HIGHLANDS |
 | land, high | STONY_PEAKS, SNOWY_PEAKS |
-| land, rare | MUSHROOM_FIELDS (islands in weird seas; mycelium, huge mushrooms) |
 | beach | BEACH, SNOWY_BEACH, STONY_SHORE |
 | river | RIVER, FROZEN_RIVER |
 | ocean | OCEAN, DEEP_OCEAN, WARM_OCEAN, FROZEN_OCEAN |
+| **worldGen 5** (`since` 5, slots 38–52; carved out the same way) | PRAIRIE (warm, half-dry tallgrass: grass and dry grass, wildflowers, lavender, few trees), PEAT_BOG (cold and wet lowland: MOSS over PEAT, mud, cottongrass, stunted `bog_spruce`), LOESS_HILLS (warm, dry uplands of LOESS under grass, scrub; dusty), CHALK_DOWNS (mild rolling grassland on CHALK, flowers, a few oaks), OUTBACK (hot and dry: RED_EARTH, spinifex, `termite_mound`s, acacias; dusty), GEYSER_BASIN (rare — weirdness 1.3 to 1.6: TRAVERTINE, SULFUR_CRUST, `sinter_cone`s; misty), LAVENDER_HILLS (warm uplands on limestone, purple with lavender, olive trees), MARSH (mild, wet lowland: grass over SILT, mud, reeds), KARST (hot, wet: `limestone_spire`s under jungle and cloud trees), FELL (cold high ground: LICHEN_STONE, moss, gravel, tors), BLACK_SAND_BEACH (beach, weirdness 1.1 and up: BLACK_SAND, scoria), PALM_COAST (beach, hot and wet: sand and SHELL_SAND, `palm_tree`s), SHELL_SHALLOWS (ocean, warm and shallow: a SHELL_SAND bed), ESTUARY (river, where a wet country's rivers reach the sea: SILT, mud, reeds), PINE_BARRENS (sandy soil under tall, bare-trunked `pine_tree`s) |
+| **worldGen 4** (`since` 4; each carved out of the others' climate with `priority`) | STEPPE (cool, dry grassland: dry grass, wildflowers), COLD_DESERT (cold and dry: gravel, sand, granite tors), ROCKY_DESERT (hot, dry high ground: a stony pavement of coarse dirt, gravel, red sand and sandstone), SALT_FLATS (the hottest, driest, flattest lowland: SALT over clay; `priority` 2), SCRUBLAND (warm, half dry: dry grass and limestone, olive trees and bushes), FERN_FOREST (cool and wet, a temperate rainforest: `tree_fern`s among a few tall jungle and dark oak trees, moss thick with ferns; misty), HEATHLAND (cool, wet uplands: heather, podzol, bog, granite, tors; misty), CLOUD_FOREST (warm, wet high ground: moss, ferns, `cloud_tree`; misty), VOLCANIC_FIELDS (rare — weirdness 1.6 and over: VOLCANIC_ASH and SCORIA; ash falls), TIDAL_FLATS (a beach of mud and sand on mild, wet coasts) |
+
+**Variants** (worldGen 5; the user, 2026-12-05: "add variations of all the
+existing biomes"). Every biome has one (`"variantOf": "<BASE>"`, slots 53–104,
+`since` 5): its base's land in patches some hundreds of blocks across, made of
+other ground and grown with other things — PAINTED_HILLS (badlands in pale
+bands), PEBBLE_BEACH, BLOSSOM_BIRCHWOOD (cherries among the birches),
+SCREE_HIGHLANDS, ABYSSAL_PLAIN, MOSSGROWN_WOOD, DUNE_SEA, FOREST_GLADES (the
+trees thinned, flowers), FROZEN_SHELF, GLACIAL_STREAM, FIG_GROVES, TOR_MEADOW,
+SHOALS, HEDGEROW_PLAINS (bushes in lines, more houses), REEDY_RIVER, THORNVELD,
+FROZEN_SHINGLE, GLACIER_PEAKS, DRIFT_FIELDS, HOARFROST_FOREST, GRANITE_PEAKS,
+DARK_SHORE, FEN, TAIGA_CLEARINGS, LICHEN_TUNDRA, RED_ROCK_HIGHLANDS, LAGOON,
+FEATHER_STEPPE, STONE_WASTES, RED_WASTES, SALT_PANS, OLIVE_GROVES, FERN_GULLY,
+MOORLAND, ELFIN_FOREST, ASHFALL_PLAINS, SALT_MARSH; and of the fifteen:
+PRAIRIE_GROVES, BOG_WOODS, LOESS_GULLIES, WHITE_DOWNS, GIBBER_PLAINS,
+SULFUR_FLATS, LAVENDER_GROVES, WET_MEADOW, KARST_PINNACLES, FELL_SCREE,
+BLACK_SHINGLE, PALM_DUNES, SANDBARS, MUD_ESTUARY, SANDY_PINELANDS. A variant
+is never a candidate itself: `BiomeSet.select` picks the base by the climate,
+then the variant where Geography's variant noise (`_vary`, `sel.variant`, −1 …
+1) is over `VARIANT_EDGE` (0.3) — about a quarter of the base's land; with
+several variants of one base, the band over the edge is shared out. The noise
+is worked out only for a `BiomeSet` with variants (`hasVariants`), so worlds
+of 3 and 4 are as they were. A variant's plants are its own in `BIOME_PLANTS`
+if it has any there, else its base's. Its JSON is its base's with what differs
+(no `select`, `require` or `priority`).
+
+MUSHROOM_FIELDS was taken out on 2026-12-01 (a copy of another game's biome);
+its slot, 12, is empty. Its blocks (MYCELIUM, the mushroom blocks) are still
+blocks — saved land has them — and huge mushrooms still grow in DENSE_FOREST
+and SWAMP. An AUTUMN_FOREST stood in slot 33 for a day (2026-12-01; the user: "Minecraft technically already has
+that", and seasons are to come): FERN_FOREST took its place, its slot and its
+climate, in worlds of 4 too.
+
+On four seeds the new ones take 5.1% (steppe), 4.5% (fern forest), 3.9%
+(heath), 3.4% (scrub), 2.4% (rocky desert), 1.3% (cloud forest, volcanic
+fields), 0.7% (cold desert) and 0.6% (salt flats) of the land, and tidal
+flats 15% of the beaches — taken mostly from taiga, plains, the deserts and
+the tundra.
 
 Snow, ice and bare rock are not biomes: snow lies wherever the cooled
 temperature is below 0.14 (packed ice builds up under it below −0.12 on gentle
@@ -1819,7 +2547,8 @@ segment that cannot carve is skipped without touching its voxels. Nothing is
 carved above `cap`: under water a 2-block floor stays, and beside water caves
 stay below the neighbouring water's bed (`wetFloor`), so no cave or ravine ever
 opens next to standing water — `test/terrain.test.mjs` checks water in lake,
-river, coast, swamp and fjord country across seams.
+river, coast, swamp and fjord country across seams. Under and beside a river in
+a cave, caves keep three blocks under its bed (`caveCap`).
 
 Every cave wall is drawn (nothing culls geometry underground), so caves set
 most of a chunk's triangles: around spawn 5.0k smooth triangles per chunk, 1.8k
@@ -1883,24 +2612,40 @@ gets two blocks of dirt put back so the trunk does not hang.
 
 | Type | Description |
 |---|---|
-| `oak_tree` | 4–6 trunk, round crown |
-| `large_oak_tree` | 7–10 trunk, big blob crown and low branches |
-| `birch_tree` | Birch log, tall narrow crown |
-| `spruce_tree` | 7–12 trunk, ringed cone of spruce leaves |
-| `acacia_tree` | Leaning trunk, wide flat canopy |
-| `jungle_tree` | 9–13 trunk, or a 15–20 giant with a 2×2 trunk; leafy tufts down the trunk |
-| `swamp_tree` | Wide crown with hanging strands |
+| `oak_tree` | A 4–6 trunk thinning upward, three or four limbs and a leader, a crown of clumps round their tips |
+| `large_oak_tree` | A thick 6–8 trunk, four or five heavy limbs that fork, a crown a dozen across |
+| `birch_tree` | Slender and 7–10 tall, short twigs with small clumps up its upper half, a narrow crown |
+| `spruce_tree` | A trunk tapering to a point, whorls of level branches, needles round them in a cone of wide and narrow rings |
+| `acacia_tree` | Forked low into two or three leaning limbs, each under a flat, wide canopy |
+| `jungle_tree` | 9–13 tall, or a 14–19 giant on a 2×2 trunk with buttress roots; limbs under a broad canopy, leafy twigs down the trunk |
+| `swamp_tree` | A willow: stout trunk, arching limbs, a wide low crown, leaves hanging in strands (`hang` sprigs) |
+| `dark_oak_tree` | A short trunk two blocks across under a heavy crown (dense forest) |
+| `cherry_tree` | A short trunk forking into wide, rising limbs under clumps of pink blossom (meadow, birch forest) |
 | `cactus` | 1–3 tall, on sand |
 | `huge_mushroom` | Red dome or brown flat cap |
 | `boulder` | Mossy stone or andesite, half sunk |
-| `house` | Stone-framed plank house with glass windows and a gabled roof (up from the eaves on the long walls to a ridge along the middle — it was built the other way up, a trough), 7×9 |
+| `olive_tree` | Short, thick and leaning, forked low into crooked limbs under an open crown of OLIVE_LEAVES; acacia's grey wood (scrubland) |
+| `scrub_bush` | A low round bush of olive leaves about a twig |
+| `tree_fern` | A slender dark trunk (dark oak, r 3) 3–6 high, and at its top six to eight long fronds of FERN_FRONDS arching out and down |
+| `cloud_tree` | Jungle wood, 5–8 high, crooked, limbs low and wide under clumps, leaves trailing from them in strands |
+| `sandstone_boulder`, `scoria_boulder` | A rock of sandstone or red sandstone; of scoria or andesite |
+| `tor` | Two or three rounded blocks of granite piled up, each smaller (heath, cold desert) |
+| `palm_tree` | A slender jungle-wood trunk leaning and curving up 6–9, a crown of long fronds (PALM_FRONDS) arching out and drooping (palm coast) |
+| `pine_tree` | 10–14 tall and straight, bare most of the way, a few short limbs under flat clumps of needles at the top (pine barrens) |
+| `bog_spruce` | A stunted spruce, 3–6 high, thin, with ragged whorls (peat bog) |
+| `termite_mound` | A tower of red earth 2–5 high, thick at its foot, ragged at its top (outback) |
+| `sinter_cone` | A low, broad mound of travertine, sulfur yellow round its vent (geyser basin) |
+| `limestone_spire` | A karst tower of limestone 6–14 high, steep and ragged, leaves on its top (karst) |
+| `house` | Stone-framed plank house with glass windows and a gabled roof (up from the eaves on the long walls to a ridge along the middle — it was built the other way up, a trough), 7×9. The roof is blocks of oak wood (`OAK_WOOD`, `b.ROOF`) in worlds of worldGen 6 on; before, WOOD, which since trees were grown of branches is a round trunk piece (the user, 2026-12-06: "Houses need to use the new wood blocks for the roofs instead of the logs") |
 
 Biome JSON written for the old placer says `tree`; it means `oak_tree`.
 
 ### Adding a structure type
 
 1. Write a builder `(rng, b) => Shape` in `BUILDERS` (see the others; `b` holds
-   block ids by name) and keep its reach within `VEG_REACH` (5) of the root.
+   block ids by name; a tree's wood by `b.WOOD_OF[wood][r]` and leaves by
+   `b.LEAVES_OF[wood]`, see *Trees of branches*) and keep its reach within
+   `VEG_REACH` (6) of the root.
 2. Add a row to `TYPES` with the ground it grows on and its steepest slope.
 3. Give it a `frequency` in some biome's `structures`.
 
@@ -1914,9 +2659,9 @@ Groups adjacent same-block visible faces into rectangles, outputting one quad pe
 
 For each of the 6 face directions:
 1. Sweep through each perpendicular slice. Slice counts and mask sizes differ by axis:
-   - ±X: 16 slices, each mask is 448×16 (Y×Z)
-   - ±Y: 448 slices, each mask is 16×16 (Z×X)
-   - ±Z: 16 slices, each mask is 16×448 (X×Y)
+   - ±X: 16 slices, each mask is 640×16 (Y×Z)
+   - ±Y: 640 slices, each mask is 16×16 (Z×X)
+   - ±Z: 16 slices, each mask is 16×640 (X×Y)
 2. Build an integer mask: `mask[u][v] = blockId` if the face is visible, else `0`.
 3. Walk the mask greedily: expand each non-zero run in `v`, then `u`, marking cells consumed.
 4. Emit one quad per rectangle.
@@ -1928,7 +2673,7 @@ Only 4 horizontal neighbors are needed (`±X`, `±Z`) — no vertical chunk boun
 
 `meshGroup(voxels, neighbors, faceDefIndices, yRange)` sweeps only the local-Y
 band that contains blocks. A face can only exist on a solid voxel, so sweeping
-the empty sky above the terrain can never produce geometry — and in a 448-tall
+the empty sky above the terrain can never produce geometry — and in a 640-tall
 column that is most of it. `ChunkData` tracks the extent as
 `minFilledY` / `maxFilledY` and ships it in `snapshot()`. Measured saving on
 realistic terrain: **39–46%** of total mesh time.
@@ -2043,6 +2788,10 @@ glow in the fourth byte. The shader does the face shading; under the noon sun it
 comes out as it always was: top 1.00, +Z 0.77, +X 0.70, and −X / −Z / bottom
 0.54.
 
+Leaves that grow sprigs (`tufts`) are left out of the sweep (`_round`) and drawn
+after it, with the model blocks, as a rounded mass with its sprigs
+(`_emitLeaves`, `_emitTuft`; see *Trees of branches*).
+
 Model blocks are skipped by the mask fill and drawn by `BlockModels.js` after the
 sweep, from `engine/BlockShapes.js` (see *Blocks that are not cubes*): a few boxes
 or planes each, inside the voxel. Flowing water is skipped too, and drawn by
@@ -2105,11 +2854,11 @@ The browser's Gamepad API, standard layout (Xbox, PlayStation, Switch Pro).
 | Controller | In play | In a menu |
 |---|---|---|
 | Left stick | Move, as far as it is pushed; click it to sprint | Move the focus ring |
-| Right stick | Look | |
-| D-pad | Left / right: hotbar | Move the focus ring; left / right change a slider or a list |
+| Right stick | Look | Scroll the page (the manual, a settings section: `data-padscroll`) |
+| D-pad | Left / right: hotbar | Move the focus ring; left / right change a setting's value |
 | A / B | Jump (go up) / sneak (go down) | Choose / back |
 | RT / LT | Mine and attack / place, use, eat, draw a bow | |
-| LB / RB | Previous / next hotbar slot | Previous / next settings section, or Character tab (LT / RT turn the figure there) |
+| LB / RB | Previous / next hotbar slot | Previous / next settings section, manual page, or Character tab (LT / RT turn the figure there) |
 | Y / X | Inventory / crafting | Y closes the inventory; X on a slot takes half |
 | Right stick, pressed | Change the view | |
 | View | A screenshot | |
@@ -2134,6 +2883,17 @@ The browser's Gamepad API, standard layout (Xbox, PlayStation, Switch Pro).
   press what it landed on. The inventory rebuilds its slots on every change, so the ring is
   put back on the same slot by its `data-slot-*`; a carried item rides on the
   slot the ring is on.
+- **A settings row is one stop** (`.settingsRow`, on the Settings screen and the
+  Players panel; *Rows* in `gamepad.js`): the ring goes row to row, never onto
+  the switch, slider or buttons inside one (`focusables` leaves them out). Left
+  and right change the row's value — a slider a step, a choice the next one, a
+  switch off or on — and A turns a switch, moves a choice on (round to the
+  first) or presses the row's button; a row that only has a button lets left
+  and right move the ring on. On the Settings screen B from a row goes back to
+  its section's tab, and from the tabs closes the screen; the ring on a tab
+  opens that section, and A (or right) goes in. (Before, the ring stopped on
+  every segment button and switch of a row, and up and down went wherever
+  the nearest control happened to be.)
 - **No pointer lock.** The game normally plays only while the pointer is
   locked to it, and a page may take the pointer only in answer to a click or a
   key — which a controller button is not. So while the controller is the
@@ -2248,15 +3008,30 @@ derived ones exist so retuning one value cannot silently change something else.
   where they "landed", hung, and fell the rest. Now the last clear place
   along the axis is found by halving (`CONTACT_ITERS` 12), and the player
   comes to rest touching what stopped them — walls, floors and ceilings.
+  The halving stops once it is within `CONTACT_EPS` (0.0001) of what is in
+  the way, and a player already that close — standing on the ground, leaning
+  on a wall — is found to be with one test (`_moveAxis`; `_snapDown` the
+  same). A frame on the ground used to halve its way through 28 collision
+  tests, most of them against smooth ground's triangles, to find the place
+  the player already stood; it is 7 (`test/physics.test.mjs` holds it to 8).
 - **Two allowances for a jump**, a tenth of a second each: the ground still
   counts just after it is walked off (`COYOTE`), and a jump asked for just
   before landing is made on landing (`JUMP_BUFFER`).
 - **Crouching** (`input.sneak` with feet on the ground; `crouching`): 1.8
   blocks a second whatever else is held, and a step that would leave nothing
   under the feet within `CROUCH_DROP_*` is not taken, so the player can stand
-  out over an edge to build. `world.js` brings the eyes down 0.3 (`_eyeY`,
-  which is what is looked, aimed and drawn from) and footsteps go quiet. The
-  box is as tall as ever, and the body does not bend yet.
+  out over an edge to build. The box is `LOW_HEIGHT` (1.4) high, and
+  `world.js` brings the eyes down `CROUCH_EYES` (0.35; `_eyeY`, which is what
+  is looked, aimed and drawn from, and never above the box) and footsteps go
+  quiet. It stands up again only where there is room.
+- **The box is 0.5 wide** (`PLAYER_WIDTH`, `PLAYER_HALF_W`; it was 0.6) **and
+  squeezes through** (the user, 2026-12-07: "Collision detection needs to be a
+  bit more generous and let the player squeeze through tight spaces"):
+  walking into a gap too low to stand in — a passage a block and a half high —
+  tucks the player down to `LOW_HEIGHT` and on through it (`_squeezeInto`,
+  `squeezed`), and they stand up as soon as there is room. A gap one block
+  wide between the rounded walls of a smooth cave no longer catches the
+  shoulders.
 - **Blocks that are not cubes** stop the player with their own boxes
   (`reg.shapes`); stairs and slabs are stepped onto, ladders climbed
   (`climbing`), fences not jumped — see *Blocks that are not cubes*.
@@ -2274,6 +3049,12 @@ derived ones exist so retuning one value cannot silently change something else.
   the reciprocal).
 - **A jump is 1.25 blocks** (`JUMP_HEIGHT`: onto a block with a little to
   spare, and not over a fence, 1.5). It was 1.7.
+- **Steep ground is jumped, not walked** (`STEEP_WALK` 1.6, `STEEP_LOOK` 0.3;
+  smooth worlds, not in water). A step-up is refused when the ground just past
+  it, `STEEP_LOOK` further on, rises faster than `STEEP_WALK` a block: a slope
+  of steep ground (*Smooth Terrain*) is two or three to one, and step after
+  step would be walked up as fast as level ground. A stair or a slab is level
+  beyond its step, and a hillside rises less.
 - **`JUMP_VEL` is derived from `JUMP_HEIGHT`**, not hardcoded. Raising `GRAVITY`
   shortens the arc without changing what the player can climb onto.
 - **Fall damage constants are derived from `GRAVITY`** for the same reason: a
@@ -2291,7 +3072,25 @@ derived ones exist so retuning one value cannot silently change something else.
   `WATER_SINK_SPEED` at `WATER_DRAG`, so entering water bleeds off a fall over
   about a second. The previous `max(vel + g·dt, terminal)` snapped a -40 m/s
   fall to -3 in a single frame. `WATER_SWIM_ACCEL` / `WATER_SWIM_SPEED` are
-  layered on top while jump is held.
+  layered on top while jump is held. Running water carries the player
+  (`current`, from `WaterSimulator.waterCurrent`; a fall pulls them down).
+- **At the surface the player floats** (the user, 2026-12-02: holding jump
+  "should just keep the player's head above surface instead of splashing
+  repeatedly"). `surface` is the top of the water over them (NaN deeper than
+  `SURFACE_LOOK`, 4). Holding jump within `FLOAT_TAKE` (1.2) of the float depth,
+  a spring (`FLOAT_SPRING`) holds the feet `FLOAT_DEPTH` (1.52) under the
+  surface — the eyes, 1.6 up, at the waterline, bobbing `FLOAT_BOB`; the
+  water's drag is left out meanwhile, or the float sits low — so they
+  stay in the water and never bob out (which was a splash a bob). The ways
+  out: **a tap of jump** (a press, not a hold) while floating within
+  `FLOAT_REACH`, a leap of `WATER_LEAP` (1.85) — high enough to land on a bank
+  at the water's level — or, standing on the bottom in water too shallow to
+  float, an ordinary jump; and **swimming into a bank** (`_climbOut`) whose top
+  is within `WATER_CLIMB` (1.85) of the feet and not deep under the surface:
+  thrown up just over it, and on as they come up. A leap or a climb is spared
+  the water's drag for `LEAP_TIME` (0.3 s). (Before, a bank at the water's
+  level was 0.625 over the highest the feet came, and the step-up is 0.6: no
+  way out.)
 - **A long frame is taken in steps** (`MAX_MOVE`, `_substeps`). Collision
   tests the box where a move ends, not the way there, and a move that would
   end inside something is refused whole. At ten frames a second a long fall
@@ -2340,6 +3139,15 @@ derived ones exist so retuning one value cannot silently change something else.
   be view depth, which also changed with where the camera pointed: a turn of
   the head fogged or unfogged the same hillside. Weather fog (`weatherFog`) is
   separate and physical.
+
+  **What the land fades into is the sky behind it** (`skyColorFor`, in
+  `ATMOS_GLSL`, which the sky dome draws with too): the horizon's colour
+  rising to the zenith's in the pretty sky (`uSkyGrad`, set by
+  `Sky.setMode`; `uSkyZenith`), the horizon's in the simple one; and as far
+  as the weather's fog hides it, the fog's own colour (`applyFog`, the mobs'
+  `mobFog`). It faded into the horizon's colour alone: a mountain far off and
+  high in the view — worldGen 5's stand to 470 — showed as a pale shape against
+  a deeper sky.
 
   Fog — not the far plane — is what limits how far the player can see.
 - **`camera.far` is a fixed `CAMERA_FAR` (4096)**, set once at camera creation
@@ -2420,13 +3228,39 @@ float). It repeats every 1024 blocks, so anything read with it must too.
 A frame's main-thread cost is mostly draw submission — about 35 µs per draw on
 a low-power laptop CPU — so the chunk path keeps draws few and each one light:
 
+- **The opaque chunks are drawn directly** (`_drawChunksDirect`, 2026-11-29),
+  not by Three.js. On the discrete GPU the desktop app runs on, nothing else
+  held a frame up: about 60% of the main thread at render distance 16 was
+  Three.js's bookkeeping round each chunk draw — walking the scene to find the
+  mesh, sorting it, its material, program and uniform lists, comparing vertex
+  arrays, composing matrices nobody reads. Every chunk runs one program with
+  one set of shared state and differs only in its vertices, two light
+  textures and `uChunk`; so straight after Three.js has drawn the opaque
+  primer (its `onAfterRender` — the program in use, every shared uniform and
+  sampler set), the chunks in view are drawn in one run, nearest first: per
+  chunk its vertex array, its light textures (through Three.js's own
+  binding cache, `state.bindTexture`, so that stays right), `uChunk` and
+  the draw. The light samplers' texture units are the ones Three.js gave the
+  primer (`map.uLight.cache[0]`); a chunk's vertex array is made again if the
+  program changes (Eye Adaptation draws into another target). An opaque
+  chunk's buffers are made by `_buildDirectGeometry` and handed to Three.js
+  for the shadow pass as `GLBufferAttribute`s — one copy on the GPU — and its
+  mesh hangs in `opaqueGroup`, shown only for the shadow pass (or with the
+  direct path switched off: `window.__wwDirectChunks(false)`). Frames are
+  the same pixel for pixel either way; the main thread at render distance 16
+  went from 4.8 to 2.3 ms a frame (60 Hz, discrete GPU). Water and ice are
+  still Three.js's: few, and sorted with everything blended.
+
 - **Culling by box, per pass** (`_cullChunks`). A chunk column's geometry runs
   from cave floors to peaks, so its bounding sphere is ~100 blocks across and
   Three.js's sphere test let through most chunks beside and behind the camera
   and far outside the shadow box. Chunk meshes have `frustumCulled = false` and
   are shown or hidden against their real box (`_chunkBox`, 1 block of margin for
   swaying leaves) — for the shadow camera (`ShadowMapper.onCull`), then the view.
-  At render distance 10 that took the view from 331 draws to 209.
+  At render distance 10 that took the view from 331 draws to 209. The whole
+  box is tested first (out of view, neither its drawn sections nor its water
+  can be), by `_boxInView` — Frustum.intersectsBox written out over the six
+  planes as plain numbers: it runs for every chunk on every pass.
 - **Only what the camera could see.** Half the triangles of a frame and more
   were cave walls nobody could see; they are left out, a range of indices a
   chunk. See *What the camera cannot see* below.
@@ -3035,6 +3869,51 @@ the shape of smooth terrain.
 
 ---
 
+### The camera in the water (`UNDER_GLSL` in `AtmosGLSL.js`, `Underwater.js`)
+
+The user, 2026-12-02: "a camera effect when underwater … and a cool effect
+when the camera is overlapping with the water surface so the underwater
+effect is on the bottom of the surface and the normal effect is on the top".
+
+- **A lens.** The camera has a lens `UNDER_LENS` (0.3 block) in front of it.
+  A line of sight is seen from under the water where it crosses that lens
+  below the water's surface over the camera (`underDepth`: the surface less
+  the camera's height, `uUnder.x`), so with the eyes at the waterline —
+  floating holds them there (*Player physics*) — the bottom of the screen is
+  under the water and the top over it, split along a straight line. (It had
+  small waves running along it; the user, 2026-12-04: "we don't need the wave
+  affect since the water surface is all I need".)
+- **The water veils what is seen through it**, in every shader that draws a
+  surface (`underFog`: the chunks' `applyFog`, far terrain, the sky, the mobs):
+  the red taken out first, then the water's colour (`uUnderColor`: the sky
+  light there × the daylight, darker the deeper, world.js
+  `_updateUnderwater`) by how far the line runs through water — only to where
+  it leaves the surface, so looking up the sky shows through a window.
+- **Drawn over the frame** (`UnderwaterView`, after the scene, before the
+  hands; premultiplied): a wash of the water's colour, deeper at the edges;
+  soft shafts of light from the surface where the view looks up (still with
+  Reduce Motion); the waterline itself, bright where the surface meets the
+  lens and a little dark just under; and drops running down the lens for 2.4 s
+  after it comes up. Its shader is compiled with the world's.
+- **Sounds go dull** by the eyes, not the lens (`_eyeUnderWater`).
+
+### Rings and splashes (world.js: *Rings and splashes on the water*)
+
+Whatever swims on the water leaves rings on it, in both Surfaces settings
+(the user: "an effect when something is swimming through it (for both
+graphics levels)"): `uRipples` (`RIPPLE_N` 12, camera-relative: place, how far
+spread, how strong) in the transparent chunk shader — Detailed bends the
+water's normal with them and whitens their crests, Simple draws them as a
+lighter line. `_ripple` from the player swimming at the surface (and a gentle
+one floating), the mobs (`EntityManager.onSwim`) and the other players
+(`RemotePlayers.onSwim`); `_splash` — a big ring and drops thrown up
+(`Particles.splash`) — for anything going in fast, the player leaping out, a
+thing dropped in (`onSplash`); bubbles (`Particles.bubbles`: each a picture
+of a bubble turned to the camera — a bright rim, a glint of the light above,
+a nearly clear middle, `bubbleTexture`; they were little cubes — gone at the
+surface: `waterAt`) from a swimmer's head under the water and from fish. Only
+within `SWIM_FX_REACH` (64) blocks; rings last `RIPPLE_LIFE` (2.4 s).
+
 ## Day Cycle and Weather
 
 `Atmosphere.js` runs both each frame from `_render()` and writes one shared set
@@ -3047,13 +3926,23 @@ space conversion, so sky, fog and terrain must agree in that space
 ### Day cycle (`engine/DayCycle.js`)
 
 - `DAY_LENGTH` 1200 s (20 min). `time` is a fraction of a day, `day` counts
-  days for the moon (`MOON_CYCLE` 8, full on day 0). Sunrise at 6:00 in the
+  days (`MOON_CYCLE` 8 nights from one full moon to the next). Sunrise at 6:00 in the
   east (+X), sunset at 18:00; the path leans `SUN_TILT` toward +Z so noon sits
   near `SUN_DIR`.
 - `sample()` fills a reused state: sun/moon/light directions, palette keyframes
   interpolated on the sun's height (zenith, horizon, flat, ambient, sun colour),
   glow, stars. Direct light switches from sun to moon where both are zero, so
   the handover is invisible (`test/weather.test.mjs` checks it).
+- **The moon's phase goes by the night** (`moonNight`: a night runs from one
+  noon to the next, so the hours after midnight belong to the night before),
+  and changes only at noon, with the moon below the horizon (the user,
+  2026-12-07: "The Moon phases should only change based on the night … Day 1
+  always has a half moon, Day 2 has a quarter moon, Day 3 has a full moon").
+  It went by the day, which turns over at midnight: the moon changed shape
+  half way through every night. Every world goes through the same nights: the
+  first a half moon, waxing (`FIRST_NIGHT_PHASE` 2), the second gibbous, the
+  third full, the fifth a half moon waning, the seventh new, the ninth a half
+  moon again.
 - **The moon's phase lights the night** (the user, 2026-11-26: a full moon
   "super bright, for a normal night at least", a new moon "really dark"). The
   night keys are a half moon's night; from the end of twilight in, the sky
@@ -3080,18 +3969,33 @@ space conversion, so sky, fog and terrain must agree in that space
 - **Dynamic** mode walks a Markov chain (`NEXT`) of generic types with
   realistic durations; fog is 3× likelier at dawn and burns off at midday,
   convective storms prefer the afternoon. Supercells spawn a tornado 22% of the
-  time. The generic type is **localised** by the climate at the player
-  (`Climate.at`: in current worlds the temperature and humidity of the column
+  time. The generic type is **localised** by the climate round the player
+  (`Climate.near`, below; `Climate.at` for a single column: in current worlds the temperature and humidity of the column
   the player is over — `Geography.column`, the same values the terrain used —
   cooled to the player's height at the terrain's lapse rate, and that column's
   biome's `weather`; in legacy worlds the old blend of the old biomes, −0.0022
   per block above y 90): below `COLD_TEMP` rain becomes snow, below `MARGINAL_TEMP` sleet or
   freezing rain, and where a biome's `weather.precipitation` is below
   `DRY_PRECIP` rain becomes dry cloud and wind becomes dust.
+- **The climate changes gradually as the player travels** (the user,
+  2026-12-07: "The game's atmosphere and affects on weather needs to smoothly
+  transition according to the biome as you travel"). `Climate.near` reads the
+  column under the player and two rings round it (`NEAR_RINGS`: 8 columns at
+  32 blocks, 12 at 72), weighted by a bell of `NEAR_SIGMA` (48) blocks, and
+  gives the blend of biomes there (`blend`: each biome's share; `families`:
+  the base of each variant) with the temperature, humidity, precipitation and
+  weather affinities mixed by it. The ring columns are taken on a lattice
+  `NEAR_SNAP` (8) apart and kept (`NEAR_KEEP` 768), so walking about asks for
+  few new ones. `Atmosphere` samples it twice a second and eases toward it
+  (`easeClimate`, `CLIMATE_EASE` 4 s); the weather's localisation, the
+  biome's mist and dust and the country's sounds (*Sound*) all go by that. Read
+  from the one column under the player, all of them changed at once at a
+  biome's edge, and back again stepping over it.
 - **Fixed** mode holds one type exactly, no localisation.
 - Biome JSON may add `"weather": { "precipitation": 0.12, "dusty": 1 }` —
   precipitation multiplier plus extra chain weights. Ash only happens where a
-  biome declares `"ashy"`; no shipped biome does.
+  biome declares `"ashy"` (VOLCANIC_FIELDS); `"misty"` makes mist and fog
+  likelier from fair or cloudy weather (CLOUD_FOREST, HEATHLAND).
 - **One cloud field.** `CloudField` is a tiling noise texture plus wind offsets
   and a coverage threshold (from a quantile table, so `cover` 0.4 really is 40%
   of the sky). `CLOUD_GLSL` in `AtmosGLSL.js` reads the same texture; the CPU
@@ -3106,7 +4010,7 @@ space conversion, so sky, fog and terrain must agree in that space
 
 | Module | Draw calls | Notes |
 |---|---|---|
-| `Sky` | 1 | Camera sphere at the far plane, drawn after the terrain and depth-tested, so only the pixels no land covers are shaded (it used to be drawn first, over the whole screen); everything blended — clouds, water, rain — still comes after it. Simple: flat colour, square sun/moon/stars. Pretty: gradient, glow toward the sun, halo, sphere-lit moon with the real phase terminator, twinkling stars rotating with the sky. Horizon is always `fogColorFor(dir)`, so terrain never seams against the sky. The sun and the moon are one size in both skies (`SUN_RADIUS`, `MOON_RADIUS` in the shader): the simple ones were the area of the old squares, nearly three times as wide, so they shrank when the sky was turned up. |
+| `Sky` | 1 | Camera sphere at the far plane, drawn after the terrain and depth-tested, so only the pixels no land covers are shaded (it used to be drawn first, over the whole screen); everything blended — clouds, water, rain — still comes after it. Simple: flat colour, square sun/moon/stars. Pretty: gradient, glow toward the sun, halo, sphere-lit moon with the real phase terminator, twinkling stars rotating with the sky. Its colour before the sun, moon, stars and clouds is `skyColorFor(dir)`, which the fog on the land fades into too, so terrain never seams against the sky. The sun and the moon are one size in both skies (`SUN_RADIUS`, `MOON_RADIUS` in the shader): the simple ones were the area of the old squares, nearly three times as wide, so they shrank when the sky was turned up. |
 | `Clouds` | 0–2 | A slab of air from `CLOUD_BASE` to `CLOUD_TOP` with cloud in it, drawn once a frame off screen by following every line of sight through it (Simple: 8 steps, shaded by thickness; Detailed: 16, heaps with a shape, lit from above and from the sun's side), at half resolution into a premultiplied target. See *Clouds* below. Nothing when the sky is clear. |
 | `Precipitation` | 0–6 | Instanced quads positioned entirely in the vertex shader from fixed seeds + wrapped fall/drift offsets. Rain falls at 19 blocks a second. A splash is at a place on the ground (the box tiled over the world), not in the view — placed from the box's corner, as it was, every ring slid along with the player. A particle shows when its rank is below the rain intensity at its column. `RainHeightmap` (highest block per column around the player, 9×9 chunks, from each mesh job's `geo.rain`) hides particles under roofs, trees and in caves and seats splashes. |
 | `Lightning` | 0–1 | Midpoint-displaced channel + branches, 1–4 return strokes. Pool of 3 bolts. Flashes light sky, clouds and open ground. |
@@ -3143,8 +4047,9 @@ Now the clouds are a volume, and **one picture of them serves everything**:
   each blended surface carries its own veil, which composes exactly with
   ordinary alpha blending, so **nothing depends on draw order**. No depth
   buffer is read, so it costs the same with Eye Adaptation off.
-- What does not go through the chunk shaders gets no veil: mobs, dropped
-  items, debris, rain. In cloud they show a little too clearly.
+- The mobs and the other players are veiled too (MobModels `FOG_GLSL`, see
+  *Models*). What else does not go through the chunk shaders gets no veil:
+  dropped items, debris, rain. In cloud they show a little too clearly.
 - The picture is a sampler in `chunkUniforms`, picked up per draw like the
   others (`_perDrawUniforms`); `uCloudOn` is 0 when there is no cloud, and the
   shaders then skip it. `cloudNoise` uses `textureLod`: it is read inside loops
@@ -3171,12 +4076,21 @@ Now the clouds are a volume, and **one picture of them serves everything**:
 - **Neither is grainy.** Where along its step a pixel samples
   (`stepOffset`) is a pattern that neighbouring pixels share out evenly, not
   a random number, and the backdrop reads the picture through eight taps in
-  two rings. (It was a random offset a pixel at half resolution, shown as it
+  two rings (`cloudPicture`, `CLOUD_PICTURE_GLSL`) — and so does the veil on
+  every surface, which read it once until 2026-12-06 and so disagreed with the
+  sky beside a peak in the cloud. (It was a random offset a pixel at half resolution, shown as it
   fell: the sky looked like a noisy photograph, which is what "the clouds
   look noisy" was.) At a low angle the steps are long and a little of the
   pattern still shows at a cloud's edge.
-- The layer is `CLOUD_BASE` 192 to `CLOUD_TOP` 262 (it was 236: heaps that
-  low for their width were pancakes).
+- The layer is `CLOUD_BASE` 192 to `CLOUD_TOP` 290 (it was 236: heaps that
+  low for their width were pancakes; 262 until the world got taller), and in
+  a storm the heaps tower `CLOUD_TOWER` (150) higher (`uCloudTop`, by how dark
+  the weather is): thunderheads.
+- **High cloud** (`Sky.js`, `uCirrus`; the user, 2026-12-05: "more advanced
+  clouds"): thin wisps of ice at `CIRRUS_Y` (1100), streaked along the wind
+  and drifting with it, white by day and gold and pink at sunset, in front of
+  the sun, the moon and the stars. Only the sky draws them, so no mountain is
+  veiled; the heaps, drawn after the sky, are in front of them.
 
 **Fog** is the thicker of the render-distance fog (linear, hides the load edge)
 and `weatherFog()`: uniform haze (rain, snow, dust) plus exponential ground
@@ -3200,12 +4114,21 @@ arrives `distance / 343` seconds after the flash.
 
 - Clock, weather state and cloud offsets are saved in the player state
   (`atmosphere` key of `player-state.json`).
-- **World Settings → Daylight Cycle / Weather** (`daylightCycle`, `weather`
-  in `world.json`; `weather` is `'dynamic'` or a type id), plus a one-shot
-  **Time of Day** in the in-game This World section. Applied when the settings
-  screen closes (see *User Interface*), via
-  `callWorldJS("setAtmosphere", { daylightCycle, weather, hours })` — `weather`
-  only when it was changed, since sending the same one again would restart it.
+- **World Settings → Daylight Cycle / Weather Cycle / Weather**
+  (`daylightCycle`, `weatherCycle`, `weather` in `world.json`; `weather` is
+  `'dynamic'` or a type id), plus a one-shot **Time of Day** in the in-game
+  This World section. Applied when the settings screen closes (see *User
+  Interface*), via `callWorldJS("setAtmosphere", { daylightCycle, weatherCycle,
+  weather, hours })` — `weather` only when it was changed, since sending the
+  same one again would restart it. **The two cycles go on after a change**
+  (the user, 2026-12-05: "when we change the weather, it will change to that,
+  but continue the Weather Cycle after the change", answered "Two switches"):
+  a weather chosen by hand (here, or `/weather`) comes exactly as chosen, for
+  as long as that weather lasts, and then the chain carries on from it; a
+  time set goes on ticking. Turn a cycle off and what it is stays
+  (`Weather.setCycle`, `Atmosphere.setWeatherCycle`). A world from before the
+  switch has its Weather Cycle on unless its `weather` was a type held
+  (`weatherCycleOf` in `main.js`). `/settings` changes both too.
 - `window.__wwDebug().atmosphere` reports time, weather, cover, wind, active
   particle layers and `gpuClouds`; `window.__wwAtmos()` returns the Atmosphere.
 
@@ -3225,7 +4148,7 @@ hitbox `width` / `height`, drops, spawn rules) and:
 | `attackDamage` | What a defensive mob's blow does |
 | `grazes` | Puts its head down to eat when idle (pecks, for a chicken) |
 | `maxDrop` | The deepest drop it will take on purpose, in blocks (default 3) |
-| `aquatic` | A fish: swims, spawns in water |
+| `aquatic` | A fish: swims, spawns in water — more the bigger and deeper the water (`_waterBody`: how much of a ring of places out to 15 blocks is water on its level, times how deep it is under it; each spawn turn tries `FISH_TRIES` places and takes one by that, and a school is as big as its water: the sea nearly always and in big schools, a pond seldom) |
 | `footstep` | Its own kind of foot, heard as it walks: `hoof` (cow), `trotter` (pig, sheep), `chicken`. None: it sounds of the ground alone (a Quiddle in boots) |
 | `length` | Nose to tail, in blocks, where that is more than `width`: what a block may not be put down in (below) |
 | `fallDamage` | `false`: a fall does not hurt it (a chicken flutters down; a fish). Any other is hurt by a fall (below) |
@@ -3486,6 +4409,15 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
   me" and the Character screen's Shuffle keep to it too (`free`: any colour,
   any face, anything worn that goes with the gender — a Shuffle keeps the
   player's gender, `fixed`). Choosing for themselves a player is free of it.
+- **Dressed for where they live** (the user, 2026-12-02). A new Quiddle of the
+  world is dressed for the country it comes into the world in
+  (`randomQuiddleLook(…, place)`; EntityManager's `placeOf`, which world.js
+  answers from the climate: biome, temperature, humidity): `PLACE_DRESS` says
+  which kind of country each biome is — cold, cool, hot, tropical, wet, shore,
+  work — and `DRESS` what is worn there (tops, coats and how likely, bottoms by
+  gender, shoes, gloves, hats, neckwear, glasses, and the dyes), still keeping
+  to `QUIDDLE_ONLY`. A biome not named goes by its climate; temperate country
+  wears anything. A look already made (a saved villager) keeps its clothes.
 - **Looks saved before.** A look of an older version is put in the choices
   there are now wherever a look is taken in (`model.upgrade` =
   `upgradeQuiddleLook`, in `MobModels.create` and `PlayerModel.cleanSkin`):
@@ -3668,6 +4600,29 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
   Instance geometries are pooled per model. A part's `rot` is only how its
   shapes were laid out: it is baked into the geometry, so at rest every bone's
   matrix is the identity — which is what lets a vertex follow two.
+- **The mobs of the world are posed by the GPU** (`create(…, { gpu: true })`,
+  which `EntityManager._spawnMob` asks for; 2026-11-29). The CPU works out
+  only `poseMatrices` and puts its numbers, as they are, in a small float
+  texture of the mob's own — three texels a bone, a row of its matrix each
+  (`GPU_POSE_PARS` in `MobAnim.js`) — and the vertex shader poses every
+  vertex from them, its bone or two by their shares, and shades it as `pose`
+  would have (`GPU_POSE_VERTEX`). A frame's upload is that texture (7 KB for
+  a villager's 148 bones) instead of every vertex (112 KB), and every mob of
+  one look shares one set of vertices (`_gpuGeometryFor`: the rest
+  positions, normals, bones and shares, made once a look; each mob's geometry
+  is only its bounds). Each mob has a material of its own — the look's
+  texture, and uniforms for its light, tint, glow, expression and size
+  (`_gpuPoseOf`). The shadow pass's depth shader poses it the same way: the
+  mob's `onBeforeRender` sets `uSkin` and its bones for its draw, and
+  `onAfterRender` sets `uSkin` back. A ray at it (`rayHit`) works its
+  vertices out on the CPU from the same matrices (`_gpuPositions`) — only for
+  a mob the ray comes near. The player's own body, the other players, the
+  Character screen, the menus and the hands are posed on the CPU as before
+  (they want `inst.after`, `inst.runs`, or a buffer to read). Drawn both
+  ways in one moment the two are the same to within 3 of 765 in any pixel
+  (`window.__wwPoseCheck()`); `window.__wwGpuPose(false)` spawns mobs posed
+  on the CPU, to compare. Posing went from 3–6% of the main thread among
+  mobs to under 1%.
 - **Posed only where it can be seen** (`EntityManager.seen`, `_mobSeen` in
   `world.js`). A mob out of view still thinks, moves and keeps its stride, so
   it steps back into view mid-stride, but its vertices are not worked out —
@@ -3678,11 +4633,28 @@ outline at that place, and a tight bend cannot fold the skin over on itself.
   In the benchmark's scene — twenty mobs round a camera looking at the
   horizon — two are posed with shadows off, and from two to fourteen with
   them on, as the mobs wander.
+- **… and far off, less often** (`POSE_NEAR` 24, `POSE_MID` 48 blocks from
+  the player): every frame nearer than 24 blocks, at most `POSE_MID_HZ` (30)
+  times a second out to 48 and `POSE_FAR_HZ` (20) beyond — a limb's motion
+  is a pixel or two there. Its place and the way it faces still change every
+  frame (they are its mesh's, not its pose's). A mob under the crosshair,
+  just struck or dying is posed every frame wherever it is.
+- **Veiled as the ground is** (the user, 2026-12-02: fog and clouds did not
+  touch the mobs, "which makes them way too easy to find"). Every mob material
+  (and so the other players' bodies) has Three.js's fog taken off and the
+  chunk shaders' own in its place (`_withFog`, `FOG_GLSL`, on the world's
+  uniform objects: `setFog(chunkUniforms)` from world.js as a world loads):
+  the render-distance fog by the same rounded-square distance, the weather's
+  fog and haze, the cloud between the camera and it (`cloudVeil`), and the
+  water when the camera is in it (`underFog`). Worked in display values
+  (converted round it when Eye Adaptation draws linear). Without `setFog`
+  (the Character screen, the menus) it does nothing (`uMobFog`).
 - **Light is baked into the vertex colours** in the same pass: each vertex is
   shaded by the sun or moon from its own normal (`EntityManager.lightDir`, set
   from the atmosphere each frame) and scaled by the light where the mob stands
   (`lightAt`: sky, time of day, torches). The material is an unlit
-  `MeshBasicMaterial`, shared by every mob wearing the same texture. Vertex
+  `MeshBasicMaterial`, shared by every mob wearing the same texture (a
+  GPU-posed mob's is its own, and its shader does the shading). Vertex
   colours multiply in linear light and the terrain shader multiplies display
   values, hence `GAMMA` in `MobModels.js`.
 - **Animation** (`MobAnim.js`) is procedural: a function per model
@@ -3755,7 +4727,14 @@ stale (the block it was routed over is gone).
 
 The body: gravity, collision against the rendered shape in smooth worlds,
 `STEP_HEIGHT` up slopes and `SNAP_DOWN` to stay on them going down (as the
-player has), floating in water. A mob whose chunk has unloaded waits where it
+player has). **In water a land mob swims as the player does** (the user,
+2026-12-04: "Make mob swim mechanics similar to the Player's"; MobAI's
+`_physics`, on PlayerPhysics' own exported water constants): the same drag
+and sinking, making for the surface, held there by the same spring with
+`swimLine` of its height under the water (an entity's own: a Quiddle's 0.845,
+the eyes at the waterline as the player's are; a hen's 0.45; else 0.75),
+bobbing as the player bobs, and out at a bank by the player's leap or by
+climbing out swimming into it. A mob whose chunk has unloaded waits where it
 is. Fish are the other kind of body: weightless in water, steering in three
 dimensions to points they can swim straight to, kept under the surface,
 flopping when stranded.
@@ -3775,6 +4754,15 @@ flopping when stranded.
   keeps a mob from walking off an edge it would not take holds for a push
   too. A mob another game runs is pushed by that game. The player is pushed
   the same way, by their own game (*Player physics*).
+- **At rest it is not tested** (`mob.restAt`, `MobAI._quietNear`). A mob
+  that has come to a stop (`_drive`: slower than `SETTLE`, 0.02 m/s, is
+  stopped — an ease never got there, and a mob standing about at a millionth
+  of a block a second was tested against the world every frame) on dry
+  ground, with nothing pushing it, keeps its place without a collision test
+  until something changes in its chunk or the eight round it
+  (`WorldState.changeSeq` and `changeLog`; a log gone round since says
+  nothing, and it is tested again). Most mobs stand about most of the time.
+  A world without the count (the tests' plain functions) never rests.
 
 `test/mobai.test.mjs` runs all of this in worlds made of plain functions — round
 a pit, up a staircase of ledges, not over a cliff, round a pond and out of one,
@@ -3950,21 +4938,28 @@ without the folder, the number and the extension (`grass_step`). Files that
 differ only in that number are takes of one sound; one is picked each time
 (never the same twice running), a little higher or lower. **A name with no
 file is silence**, so a pack may leave any out, and any file can be replaced
-by a recording of the same name.
+by a file of the same name.
 
 | Sounds | Names |
 |---|---|
 | A block's, by its family | `<family>_step`, `_hit` (a knock while mining), `_break`, `_place` — families `grass dirt stone sand gravel wood snow leaves glass`, from the block's `"sound"` or guessed from its name (`blockSoundFamily`) |
 | Opening and shutting | `door_open`, `door_close`, `gate_open`, `gate_close` — a block's `use.sound` (`door`, `gate`) and which way it goes (`_toggleSound` in `world.js`). A thing that toggles with none of its own (a curtain, a painting) or whose file is missing makes its family's `_place`, lower opening and higher shutting. A door is a latch and a creak of its hinges; shut, the slab of it against the frame and the latch catching. A gate is lighter and higher |
-| Water | `water_splash` (falling in), `water_swim` |
-| Mobs | `<type>_idle`, `<type>_hurt` (cow, pig, sheep, chicken, quiddle); their feet: `hoof_step`, `trotter_step`, `chicken_step` |
-| The player | `player_hurt`, `fall`, `eat`, `pickup`, `swing`, `punch`, `bow_draw`, `bow_shoot`, `arrow_hit` |
-| Ambience (loops) | `birds` (day, in the open, dry), `crickets` (night), `cave` (no sky light), `water` (waves: a large body of water within 68 blocks — below), `underwater` |
+| Water | `water_splash` (falling in), `water_swim` (a stroke on the surface), `water_stroke` (a stroke under it: a slow, dull pull and a few bubbles) |
+| Mobs | `<type>_idle`, `<type>_hurt` (cow, pig, sheep, chicken, quiddle); a Quiddle woman `quiddle_f_idle`, `quiddle_f_hurt` (`EntityManager._voice`, by its look's `sex`; where a pack has none, the man's); their feet: `hoof_step`, `trotter_step`, `chicken_step` |
+| The player | `player_hurt` (a woman's look: `player_f_hurt`), `fall`, `land_crunch`, `eat`, `pickup`, `swing`, `punch`, `bow_draw`, `bow_shoot`, `arrow_hit` |
+| Things in the world | `fire` (a loop, near flames), `fuse` (a bomb lit, in every game), `explosion`, `flint_strike`, `bucket_fill`, `bucket_empty`, `sizzle` (meat cooked over a campfire), `chest_open`, `chest_close`, `plate_place` (food put on a plate, or taken off). Each was silent or borrowed another's sound; where a pack lacks it, the borrowed one is played (`_playOr` in world.js) |
+| Ambience (loops) | `birds` (day, in the open, dry), `crickets` (night), `cave` (no sky light), `water` (waves: a large body of water within 68 blocks — below), `underwater`, `stream` and `waterfall` (running water near) |
+| The country's (loops, by biome: `BIOME_AMBIENCE` in `GameSounds.js`) | `jungle`, `jungle_night`, `frogs`, `cicadas`, `desert_wind`, `cold_wind`, `pines`, `gulls`, `owls`, `volcanic` |
 | Rain (loops, played by `WeatherAudio`) | `rain_light`, `rain_heavy` |
 | Thunder | None shipped: it is made per strike. A pack's `thunder_close`, `thunder_mid`, `thunder_far` are played instead, picked by distance |
 | Menus | `click` |
 
-**They are made, not recorded** (`npm run sounds`): each is built the way the
+**Every sound is made** (`npm run sounds`: `tools/gen_sounds.mjs`), all but
+the music. There are no recordings and no credits for them (the user,
+2026-12-05: "Remove the sound recordings (and the credits) and just use the
+synthesizer. Try to make all the sounds as realistic as possible"); for a
+day, 2026-12-04 to 12-05, most were CC0 recordings cut by a script, which is
+gone with them. Each is built the way the
 thing itself makes it, at 44.1 kHz. A footstep is a heel and then the ball of
 the foot, each the dull knock of a weight plus what that ground does — blades
 brushing, grit turning, a board knocking, snow creaking. A voice is a larynx
@@ -3975,7 +4970,7 @@ Deterministic (a seed per name);
 Ogg Vorbis when `ffmpeg` is on the PATH, else WAV. The spectrogram of a take
 is the quick way to see what a change did.
 
-**They are kept soft**, and the first set was not — it was called harsh and
+**The made ones are kept soft**, and the first set was not — it was called harsh and
 digital, the birds "right in your ear". What that came from, so that it stays
 out:
 
@@ -4002,7 +4997,7 @@ out:
   some at the listener's feet, crackled. It is both now: a level wash, and on
   it drops that keep their distance (5–7 m), come in over a thousandth of a
   second and carry little above 4 kHz.
-- **Every take of an animal is a different call** (`fn(r, kind, take)`): a
+- **Every take of an animal was a different call**, while they were made (`fn(r, kind, take)`): a
   cow's long moo, a low murmur, a call that breaks upward; hurt, a bellow, or
   a snort and a groan. They were one call at three pitches. The game adds its
   own pitch each time one is played (`vary` 9%, and by the animal's size).
@@ -4039,6 +5034,40 @@ weather ─┘        (WeatherAudio.js plays into the weather bus)
 - **Music** is an `<audio>` element (the track is minutes long): "Adventure
   Awaits" (`MENU_MUSIC`) plays in the menus from the moment the game starts,
   fades out as a world comes up and is there again on the way out.
+- **The music makes way for other media** (the user's ask, 2026-11-28: "Have
+  the Music always pause when media is playing. Other sounds is alright to
+  play normally."; and on 2026-11-29: "much faster with hardly any delay").
+  While music is wanted, `Sound._watchMedia` listens to
+  `GET /api/media-events` (server-sent events: the server tells the page the
+  moment what is playing changes — `EventSource`, which reconnects by
+  itself); when anything else is playing on the machine the music fades out
+  in `MEDIA_FADE` (0.35 s, timed by the clock, not by timer ticks, which a
+  busy page starves) and pauses (`_held`), and once nothing has played for
+  `MEDIA_QUIET_MS` (1.5 s: not between two songs) it fades back in over
+  `MEDIA_FADE_IN` (1.2 s) where it left off. At the start it waits for the
+  first word (`MEDIA_FIRST_MS`, 3 s at most) so as not to start under a video.
+  From a video starting to the music gone is about half a second. Only the
+  music: every other sound plays as it would. **Settings → Audio → Pause for
+  Other Media** (`musicGivesWay`, on) turns it off. (It asked
+  `GET /api/media-status` once a second, which is still there, and faded over
+  1.2 s: two to three seconds in all.)
+  - The server can tell on **Windows** only (`server/mediaWatch.js`): a small
+    Windows PowerShell script reads the system's media controls (the Global
+    System Media Transport Controls — what the volume flyout shows) every
+    0.1 s (`POLL_MS`; the titles only every fifth look) and prints the sessions
+    that are playing (app, title, artist) as a line of JSON when that changes,
+    and a beat every five seconds. It runs only while a page is listening
+    (stopped 20 s after the last goes: `IDLE_MS`), exits with the server, and
+    starts in 1–2.5 s; `watchMedia(fn)` is how the route listens.
+    Elsewhere — and with `WW_MEDIA_WATCH=0`, which the screenshot and test
+    tools may set — it answers `supported: false` and the music plays as it
+    always did. A guest from the network is refused the routes.
+  - **The game's own music must not count.** The desktop app keeps it out of
+    the media controls altogether (`HardwareMediaKeyHandling` and
+    `MediaSessionService` disabled in `electron/main.js`, which also leaves the keyboard's play/pause key to
+    the player's music app); in a browser, which lists it, the track is named
+    with the artist `Wonder World` (`navigator.mediaSession`, `_nameMusic`)
+    and anything by that artist is passed over.
 - In a split screen the first pane plays what everyone hears — music,
   ambience, weather (`sound.shared`); every pane plays its own player's
   sounds.
@@ -4055,10 +5084,51 @@ six blocks of any water, a puddle included.)
 
 `GameSounds` decides when: a footstep for every stride on the ground walked on
 (longer strides running, a harder one for landing), a knock every quarter
-second while mining, a splash going into water, a bite while eating, and the
-ambience eased toward how much of each there should be. It is handed what it
-needs each tick (`_tickSounds`) and reads nothing of the world itself. Mobs
-speak through `EntityManager.onSound`: now and then, when near, and when hit.
+second while mining, a splash going into water (at most one every
+`SPLASH_GAP`), a stroke for every pull through it (`water_stroke` under it, as
+often as the player swims; `water_swim` on the surface, none floating still),
+a bite while eating, and the ambience. It is handed what it needs each tick
+(`_tickSounds`) and reads nothing of the world itself. Mobs speak through
+`EntityManager.onSound`: now and then, when near, and when hit.
+
+- **The ambience follows at once** (the user, 2026-12-02: running up to the
+  sea, the waves took five seconds, "trying to come in gracefully"): each loop
+  is brought to what it should be at `AMB_RATE` (9/s) and the mixer eases over
+  `AMB_EASE` (0.15 s); the loops every place may want are decoded as a world
+  starts (`COMMON_LOOPS`, `Sound.warm`), and the biomes round the player —
+  where they are and 48 blocks off each way, every two seconds (world.js) —
+  have theirs decoded ahead (`expect`). A loop not wanted for `LOOP_FORGET`
+  (90 s) gives its decoded sound back (`Sound.forget`).
+- **Each kind of country sounds of itself** (`BIOME_AMBIENCE`: by day and by
+  night, each loop and how much; every biome round the player, as much as
+  there is of it — the climate's `blend`, eased: *Weather* — so at a border
+  one country's sounds fade into the next's): birds in a wood and owls in it at night; a jungle's din by day and
+  its frogs and insects by night; frogs in a swamp; cicadas in the savanna and
+  the scrub; a dry wind over the deserts, a cold one over snow and tundra; wind
+  in the pines of the taiga; gulls on the shore and the sea; the ground
+  rumbling in volcanic fields. Biomes not named have birds and crickets.
+  `npm run sounds` makes them (`jungle`, `frogs` … in gen_sounds.mjs).
+- **High up the country falls away** (`aloft`: 0 within `ALOFT_FROM` 6 blocks
+  of the ground under the player, 1 at `ALOFT_FULL` 50): its birds, insects and
+  frogs go quiet, the waves a little, and the wind (WeatherAudio `setAir`)
+  blows whatever the weather — on a mountain top too (`high`, from y 150).
+- **A fall rushes**: from `FALL_RUSH_FROM` (3) blocks of falling to
+  `FALL_RUSH_FULL` (30), a roar of air that grows (WeatherAudio's `rush`:
+  brown noise through a low band about 140 Hz, opening a little as the fall
+  goes on, nothing over 520 Hz, and a lower roar under it), gone the moment
+  the fall ends. (It was pink noise up to 1.8 kHz, which the user heard as
+  "pitched way too high for wind".)
+- **A hard landing crunches** (`land_crunch`), over the landing's footstep
+  (the user: "a crunch sound effect when you hit the ground a little hard") —
+  only a landing that hurts (the user, 2026-12-05: "the crunch should only
+  play after falling at least as high as when you take fall damage"):
+  `CRUNCH_FROM` is `FALL_HURTS_FROM` (PlayerPhysics: 16.5 m/s, a drop of four
+  blocks), louder up to `CRUNCH_FULL`, a drop of ten.
+- **Fire is heard**: the burning blocks and lit campfires within `FIRE_REACH`
+  (16), the nearer the more (`_firesNear`, world.js), into the `fire` loop.
+- **Running water is heard**: the fed water within `RUN_REACH` (12) — falls,
+  and streams below level 7 — is counted, nearer more (`_runningWater`, twice a
+  second), into the `stream` and `waterfall` loops.
 
 **Everybody's feet are heard.** A mob's stride (`_animate`) gives two
 footfalls a cycle within 20 blocks (`_footstep` → `step` → `_mobStep` in
@@ -4118,7 +5188,7 @@ chunks to run them in: a guest who walked off met none.)
 
 - **Together, no faster and no fuller.** A game counts every mob within
   `DESPAWN_RADIUS` of its player toward the cap (`MAX_MOBS`, 24, and fish
-  apart from the rest, `MAX_FISH` 10 — counted with the animals, the land
+  apart from the rest, `MAX_FISH` 16 — counted with the animals, the land
   filled the place first and no fish was ever spawned), whoever's
   game runs it, and with `n` players within `SHARE_RADIUS` (64 blocks) of
   each other each game takes one spawn turn in `n` — two players side by side
@@ -4357,12 +5427,12 @@ of this.
   guest: the welcome, answers). There is no line from one guest to another:
   what one has for one other (a blow on a mob that guest's game runs, a mob
   handed over) goes on `all` marked `to`, and the rest let it pass
-  (`_sayTo`). `PROTOCOL` is 4: 2 since the mobs were shared out and chests came, 3
+  (`_sayTo`). `PROTOCOL` is 5: 2 since the mobs were shared out and chests came, 3
   with chat, commands, mobs kept asleep, the host's lightning, blows between
   players, and — in what each says of itself and in the host's list of who is
   in the room — who a player is and the number after their name; 4 since a
   look has the Character screen's 54 choices (`MAX_SKIN_KEYS` 64, and the
-  network's `cleanSkin` likewise).
+  network's `cleanSkin` likewise); 5 since GamePacks (`gp`, the refusal `packs` with an offer, and `pb` — the bytes of a pack, asked for at the door: see *GamePacks*); 6 since the structure post (`struct`: a structure built, in parts: see *Structures*).
 - **Public games** (`visibility`, chosen in the Players panel before the world
   is opened; `goOnline(world, { visibility })`). Every room has a code; a
   public one is a room whose code is given out. Its host's token may also be
@@ -4464,32 +5534,107 @@ How it is put together:
   (see *The place behind the menus*); until it has loaded — and for a page
   that has none — the pack's title gradient, set on `<body>`
   (`loadTitleBackground`).
-- **The title screen leaves the picture alone.** The logo is top left, who is
-  playing top right (`.titleProfile`), and at the bottom there is one thing to
-  do — **Play** — over a row of the lesser ones: Character, Settings, How to
-  Play, Credits (`.titleDock`, `.titleRow`). It was a column of equal buttons
-  down the middle of the screen. **The pause menu** follows it: Resume, a grid
-  of the rest (`.pauseGrid`), and Save & Quit by itself underneath.
-- **Credits** (`#CreditsScreen`, from the title) says who made the game and
-  its music.
+- **The first screen** (main.js: *THE FIRST SCREEN*; the user's design of
+  2026-11-29). The page starts blue with the logo in the middle
+  (`body.booting`) and the loading bar under it; the place behind the menus
+  fades in over the blue as soon as it has loaded, seen from high up and far
+  back (its `intro` view). When the game has finished loading the bar fades
+  and **Press any button to Play** comes up in its place, bouncing
+  (`#SplashScreen`, `.splashPress`): any key, click or controller button
+  (`gamepad.js`: the splash scope) flies the camera down to the title
+  (`arriveAtTitle`) while the logo moves to its corner. `firstScreen()` says
+  whether it was shown. A guest's page, a split screen's further panes and the
+  test tools skip it: `GET /api/app-config` says `{ splash }`, false with
+  `WW_SPLASH=0`.
+- **The title screen is the place, with the player's Quiddle in it** (the
+  user's layouts of 2026-11-28 and -29: "more of a Wonder World personality",
+  then "the player Quiddle taking center stage"). The logo is top left with
+  the version under it (`#versionText`); the things to do go down the left
+  side as **tiles** (`.titleSide`): Play (gold, big), Settings, How to Play,
+  Credits. The Quiddle stands in the middle, most of the height of the screen
+  (the bake's `figure`: 2.5 blocks ahead of a camera 0.75 up). Who is playing
+  is a name plate over its head ("Playing as …": `.nameplate`,
+  `#titlePlayerBtn`; click it for another name) and **Character** is at its
+  feet — put there by the scene, which tells the page where the figure is on
+  the screen (`--figX`, `--figTop`, `--figBottom` on `<body>`, and
+  `body.figureShown`: `showFigure` in `MenuScene.js`); until it has, they wait
+  unseen, and without a scene they stand at the defaults in `game.css`. (It
+  was, the day before, Play and Settings on the left and How to Play and
+  Credits on the right; before that the logo and who is playing in the top
+  corners and Play over a row of the rest at the bottom; before that a column
+  of equal buttons down the middle.) **The pause menu** keeps the old shape:
+  Resume, a grid of the rest (`.pauseGrid`), and Save & Quit by itself
+  underneath.
+- **How to Play is an electronic manual** (`#HowToPlayScreen`; main.js: *THE
+  MANUAL*), the whole screen: thirteen chapters down the left — Welcome,
+  Controls, Getting Around, Mining & Building, Staying Alive, Inventory &
+  Crafting, Things to Use, The World, Creatures, Your Quiddle, Playing
+  Together, Chat & Commands, Settings & Tips — and a page at a time on the
+  right, with the game's own item pictures on them. The chapter list is built
+  from the pages (`<section class="manualPage" data-title data-sub>`), so a
+  chapter is a page written in `game.html`. ← → (LB / RB), the buttons or a
+  chapter turn the pages; the right stick scrolls one; Esc or B closes it;
+  it opens where it was left. Next on the last page closes it. Keep it true
+  to the game: it is the player's only guide.
+- **Tiles** (`.tile`, in `game.css` with the buttons) are the menus' larger
+  buttons: a picture in a coloured square (inline SVG; `data-hue` blue, green,
+  orange or violet, from the logo — only to tell them apart), a name and a line
+  of what it does, see-through over the scene. `.primary` (gold: the thing to
+  do), `.danger`, `.ghost`, `.big`, `.small`. The controller reaches them like
+  buttons (`FOCUSABLE` in `gamepad.js`).
+- **Credits** (`#CreditsScreen`, from the title) says who made the game, its
+  music, and who play tests it.
 - **Short choices are buttons side by side.** A `<select class="seg">` is
   shown as a row of buttons, all in view and one click each
   (`buildSegments()`): the select stays in the page, hidden, and keeps the
   value, so everything that reads or sets it works as before. A click fires
   the `input` / `change` a real choice would; after code sets a value, call
   `syncSegments()`. Long lists (weather, colourblind mode) stay drop-downs.
-- **Settings** is one section at a time, picked from the list down its left
-  side: each `.settingsPanel` and its `.settingsTab` share a `data-section`
-  (`switchSettingsTab`). It reopens on the section it was left at. This World
-  is listed only in a game.
+- **Settings** is the whole screen, as the manual is (the user's ask of
+  2026-11-29: "more user friendly and easier to use with Gamepad"): the
+  sections down the left, each with a picture and a line of what is in it
+  (`.settingsTab`: `.stIcon`, `.stName`, `.stSub`), one section's rows in the
+  middle under its name, and on the right what the row under the pointer or
+  the controller's ring is for (`settingsHelp`, from each row's `data-help`;
+  a tab's `data-help` before a row is pointed at), with what the controller's
+  buttons do there. Each `.settingsPanel` and its tab share a `data-section`
+  (`switchSettingsTab`); it reopens on the section it was left at, and This
+  World is listed only in a game, apart at the bottom. A row is a card; a
+  click anywhere on a row with a switch turns it. **A new setting** is a row
+  with a `data-help`. With a controller a row is one stop (see *Controller*).
+  The left column is shared with the manual (`.sideMenu`, `.sideHead`); in a
+  world neither blurs what is behind it (the game draws on under it).
 - **Player settings take effect as they are moved and are kept by the server**
   (below). **World settings have no Apply or Save button:** they are saved,
   and applied to the running world, when their screen closes —
   `applyWorldSettings()` from `closeSettings()` in a game,
   `closeWorldSettingsModal()` from the world list. Both go through
-  `saveWorldSettingsFor`, which sends only what changed.
-- **The world list** plays a world in one click (Play on its card); the rest of
-  the card opens its options. **It keeps itself up to date** (`refreshWorldList`,
+  `saveWorldSettingsFor`, which sends only what changed. **The world's name**
+  is the first row of World Settings (`#worldSettingsName`, 40 characters,
+  `PUT /api/worlds/:id/settings` `name`; left empty it keeps the one it had),
+  and of This World in a game (`#settingWorldName`, the owner's alone; the
+  user, 2026-12-04: "You should be able to edit the world's name in the World
+  Settings"), saved as the settings close (`cleanWorldName`).
+- **The world list covers the whole screen**, over the mountain the camera
+  flew to (the user's layout of 2026-11-28). Down the left third, on a grey
+  that clears toward the middle (`.worldsSide`), **New World** on top, always
+  in view, and the worlds as compact cards (the picture the size it always
+  was, the name, mode, when last played). The world under the pointer — or the
+  controller's ring: `gamepad.js` sends `padfocus` — is shown large on the
+  right (`showFeature`): a bigger picture and most of what there is to know
+  (last played, created, type, weather, daylight, PvP, seed, GamePacks), the
+  card turned in toward the middle in 3D (`perspective`, `rotateY`). Import
+  World and Join a Game float over it, apart. **Clicking a card** (or the large
+  card) **chooses the world** (`chooseWorld`, class `chosen`): the list slides
+  away, the large card swings over to the left, and its options come in on the
+  right — Play, World Settings, Duplicate, Export, Back, Delete. Back (or Esc,
+  or B) steps back: options → list → title (`worldListBack`). Whatever is put
+  away is made `inert`, so neither the pointer nor the controller reaches it on
+  its way out (`focusables` skips inert parts). (It was a centred panel of
+  cards with Play and Options on each, and the options in a popup.) A world's
+  picture is taken 960 wide (`_capturePendingScreenshot`; it was 320) for the
+  large card; a world not played since keeps its small one.
+  **It keeps itself up to date** (`refreshWorldList`,
   `watchWorldList` in `main.js`): the list is asked for whenever the screen
   comes up — a `MutationObserver` on the screen's class, so however it comes
   up — and, while it is up, when the window is come back to and every four
@@ -4508,39 +5653,65 @@ How it is put together:
   every view: a screen of one texture, with nothing to read or aim by.)
 - **A controller** drives every screen through a focus ring (`.padFocus`,
   gold); see *Controller*. While it is the device in use `<body>` has
-  `usingPad` and the mouse pointer is put away. Settings → Controls lists
-  every control for the keyboard and mouse and for the controller side by
-  side (`.keyGrid.pad`; a controller button is a `kbd.pad`).
+  `usingPad` and the mouse pointer is put away. Settings → Controls and the
+  manual's Controls chapter list every control for the keyboard and mouse and
+  for the controller side by side (`.keyGrid.pad`; a controller button is a
+  `kbd.pad`).
 - **Accessibility**: `a11y-contrast` swaps the palette for white on black with
   heavier lines, `a11y-large-text` scales the text, `a11y-reduce` stops
   animation — all classes on `<body>`.
 
 ### The place behind the menus (`src/scripts/MenuScene.js`, `tools/gen_menu_scene.mjs`)
 
-The menus' background is a place, not a picture: a meadow with a couple of
-houses on it under a mountain, the sea round to one side, the player's own
-Quiddle standing in it and a few animals grazing. (It was the pack's gradient,
-flat; and then, for a while, a world loaded for the purpose — the workers and
-a few hundred chunks generated, meshed and lit, to look at two views of it.)
+The menus' background is a place, not a picture: a plain running down to a
+sandy bay of the sea, a snow-capped mountain (265 high) rising on the left,
+the player's own Quiddle standing in front and a few animals grazing (seed
+2026, about −1008, −2160; the user's brief of 2026-11-28: "an ocean in the
+background and a mountain on the side", and the camera flying to the mountain
+for the list of worlds). (It was the pack's gradient, flat; then, for a while,
+a world loaded for the purpose; then, until 2026-11-28, a meadow on seed 4242
+with the mountain behind it and the sea to one side.)
 
 - **It is a model, baked once** (`npm run menuscene` → `data/menu/scene.glb`,
-  18.0 MB). The tool generates the real terrain round a spot on a seed with the
+  36.5 MB). The tool generates the real terrain round a spot on a seed with the
   game's own generator, smooth mesher and sky-light solver — real chunks only,
-  out to 17 of them, and no far terrain — and writes what the menu's cameras
+  out to 22 of them, and no far terrain — and writes what the menu's cameras
   can see as one binary glTF with the block textures inside it. The menu loads
   that file and draws it: no workers, no chunks, nothing generated. It is on
-  screen a fraction of a second after the title.
+  screen a fraction of a second after the title. It is baked as worldGen 3
+  makes the place: the biomes of 4 would turn nearly half of its plain to
+  steppe.
 - **Only what the cameras can see is in it.** A chunk no view faces and a face
   turned away from every place the camera will be are dropped; then the scene
-  is drawn in software from each of those places (the two views at
-  2560 × 1440, and 23 places on the way between them at 1280 × 720): a depth
-  picture, then every triangle asked whether any of it is at the front
+  is drawn in software from each of those places (the three views at
+  2560 × 1440, and 31 places along each flight at 1280 × 720, `PATH_STEPS`): a
+  depth picture, then every triangle asked whether any of it is at the front
   (`visible`). What is hidden from all of them — the far side of every ridge,
-  the land behind a house, nearly all of every cave — is left out: about 460
-  thousand triangles are kept of 4.6 million. So **the views are part of
-  the bake**: move a camera (`SCENE`, at the top of the tool) and bake again.
-  `--all` keeps every face the sky lights instead — the whole place, to look
-  round in a viewer, at many times the size.
+  the land behind a house, nearly all of every cave — is left out, and so is
+  what lies past the end of the haze from every place it is seen from (each
+  place's own fog: `fogEnd`, three blocks of room). About 0.9 million
+  triangles are kept, most of them seen only on the way: the flights pass over
+  a lot of land, and the intro looks over all of it. So **the views and the
+  flights are part of the bake**: move a camera or a path (`SCENE`, at the top
+  of the tool) and bake again. `--all` keeps every face the sky lights instead —
+  the whole place, to look round in a viewer, at many times the size.
+- **A camera on the ground stands on the ground as it is drawn**
+  (`drawnGround`: the chunk under it is meshed first and the up-facing face
+  under it found, as for the figure's feet), in the bake and in the menu
+  alike. It used to be put over the top of the block in the bake — up to a
+  block higher than the menu put it on smooth ground — and the strip of ground
+  just in front of the menu's camera, under the bottom edge of every picture
+  the bake took, was left out: holes in the land along the bottom of the screen.
+- **Model blocks are drawn, small plants are not** (since 2026-11-30): the
+  branches trees are made of and the leaves' sprigs, as the game draws them;
+  grass and flowers are taken out of the land before it is meshed (`PLANT`),
+  as they always were left out — by the camera they would stand in front of
+  the figure and the animals. They count for nothing to the ground, the light
+  or the trees, so nothing else changes.
+- **Trying a view**: put it in `SCENE.looks` (`{ at: [x, y, z], yaw, pitch,
+  fov }`: kept as if it were a view), bake, and in the menu
+  `window.__wwMenuScene.view(look)` puts the camera there. Empty when shipped
+  — every look costs what it sees.
 - **The file** is glTF 2.0 with two common extensions
   (`KHR_mesh_quantization`, `KHR_texture_transform`), so three.js, Blender and
   Babylon open it, textured and unlit. There is a material for each block
@@ -4551,8 +5722,8 @@ a few hundred chunks generated, meshed and lit, to look at two views of it.)
   viewer ignores it: `_BLEND` on each vertex (the texture of the ground that
   spreads over this one's edges, the sides it comes from, the baked sky light,
   and its glow with one bit for natural ground), and `extras` on each material
-  (leaves, water) and on the scene (`wonderWorld`: the views, where the figure
-  and each animal stands, the hour, the fog).
+  (leaves, water) and on the scene (`wonderWorld`: the views, the paths between
+  them, where the figure and each animal stands, the hour, the fog).
 - **It is drawn to look like the game**, by a small renderer of its own on a
   canvas of its own (`#menuCanvas`): the textures as one array, the game's
   light sum from the baked sky light and the sun of the scene's hour
@@ -4562,12 +5733,30 @@ a few hundred chunks generated, meshed and lit, to look at two views of it.)
   cloud. They are not the game's shaders: its weather, shadows and clouds are
   not here.
 - **The camera does not move unless it is sent.** It rests at one of the
-  file's views — `title` behind the title screen, `worlds` behind the list of
-  worlds. **Play** puts the menu away, sends the camera to the other view
-  (`goToWorlds` → `__wwMenuScene.goto('worlds')`: 2.4 seconds, eased, along
-  the straight line the bake looked along) and then brings up the list;
-  **Back** does the same the other way (`backToTitle`). Leaving a world
-  arrives at `worlds`.
+  file's views — `intro` (high up and far back over the bay, the whole place
+  small below: the first screen, *User Interface*), `title` (on the ground,
+  the Quiddle close in front, the bay ahead and the mountain on the left)
+  behind the title screen, `worlds` (up in the air over the bay, the peak
+  before it along its ridge, the sun behind) behind the list of worlds.
+  The first screen flies `intro` → `title`; **Play** puts the menu away, flies
+  the camera to `worlds` (`goToWorlds` → `__wwMenuScene.goto('worlds')`) and
+  then brings up the list; **Back** flies the same way backward
+  (`backToTitle`). Leaving a world arrives at `worlds`. A view may carry its
+  own fog (`fog`: the intro's reaches further), eased between the two views
+  on the way.
+- **The flights** (`engine/MenuPath.js`, shared by the menu and the bake, so
+  the camera only passes what was kept): each a cubic Bézier through two
+  control points the file gives (`paths: [{ from, to, c1, c2, turn }]`). Title
+  to worlds goes away over the figure's head and out over the beach and the
+  bay, climbing, and round to the left onto the mountain, coming in at it from
+  the east; the intro comes down out of the sky to the figure. Yaw, pitch and
+  field of view turn over the first `turn` of the way, so the camera faces
+  where it is going before it arrives and glides in. A pose is a function of
+  how far along the way it is, and time is eased into that (smootherstep,
+  `TRAVEL` 3.2 s, by the clock — a slow frame does not slow the flight), so
+  going back is the same flight in reverse, and one turned round half way
+  goes back from where it is. Two views with no path between them in the
+  file get the straight line.
 - **The bake is for a 16:9 picture.** On a wider one the view is cut at top
   and bottom instead of reaching further to the sides, where nothing was kept
   (`place()`).
@@ -4620,7 +5809,19 @@ pane added a name — so `PUT /api/settings` leaves `profiles` alone.
 
 A player has a name, and the names used on this machine are kept in a list
 with the look that goes with each, and a code nobody is shown (`profiles`:
-`[{ name, skin, code }]`; see *Who a player is*).
+`[{ name, skin, code, slots, slot, pics }]`; see *Who a player is*).
+
+- **Ten looks a name** (the user's ask of 2026-11-29: "save, edit, and select
+  10 skins"). `slots` holds up to ten looks (`null` where none is saved),
+  `slot` the one worn — which is `skin` — and `pics` a small picture of each
+  (a webp data URL, rendered off screen from the Character screen's figure:
+  `Character.portrait`). They are along the top of the Character screen
+  (`#skinSlots`, `renderSkinSlots` in `main.js`): click one to wear it;
+  whatever is changed is kept in the slot worn; an empty slot (+) saves a copy
+  of the look worn there and wears it; right-click (a controller's X) clears
+  one, after a question (never the last). The server checks what it is sent (`cleanLook`,
+  `cleanPic`: ten slots, numbers and short strings, pictures of at most 90 KB).
+  A name from before has its look as its first slot.
 
 - **The first time the game is opened it asks for one**, before the title
   screen (`enterGame`); after that it starts with the name chosen last
@@ -4749,7 +5950,7 @@ the box is open. Everything is put on the page as text, never as markup.
 | `/kick <player>` | Send a player away (see *Sending a player away*) | yes |
 | `/pvp <on\|off>` | Whether players can hurt each other (`/pvp` alone says) | yes |
 | `/time set <day\|noon\|sunset\|night\|midnight\|0-24>`, `/time add <hours>` | The time of day (`/time` alone says what it is) | yes |
-| `/weather <type>` | A weather type held, or `dynamic` (`/weather` alone lists them) | yes |
+| `/weather <type>` | A weather type now, or `dynamic` (what the land would have); with the Weather Cycle on it changes on from there (`/weather` alone lists them) | yes |
 | `/gamemode <survival\|creative\|spectator> [player]` (`/gm`) | A player's mode | yes |
 | `/tp <player>`, `/tp <x> <y> <z>`, `/tp <who> <player>`, `/tp <who> <x> <y> <z>` | Move a player; `~` is where they are | yes |
 | `/give <item> [count] [player]` (or the player first) | Hand over up to 640 of an item | yes |
@@ -4757,6 +5958,7 @@ the box is open. Everything is put on the page as text, never as markup.
 | `/kill [player \| selector] [mob \| tag \| arg=value …]` | Kill players or mobs (below) | yes |
 | `/summon <mob> [count]` | Up to 16, round whoever asked | yes |
 | `/setblock <x> <y> <z> <block>` | `air` removes one | yes |
+| `/settings`, `/settings <setting>`, `/settings <setting> <value>` | See or change the world's own settings, as its World Settings screen would — `name`, `gamemode`, `difficulty`, `daylightcycle`, `weathercycle`, `pvp` (and the names Minecraft gives some: `dodaylightcycle` …) — saved with the world and put to work at once (`setSetting`) | yes (the world's owner, or an operator) |
 
 A player is named by their name in any case, or by the one name it begins; a
 name with a space in it goes in quotes. `Commands.js` knows nothing of the
@@ -4790,6 +5992,73 @@ players (`act` `kill`). When every match is wanted (`@e`, no `limit`) each
 other game is sent the filter too (`act` `killmobs`) and kills the mobs it
 runs that match: those round a player far from the owner's are not shown to
 it. The announcement counts only what the owner's game knew of.
+
+### Structures (`world.js`: *Structures*; `main.js`: STRUCTURES; `engine/StructureFile.js`)
+
+The user, 2026-12-05: "Add a structure post that allows users to interact
+with it and copy structures … using a custom file format that Wonder World
+will understand. In the near future, we'll add GamePack support for these
+files." A **Structure Post** (block 1250, `interactType` `structure`; 4 planks,
+2 iron ingots and glass at a crafting table) opens a screen
+(`#StructureScreen`) when used:
+
+- **The box**: its corner from the post (east, up, south, each ±
+  `STRUCT_REACH` 64) and its size (up to `STRUCT_MOST` 64 × 128 × 64),
+  outlined in the world while the screen is up. What was set at a post is kept
+  with the player's settings, by world and place (the last 64 posts); a new
+  post starts from the last one used.
+- **Copy Box** takes what is in it as a structure: the names of its blocks (not
+  ids: a GamePack's may differ) in runs, a layer at a time. **Save Box to
+  File** copies it and writes it as a `.wwstruct` (the save window, else a
+  download); **Load File** reads one. The structure held is this game's and
+  stays across worlds: copied in one, built in another.
+- **Build Here** builds the structure held with its low corner at the box's
+  (the box takes its size), a few milliseconds a frame (`STRUCT_BUDGET_MS`),
+  drawing the chunks it touched again when done; **Build its air too** says
+  whether its air clears what is there. In Creative only, and with others in
+  the world the host's and the operators' only. It goes to the other games as
+  one message in parts (`struct`, `STRUCT_PART` 40,000 base64 characters,
+  protocol 6), each building it for itself — a message a block would be tens
+  of thousands.
+- **The file** (`StructureFile.js`): one JSON object, gzipped —
+  `{ format: "wonderworld.structure", version: 1, name, size, offset,
+  palette, blocks, game, created }`, `blocks` runs of `[n, i]` over the
+  palette, x fastest, then z, then y. JSON not gzipped is read too. Nothing in
+  one is trusted (`decodeStructure`, `unpackStructure`): every part checked,
+  at most 8 MB packed and 48 MB unpacked, names of blocks the game does not
+  know left out where it is built (and said).
+- Not copied: what is in a chest (a chest is built empty). Not turned: a
+  structure is built the way it was copied.
+- **A picture of it** (`StructurePreview.js`, at the top of the screen; the
+  user, 2026-12-07: "The Structure block needs to have an interactable screen
+  showcasing the structure build"): the structure held, or what is in the box
+  now (`Held` / `Box`; the box's is taken again every 2 s, at most once in
+  300 ms), as a little model on a renderer of its own (`#structPreview`) that
+  turns slowly — drag or the wheel, or ↺ ↻ + −, and it waits 4 s before it
+  turns by itself again. Every block is a cube in the colours its textures
+  average to (its top, its sides; `__wwStructure.preview` from world.js),
+  shaded by the way each face looks; a block that is not a cube a smaller one;
+  glass, leaves and water see-through. Only faces with no cube against them are
+  made, at most `MOST_QUADS` (400,000). It draws only while the screen is up.
+- **Connectors** (`STRUCTURE_CONNECTOR`, block 1251; the user, 2026-12-07: "an
+  invisible post (until you're holding the item in your hand) that allows
+  pieces of structures to connect"; 2 sticks, an iron ingot and glass at a
+  crafting table make 4). A block with nothing drawn and nothing to stop a body
+  (`BlockShapes` `connector`). While its item is in the hotbar slot or the
+  offhand, the connectors within `CONN_REACH` (48) are shown as posts of violet
+  glass (`_drawConnectors`: one instanced mesh, at most `CONN_MOST` 512) and can
+  be aimed at, mined and built against; otherwise the crosshair passes through
+  them (`_inDrawn`) and a block put down there takes their place
+  (`_replaceable`). world.js keeps those in the loaded land (`_connectors`: by
+  each chunk's palette as it comes, and by every edit). A structure copied with
+  connectors in it keeps them, and with **Join at a connector** on (the
+  default) it is built with one of its connectors on one in the world within
+  40 blocks of the box — the pair that moves it least from the box
+  (`_structJoin` in main.js) — and the outline shows where. So pieces made to
+  meet, a room and a corridor, a tower and its wall, line up exactly.
+
+`test/structure.test.mjs`: a structure through the file and back; files that
+are not one, too big, cut short or lying about their size refused.
 
 ### Export World and Import World (`server.js`: *Export and import*; `main.js`)
 
@@ -4950,24 +6219,140 @@ change (`settings.skin`, and with the name).
 
 ---
 
-## GamePack System
+## GamePacks (`server/gamepacks.js`, `engine/GamePackData.js`, `GamePacks.js`, `engine/Assets.js`)
 
-GamePacks are JSON + asset bundles loaded at startup. Multiple packs can be active simultaneously — later packs do not override earlier ones (first-registered wins for blocks and biomes).
+The game's own definitions (`data/blocks/`, `items/`, `biomes/`, `entities/`,
+`recipes/`, `terrain/`) are loaded once at startup, in one answer
+(`GET /api/data/bundle`: every file's JSON, in the manifest's order, read
+afresh each time — about 90 ms for the ~1,450 files) and merged in that order
+(`loadFromManifest`, first of an id wins), into `mergedGamePackData` in
+`main.js`, which goes to `world.js` in `startWorldLoad` and from there to the
+workers' `init`. A server without that route has them fetched 24 at a time.
+A pack that lacks a block the generator asks for gets a similar block
+(`blockIdOf`). The engine owns all generation algorithms: data only, no code.
 
-World generation parameters (blocks, biomes, and `terrain` — the world-wide
-settings in `data/terrain/geology.json`) from all loaded packs are merged into
-`mergedGamePackData` in `main.js` and passed to `world.js` via the
-`startWorldLoad` event, and from there to the workers' `init`. A pack that
-leaves out `terrain` gets the generator's built-in geology; one that lacks a
-block the generator asks for gets a similar block (`blockIdOf`).
+**A GamePack is played with a world**, not with the game: a world names its
+packs (`packs` in its `world.json`, chosen in New World or the world list's
+World Settings), and only while that world is open is the game changed by
+them. Settings → Game → **GamePacks** lists this machine's packs, imports one
+from a .zip, deletes one the player added, and opens the folder they are in.
 
-The engine owns all generation algorithms. GamePacks provide configuration data only — no executable code.
+### What a pack is
 
-The definitions come in one answer (`GET /api/data/bundle`: every file's
-JSON, in the manifest's order, read afresh each time — about 90 ms for the
-~1,450 files) and are merged in that order (`loadFromManifest`); a server
-without that route has them fetched 24 at a time. There are well over a
-thousand — a file a block — and a browser asks a server for six at a time.
+A folder — the game's own `gamepacks/` (shipped, read-only in the desktop
+app) or the player's `user/gamepacks/` under the data folder, where Import
+puts them; one there with the name of a shipped one is used in its place —
+laid out as `data/` is:
+
+```
+My Pack/
+  pack.json                    { "name", "version", "author", "description" } (optional; gamepack.json is read the same way)
+  blocks/*.json  items/*.json  biomes/*.json  entities/*.json  recipes/*.json  terrain/*.json
+  textures/…                   stands in for data/textures/… : textures/blocks/Stone.png repaints stone
+  sounds/<folder>/<name>_<n>.ogg   stands in for the game's takes of <name>; a new name is a new sound
+```
+
+- **A definition with the key of one of the game's changes only the fields it
+  names** (`{ "id": 3, "hardness": 9 }` makes stone harder), shallowly — a
+  `textures` object it names is its whole. `"replace": true`: the whole
+  definition is the pack's. `"remove": true` takes one away — anything but a
+  block, whose id may be in saved land. A new key is a new thing and must be
+  whole (a block needs its `name`, and an id of its own: 3000 and up is clear
+  of the game's families). Keys: blocks and items and entities and recipes by
+  `id`, biomes and terrain by `name` (`KEY_OF`).
+- **Several packs: the first in the world's list has the last word**
+  (`mergePacks` lays them from the last to the first).
+- **Files stand in by path** (`engine/Assets.js`): everything that fetches a
+  texture or a sound asks `assetUrl("data/…")` first — block textures
+  (`_buildBlockTextureArray`), the inventory's pictures (`itemTextureSrc`,
+  BlockIcons), mob textures and `layers.json` (MobModels), sounds
+  (`Sound.setPackSounds`), the Character screen's pictures, and the page's
+  own images of `data/textures/UI/` (`_swapPageImages`: hearts, logo). A
+  block's texture file of a new name gets a texture-array layer as any does
+  (255 at most, 218 used by the game).
+- **A new creature** wears one of the game's models (`"model": "cow"`) and,
+  with `"skin": "zebra"`, textures of its own: each of the model's layers
+  `cow_<n>` is the pack's `textures/entities/zebra_<n>.png` where it has one
+  (`MobModels._skinned`), laid out as the model's own file (`layers.json`
+  of the layer it stands for). Its sounds are `zebra_idle`, `zebra_hurt`.
+- **The older `gamepack.json` packs** (HD, Minecraft, Pre-Release) are read
+  for their name and their files. The lists of blocks and biomes in one are
+  whole copies of the game as it was then, not changes, and are not taken:
+  laid over the game now they would undo its blocks and biomes.
+- **Checked, all of it** (`GamePackData`): only pictures, sounds and JSON
+  are kept (`PACK_FILE`: png jpg webp gif ogg wav mp3 m4a flac json — no svg,
+  html or script), paths stay inside the pack and the game's data, a
+  definition's key has the game's shape, texture names and an item's `icon`
+  stay among the game's textures (no URL elsewhere), nothing in a definition
+  reaches an object's prototype, and sizes are capped (`PACK_LIMITS`: 4,000
+  files, 32 MB a file, 256 MB a pack, 64 KB a definition). What fails is left
+  out and listed as a problem on the GamePacks screen. A file the same as the
+  game's own (by SHA-256) is left out too: it changes nothing, and nobody need
+  download it. A pack is read when asked for and again when a file in it
+  changes (looked at at most every 2 s), so a pack maker sees a change the
+  next time the world is opened.
+- **Import** (`POST /api/gamepacks/import`, `readZip`): plain zips, stored or
+  deflated (not encrypted, not Zip64), each entry no larger than it says; a
+  zip of the pack's folder is the pack; anything a pack may not hold is left
+  out; one of the same name the player added before is replaced.
+
+### Playing a world with packs (`main.js`: *GAMEPACKS*)
+
+`startWorld` lays the packs down first (`preparePacks`) and only then starts
+the world (`_startWorldNow`); `leaveWorld` lets them go (`dropPacks`).
+`GamePacks.activate` merges the definitions over the game's own
+(`gamepacks.base`, kept at startup) and sets the files' URLs; `_packsChanged`
+puts the merged definitions in `mergedGamePackData`, forgets the creative
+inventory's entries and redraws the item pictures (only the shape icons of
+blocks a pack changes, or whose textures it repaints, are drawn again: the
+game's own are kept in `_shapeIconsBase`). A world without packs starts as it
+always did, at once.
+
+| Who | Where the packs come from |
+|---|---|
+| This machine's world (and the further panes of its split screen) | This machine's server, as they are (`useLocal`). A pack the world names that is not here: the player is asked whether to play without it |
+| A guest from the network | The host's server — the page came from there, and the middleware lets a guest read the open world's packs and nothing else. They are told which packs and how big (`#PackPrompt`), and choose: **Download and Join** fetches every file into memory first (`fetchAll`, blob: URLs, with a bar), or **Cancel** sends them back with a word why |
+| A guest of an online game | The host's game, through the room, at the door (below) |
+
+### Online (protocol 5)
+
+Every game says which packs it plays with (`gp`: `packsKey`, a fingerprint of
+the packs' ids and versions in order). A host whose world has packs turns away
+a game without them with the refusal `packs` and an **offer**
+(`GamePacks.offer`: the packs' names and sizes, and the fingerprint and size
+of an index); `OnlineSession.enter` hands it to `onPacks` (`main.js`:
+`onlinePacks`), which asks the player and downloads, and the game knocks
+again with its new `gp` and `content`. The content check is as it was: the
+packs' blocks and biomes are part of what a world is made of. The lobby lists
+a room by the game's content without packs (`baseContent`), so a public room
+with packs is shown to games that can download them.
+
+**Sent as little as can be** (Ably bills every 5 KiB a message begins and caps
+an account at about 1.2 GiB an hour):
+
+- One **index** first: every pack's definitions and list of files, as one
+  gzipped JSON — definitions compress about tenfold together.
+- **Only the files this game has not got**: each is checked against its
+  SHA-256 and kept in IndexedDB (`cache`: a week at most, 256 MB, the oldest
+  first out; in the desktop app the page's origin, and so the cache, is new at
+  each launch). A game that joins again, or a second player of its split
+  screen, downloads nothing.
+- **Each file as small as it goes**: gzipped where that saved 3% or more (the
+  server works it out once: JSON, WAV); pictures and Ogg, compressed already,
+  as they are.
+- **Small files together**: one ask wants up to 1 MiB, of as many files as fit
+  (`pb`: `[[hash, from, length], …]`), answered in messages of exactly twelve
+  billing units (`PACK_PART_BYTES`) — a 1 KB texture does not cost a message
+  of its own. A file over half a MiB comes in 1 MiB asks of its own.
+- **On a line of its own** (`_paced` lanes, `RATE.PACK` 80 ms: about 750 KiB a
+  second, under Ably's 1 MiB a channel), so a download never holds up the
+  chunks another guest is waiting for.
+- A game at the door may ask for pack bytes and nothing else (`_onUp`), no more
+  than 1 MiB an ask and a few downloads' worth in all, and not if it was sent
+  away.
+
+In the test (`test/gamepacks.test.mjs`) a 1.49 MB pack travelled as 1.34 MB
+and was billed 273 units of 5 KiB, where 261 is the least those bytes could be.
 
 ---
 
@@ -4978,6 +6363,10 @@ opens a window pointed at it.
 
 - **Sound may start without a click** (`autoplay-policy`), so the menu music
   starts with the game; a browser makes a page wait for the first click.
+- **The music is not the system's media** (`disable-features=
+  HardwareMediaKeyHandling,MediaSessionService`): Chromium would list it in
+  Windows' media controls and take the keyboard's play/pause key for it, and
+  the music's own check for other media playing would find it (see *Sound*).
 - **The server binds an OS-assigned port** (`PORT=0`) on **loopback only**
   (a second listener, for guests, only while a world is open to the network:
   see *Playing together*). A
@@ -5052,15 +6441,26 @@ matter — dropping any one puts the cost back.
    chunks in one region meant 64 full decodes of the same data, serialised behind
    the region lock. That made loading a saved world **~13x slower than
    generating it from scratch** (31 ms/chunk vs 2.3 ms).
-2. **The region file is a flat binary blob** (`WWR2` magic), gzipped. The old
-   format was JSON with base64-encoded indices, which inflated the payload by a
-   third and made each read a multi-megabyte string parse. Decoding is 2.3x
-   faster and files are ~38% smaller. Legacy JSON regions are still read
-   transparently and get rewritten as binary on the next save.
+2. **The region file is a flat binary blob** (`WWR3` magic, with the height of
+   its chunks), gzipped. The old format was JSON with base64-encoded indices,
+   which inflated the payload by a third and made each read a multi-megabyte
+   string parse. Decoding is 2.3x faster and files are ~38% smaller. Legacy
+   JSON regions and `WWR2` (no height: 448) are still read transparently and
+   get rewritten as `WWR3` on the next save.
 3. **A `chunk-index.json` sidecar lists saved chunk keys.** `getManifest` used to
    decode every region file in the world just to enumerate keys — a full-world
    scan on every open, growing with how much the player had explored. Worlds
    without an index are scanned once and then get one written.
+
+**And it never holds up the window** (the desktop app runs the server in the
+same process; 2026-12-06, looking for the CPU spikes). A region is read and
+written with `fs.promises`, compressed at gzip level 4 (`REGION_GZIP`: the
+default 6 took 126 ms for a region of 640-high chunks, which is written whole
+every second or so while new land comes in; 4 takes 46, for a file a tenth
+bigger), and the index is written in the background, one write at a time per
+world with every key added meanwhile (`_writeIndex`). It was written
+synchronously after every save that added a key: every second while new land
+came in, the list of every chunk ever saved.
 
 Measured on 225 chunks of real terrain, cold process:
 
@@ -5217,13 +6617,21 @@ against `CHUNK_VOLUME` and treats a mismatch as "not saved" (regenerating it)
 rather than letting `Buffer.copy` silently truncate it into corrupt terrain.
 New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 
+**The world got taller on 2026-12-05** (448 → 640, `WORLD_FORMAT` 2 → 3; its
+bottom where it was). A world saved before is not lost: its chunks are laid
+out again as they are read (`relayoutChunk` in `server.js`: each z slice
+copied, the levels above air; `OLD_HEIGHT` 448 for a region or a file that
+says no height), and saved at the new height. Its generator is the one it was
+made with, so its mountains stay under the old top; only worlds of worldGen 5
+have the taller ones.
+
 ---
 
 ## Testing
 
 | Command | What it does |
 |---|---|
-| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), a mob's look made over several frames (nothing to draw or strike until it is ready, then the very look made at once; one let go of meanwhile never shown), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a source spreading level by level, falling, draining with its source, two sources making a third, what it washes away, and its surface drawn as one sheet), the blocks that are not cubes (every definition hangs together, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants and the four rules of its shape on random ground, water carried over a shore, sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second), day cycle and weather (the moon's phase lighting the night — a full moon many times a new one, which casts no light — coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (legacy worlds unchanged, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back; a Quiddle's look saved short mended, keeping what was saved and its gender), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared; the world's mobs kept with every choice of their looks), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused; /kill's selectors and their arguments, and the filter another game is sent read the same there), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge. Fast, no browser. |
+| `npm test` | Chunk storage (filled rows only, edits anywhere, snapshots, the save format), mob navigation and behaviour (paths round pits, walls and water, jumps, no walking off cliffs, fleeing, chasing, fish; hurt by a long fall and not a short one, nor into water; pushed apart, and never off a cliff by it), mob models (texel layout, geometry facing out and agreeing with the painter) and gaits (feet that are down do not slide), a mob's look made over several frames (nothing to draw or strike until it is ready, then the very look made at once; one let go of meanwhile never shown), the Quiddle's hair (one mass over the skull for every style, which takes each style's shape facing out, under a hat too; every style on its hairline — off the eyes and the ears, down to the nape — and the painter's angle round the skull is the skull's; the heaviest look of all within the vertex budget, and a villager's within its average), its clothes (each top, bottom and pair of shoes its own build; every vertex of the body finite; a bigger head grown about the neck), its face (every eye, brow, mouth, mark and make-up drawing something of its own; a blink shutting every kind of eye at any size, with no white left; every expression changing the face, and only inside the boxes it says; the sizes reaching well over twice the smallest; the face's key holding all it is drawn from) and its looks (every layer a look asks for listed and painted, dyed a colour of the palettes; villagers and "Surprise me" keep to their gender; looks saved before the remake and before the full editor translated; the Character screen offering every choice once, with a picture rendered for every choice that is a shape), water (a bucketful spreading into a puddle that soaks away, filling a pit, running downhill, never more than was poured; a channel dug from a lake filling to its level, kept when dammed; a stream running to the nearest way down, and on as loose water when stopped; the generator's river steps standing still; what it washes away; and its surface drawn as one sheet, and a stream the simulator runs down a smooth hillside one sheet on it, with no fins at its steps), the blocks that are not cubes (every definition hangs together, branches joining the wood beside them as thick as the thinner, every tree one piece of wood from its root, leaves growing a sprig out of each face open to the air, a crown drawn round one closed surface turned outward and a block of leaves alone a ball, round wood — straight, bent, tapering, rounded off and cut — facing outward inside its blocks and one surface wherever two pieces of a grown tree meet, what stops a body is turned to its facing, a fence joins and is not jumped, a sofa turns a corner as stairs do, an open curtain is met across its whole width, every model drawn inside its own block), mesher correctness (incl. normals facing out, packed vertices, torch/lantern models inside their voxel, cutout and translucent blocks against each other, translucent faces in back-to-front order from any viewpoint, and the ground-blend codes), smooth-terrain invariants and the four rules of its shape on random ground, steep ground (a step of three a slope, a cliff a wall, a pillar a pillar, closed, met as drawn, not walked up), rough cave roofs (closed — no hole where a ceiling climbs in x and in z at once — and inside their columns), water changing nothing of the shape of the ground (a lake's bed and shore as with it drained, closed, the water carried on over the shore only where the ground is under it, and not on into a dry hole beside it), sky- and block-light rules and seams, what is left out of the draw (lines of sight through real terrain never end on it; the mesher's section order; joined faces against a cell-by-cell flood), long frames in the player's physics (the same landing and damage at 10 to 144 frames a second) and swimming (holding jump floats the player at the waterline without leaving the water, a tap leaps out, swimming into a bank at the water's level climbs onto it), day cycle and weather (the moon's phase lighting the night — a full moon many times a new one, which casts no light — coverage, rain only under cloud, climate localisation, lightning placement), worker replies vs. the mesher and solver (for both generators), far-terrain tiles (well formed, deterministic, seamless between neighbours, equal to the chunks' surface at step 1 and close at step 4, their trees standing where the generated chunks have them, a changed chunk's surface replacing the generated one), world generation (the legacy generators unchanged — worldGen 1's and the frozen worldGen 2's — and worldGen 3's, 4's and 5's worlds too; worldGen 6's rivers only ever going down, from water to water, where 5's dip; which biomes each version has, each at its place, and the one taken out never chosen; a river through a pool its bed the pool's; rivers above the sea that step down in falls and go through caves, their water holding under the water simulator, raising no land out of the sea and crossing no inlet on their own level, flat worlds of both kinds, determinism, one column equal to the chunk's, no water beside or above air in lake/river/coast/swamp/fjord country across seams, every named block and texture exists, land/sea and biome balance on four seeds, time per chunk), current-world climate, chunk scheduling (every chunk meshed, once, however the player moves; the loaded area is the square and a ring past it; in a blocky world an edit beside wood re-meshes the chunks the wood surface reads), mobs with several players (they appear round each; players together fill a place no faster and no fuller than one; a mob is run by the game of the player nearest it, changes hands without leaving anyone's sight, and takes a blow from whoever strikes it; a player pushes a mob away from them, and mobs that stand in each other move apart), mobs that are left behind (asleep and none lost, the same ones back where they were, saved whether up or asleep, a guest's kept by the owner's game and handed back; a Quiddle's look saved short mended, keeping what was saved and its gender), multiplayer on the server's side (sessions: host, journal, who is told what; two players of one name numbered, and a number that comes free given again; a player sent away by the host, and by nobody else, and not let back in under another name; each player's own state file; everything a guest from the network may and may not reach; reports kept, counted, cut to shape and cleared; the world's mobs kept with every choice of their looks), commands (a line read, a quoted name kept whole; who may and who may not; what each asks of the world, and nonsense refused; /kill's selectors and their arguments, and the filter another game is sent read the same there), chunk-persistence round-trip (the server's, and the game's own `WorldClient` + `ChunkData` against it), a world exported to a file and imported again byte for byte (and files that are not worlds, are cut short, or reach outside a world's folder refused), semver precedence, and the update status bridge; structures (copied, written to a `.wwstruct` and read back, every kind of bad file refused), the wood surface (2 × 2, 3 × 3 and 5 × 5 squares one round log, closed and facing out, a floor of logs and a 2 × 2 one high left as blocks, a trunk thinning from r 7 to r 6 with no end where it changes, a 3 × 3 under a 2 × 2 and a branch on a 2 × 2 tapering into them, a log and a limb across a chunk's edge one closed surface, a limb lying on the ground, a tree of branches one closed surface with its vertices on the field's zero) and worldGen 5's biomes (fifteen new ones found on the seeds, a variant of every biome, variants never chosen by the climate itself); worldGen 6 pinned to a hash; the moon's phase by the night (a half moon the first night, full the third, the same all night, changing at noon); the climate round the player changing gradually at a biome's edge; a passage a block wide and a block and a half high squeezed through, and the player standing up past it. Fast, no browser. |
 | `npm run bench:load` | Saves 225 chunks of real terrain, then times a cold re-open against generating them fresh. |
 | `npm run bench:pipeline [radius] [seed]` | Times each worker stage (generate, compress, mesh blocky/smooth, section connectivity, light) on real terrain and prints a hash of each stage's output — compare hashes before and after an optimisation to prove it changed nothing else. |
 | `npm run bench:render [scenario …]` | Runs the real game on the real GPU (headless, vsync and frame cap off) and prints fps, frame-time percentiles, main-thread tick time, draw calls, heap and shadow redraws for each graphics preset, a thunderstorm, the Normal preset with twenty mobs round the camera (`mobs`: how many were posed, and how often the whole shadow map was copied for them) a fly-over that streams terrain in, and a walk (`walk`: on foot in Survival at the Normal preset, round a slow circle among a dozen mobs, by a made-up controller: the body, the hands, footsteps and the land streaming in as a player has them). `preset+key=value` changes one setting (`normal+shadows=off`) to price it, and `fly+key=value` and `walk+key=value` do the same for those. `BENCH_PROFILE=1` adds a main-thread CPU profile with the longest busy stretches, `BENCH_UNMIN=1` serves unminified Three.js so the profile names its functions, `BENCH_TRACE=1` breaks down every main-thread task over `BENCH_TRACE_MS` (50), and `BENCH_VSYNC=1` keeps 60 Hz pacing — the test for hitches as a player sees them, since with the cap off the main thread stalls waiting for the GPU — and `BENCH_EVAL="window.__wwMemory()"` prints, after each scenario, where the world's memory is (voxels, light volumes, chunk geometry on the GPU) and how many chunk meshes are visible. Laptop results swing with heat and background load: compare runs made in one session, and prefer `BROWSER=<chrome.exe>` — headless Edge can be marked hidden (no frames) when the display is off. |
@@ -5231,14 +6639,15 @@ New worlds record `format`, `worldHeight` and `worldMinY` in their metadata.
 | `npm run mobshots -- [--only cow,quiddle] [--out dir] [--clay]` | Stands the mob models on a stage (`test/mob_viewer.html`, real GPU) and screenshots each from all round (painted, and in plain clay to judge the shapes), square on from the side, the front and above, in its variants, through a stride at a walk and at a run, and in its poses (grazing, looking round, striking, falling, swimming, dead). `--clay` draws every shot unpainted. `--review [--only sweater-grey,vest-grey,…,hair,hands]` renders five people (a grey bearded man in a jumper, an auburn one, a woman in a dress, blue overalls, a waistcoat and a cap) from the front, three-quarter, both profiles, the back and three-quarter back, above eye level, below it, across a field and up close, then every head of hair bare and under each hat from front, side and back, the beards, and the hands; `--custom <file.json>` renders any `[{ name, list, opts }]` as `window.show` takes them. Open `/test/mob_viewer.html?model=cow` through the dev server to turn one by hand. |
 | `npm run mobtex [-- --only quiddle_hat]` | Repaints `data/textures/entities/*.png` from the model definitions (see *Mobs*); `--only` repaints just the files whose names hold that text. Shared out among a process a core (`--serial`: one): about a minute and a half on a laptop's 12 threads, most of it the Quiddle's 267 layers (`tools/quiddle_textures.mjs`); writes `layers.json` beside them. |
 | `npm run quiddleicons [-- --only hair,hat]` | Renders the Character screen's pictures of every choice that is a shape (`tools/gen_quiddle_icons.mjs`, real GPU, about 15 s). Run it after `mobtex`. |
-| `npm run menuscene [-- --all] [--out file.glb]` | Bakes the place behind the menus (`data/menu/scene.glb`) from the game's own terrain: prints how much of it was kept, and where the figure and each animal was put — with a warning for one on a slope, or whose feet cannot be seen from its view. About half a minute. See *The place behind the menus*. |
+| `npm run menuscene [-- --all] [--out file.glb]` | Bakes the place behind the menus (`data/menu/scene.glb`) from the game's own terrain: prints how much of it was kept, and where the figure and each animal was put — with a warning for one on a slope, or whose feet cannot be seen from its view, and for a flight that passes within a block and a half of the ground. About a minute. See *The place behind the menus*. |
 | `npm run itemtex [-- name …]` | Repaints the item icons, 64 × 64 (`tools/gen_item_textures.py`; Python with Pillow and numpy). See *Item icons*. |
 | `npm run sounds [-- name …] [--wav]` | Makes the sounds in `data/sounds/` (see *Sound*); `WW_SOUND_OUT=<dir>` writes somewhere else to listen first. |
 | `npm run blocktex [-- name …]` | Repaints the block textures (`tools/gen_block_textures.py`; Python with Pillow and numpy). See *Block System*. |
 | `npm run decor` | Writes the blocks that come in families, with their items and recipes (`tools/gen_decor.mjs`); `npm run decortex [-- name …]` paints their textures. See *Blocks that are not cubes*. |
-| `npm run test:decor` | The real game (the screenshot tool, on the GPU) with `test/decor.live.js` run in its page: a player who looks at things and uses them, through a made-up controller — so **no pointer lock, and nobody's mouse is taken**. A door opened, looked through and shut — with its own sounds, and a gate's — put down with its top and broken as one; slabs low, high and made whole; stairs and a wall slab turned right; a chair (which rests the player); an open curtain shut through its gap; a bed slept in at night and by day — the clock cut forward a step at a time, every two seconds or less, by different amounts, each time with the screen fully dark, waking at sunrise and at sunset, energy, health and hunger as they should be, and a sapling grown meanwhile; a pot planted; a cake bitten; a ladder that comes down with its wall; a bucket emptied, the water running, and draining when it is taken up; a fire lit, spreading and burning out; a bomb and its crater; a sapling grown; stairs walked up, a ladder climbed, a fence not jumped; the map. The last line says how many failed. `--eval-file <js>` runs any such script before a screenshot. |
-| `npm run shots -- [--seed N] [--only a,b] [--preset normal/far/classic] [--far chunks] [--terrain blocky] [--gentle 0-10] [--mobs] [--pitch r] [--cull-check]` | Finds a mountain range, river valley, lake, coast, fjord and a dozen biomes on the seed's geography, flies the real game (GPU) to each, and screenshots it (into the system temp folder unless `--out` says otherwise); reports each view's load time and draw calls. `panorama`, `far-range` and `edge` look into the distance, for Far Terrain (`--far` overrides the preset's: normal 16, far 64, classic off). `sky` looks up from over the trees: with `--weather <type>`, `--hours <0-24>` and `--clouds fast|fancy` it is the way to look at the clouds. `--eval "<js>"` runs something in the page before each picture (open a menu, stand a mob in front of the camera, say something in the chat). `--mobs` stands one of every mob in front of each view. `--terrain` and `--gentle` set the world's hidden terrain style and gentle-ground radius. `--cull-check` draws each view — and looking down from it, and from inside the caves under it — with and without leaving out what the camera cannot see, and fails if a patch of pixels differs or more pinholes open onto the sky (see *What the camera cannot see*; best with `--preset classic`). |
+| `npm run test:decor` | The real game (the screenshot tool, on the GPU) with `test/decor.live.js` run in its page: a player who looks at things and uses them, through a made-up controller — so **no pointer lock, and nobody's mouse is taken**. A door opened, looked through and shut — with its own sounds, and a gate's — put down with its top and broken as one; slabs low, high and made whole; stairs and a wall slab turned right; a chair (which rests the player); an open curtain shut through its gap; a bed slept in at night and by day — the clock cut forward a step at a time, every two seconds or less, by different amounts, each time with the screen fully dark, waking at sunrise and at sunset, energy, health and hunger as they should be, and a sapling grown meanwhile; a pot planted; a cake bitten; a ladder that comes down with its wall; a bucket emptied into a puddle that is a bucketful and no spring, two filling a pocket and scooped back; a fire lit, spreading and burning out; a bomb and its crater; a sapling grown; stairs walked up, a ladder climbed, a fence not jumped; the map. The last line says how many failed. `--eval-file <js>` runs any such script before a screenshot. |
+| `npm run shots -- [--seed N] [--only a,b] [--preset normal/far/classic] [--far chunks] [--terrain blocky] [--gentle 0-10] [--mobs] [--pitch r] [--cull-check]` | Finds a mountain range, river valley, lake, coast, fjord and a dozen biomes on the seed's geography, flies the real game (GPU) to each, and screenshots it (into the system temp folder unless `--out` says otherwise); reports each view's load time and draw calls. worldGen 5's new biomes and a few variants have views of their own (`prairie`, `peat-bog`, `outback`, `geyser-basin`, `karst`, `palm-coast`, `painted-hills`, `forest-glades` …). `panorama`, `far-range` and `edge` look into the distance, for Far Terrain (`--far` overrides the preset's: normal 16, far 64, classic off). `waterfall`, `river-cave`, `river-mouth` and `canyon` find a river stepping down, one coming out of a cave, one meeting the sea, and a rare canyon river; `--at x,y,z,yaw,pitch` adds a view of your own (`at`), and `--menu` first pictures the title screen over the place behind the menus. The first view of a run is now and then caught on the loading card: put a throwaway view (`spawn`) first. `sky` looks up from over the trees: with `--weather <type>`, `--hours <0-24>` and `--clouds fast|fancy` it is the way to look at the clouds. `--eval "<js>"` runs something in the page before each picture (open a menu, stand a mob in front of the camera, say something in the chat). `--mobs` stands one of every mob in front of each view. `--terrain` and `--gentle` set the world's hidden terrain style and gentle-ground radius. `--cull-check` draws each view — and looking down from it, and from inside the caves under it — with and without leaving out what the camera cannot see, and fails if a patch of pixels differs or more pinholes open onto the sky (see *What the camera cannot see*; best with `--preset classic`). |
 | `npm run test:online:e2e` | Two real games in a headless browser, one world, through a stand-in for Ably (`test/fakeAbly.mjs`, in the test's own process; each page reaches it over a WebSocket) and with a made-up key: two of the game's own servers (the host's machine and the guest's), the host's world opened online from the game, joined by the code, and checks that each sees the other, that what the host had built reaches the guest, that building goes both ways, that what each says in the chat reaches the other, that a guest's command is refused until the host makes them an operator and is then run by the host's game (the clock, a player's mode, what they are handed), that the host's lightning strikes the same place in the guest's game and its tornado stands where the host's does, that a blow from one player hurts the other in their own game and does not once the host has turned PvP off, that each game knows who the operators are, that a block out of reach is put back, and that the guest's place and far-off building are kept on the host's disk. Also that Ably's real SDK loads in the page. `npm test` runs `test/online.test.mjs`: the token service (its signing checked against Ably's own SDK) and rooms of two to four games. `npm run test:online:live` asks the same of Ably itself — three games in a room, and everything a guest's token must be refused — with a key in `WW_ABLY_KEY` (it is not part of `npm test`: it needs the key and the network, and spends a few hundred messages). |
+| `node test/gamepacks-ui.test.mjs` | The real page, headless and with no pointer lock (part of `npm run test:smoke`): the GamePacks screen lists a pack; New World offers it, and the world is played with its block, item and repainted stone, and is the game as it was once left; a world whose pack has gone asks whether to play without it; and a guest from the network is told of the host's pack and its size, goes back with a word why on Cancel, and on Download and Join begins the world with it. `npm test` runs `test/gamepacks.test.mjs`: the rules of a pack and of laying packs over the game, the server's routes, a .zip imported (and every kind of bad one refused), what a guest of the network may reach, and a guest of an online game downloading a pack through a stand-in for Ably — refused without it, offered it, and let in with it, every file as the host has it, billed within 5% of the least those bytes could be. |
 | `npm run test:smoke` | Boots the server, drives the real game in headless Edge/Chrome into a smooth world (the default) and then one switched to blocky, and fails on any console error, page exception, failed request, or a world loading in the wrong terrain style. Then (`update-ui.test.mjs`) the question about an update through its answers: asked before the title, Not Now, the download page, a download followed to its install, and online play off meanwhile. Then (`releasenotes-ui.test.mjs`, which tells the server to be the version `ReleaseNotes.txt` names: `WW_APP_VERSION`) the release notes: up by themselves for a newer version than was played last, not again, not for an older one, and from Settings. Then (`worldfile-ui.test.mjs`) the list of worlds: a world made behind the page's back turns up by itself, an unchanged list is not drawn again, Export asks where and writes the file, Import World scans a file and adds it only on Yes. Then (`play.test.mjs`, on `playHarness.mjs`) the game played with a mouse and keys in a flat survival world, **with the pointer really locked** — headless Chromium gives pointer lock to a focused page, and keys sent through the debugger take the browser's own path, Esc included: a click takes the pointer; the inventory closed by its button, by Esc and by E goes back to playing and not to the pause menu; dying shows no pause menu and Respawn plays on; armor goes only where it is worn; a recipe stays chosen through crafts and a table makes what hands do; a chest opens as storage, keeps what is put in it on the server and spills it when broken; a pickaxe is no quicker through wood and an axe is; a penned pig cannot be struck through its wall, nor built into. Set `BROWSER=<path>` to pick the browser, and `SMOKE_SHOTS=<dir>` to save a screenshot of each world. |
 
 `test/smooth.test.mjs` checks the smooth-terrain rules directly: every smooth
@@ -5265,9 +6674,12 @@ each way level on top (five wide or less, all of it; wider, its middle
 third); a block put down or a hole dug on a wide step out of reach of a step
 it pairs with changing only its neighbours; and
 diagonal slopes within an eighth of a block of their plane;
-**water on a shore** — a lake whose shore slopes up out of it, with a dry hole
-dug in the shore: water drawn only over ground under its surface, all of that
-ground covered, none of the ground dropping into the hole; thin features joining up (a ring with no
+**water does not change the shape of the ground** — a lake whose shore slopes
+up out of it, with a dry hole dug in the shore: every voxel by the water as
+it is with the lake drained, the water's surface carried over the shore
+wherever the ground is under it and only there, none of it over the dry
+hole, and the whole closed; a lone block, an islet and a path in a pond as on
+land; thin features joining up (a ring with no
 middle, a plus, an L, a T, an arm attached to wider ground), with the full
 bounds/closed/winding/collision battery run on a scene of them including one
 across a chunk corner — and again on **rough ground**: columns of any height
@@ -5277,8 +6689,10 @@ sheet whose two surfaces crossed, would show; and a scripted walk up and down
 a hill.
 
 The smoke test starts from an empty data folder, so it begins where a new
-player does: it must be asked for a name, types one on the controller's
-keypad, and reach the title with it chosen and kept. Then the place behind the
+player does: it must see *Press any button to Play* come up over the place
+behind the menus and press a key, then be asked for a name, type one on the
+controller's keypad, and reach the title with it chosen and kept. (Every other
+tool that opens the page skips that first screen: `WW_SPLASH=0`.) Then the place behind the
 menus must load and show, with no chunk generated for it; Play must put the
 menu away, send the camera to the other view and only then bring up the list
 of worlds; Back must return; and the scene must have been let go once a world
@@ -5300,7 +6714,10 @@ mouse is used. Test hooks on `window`:
 block as the player would, with its drops), `__wwDrops()` (what lies on the
 ground), `__wwLightAt` (sky and block levels), `__wwLook(yaw, pitch)`, `__wwPadLook()` (where the camera points),
 `__wwExposure()`, `__wwMemory()`, `__wwCaveCull(on)` (draw everything, or only
-what the camera could see), `__wwGrabFrame()` (the next frame drawn, as
+what the camera could see), `__wwDirectChunks(on)` (the opaque chunks drawn
+directly, or through Three.js), `__wwGpuPose(on)` (mobs spawned from now on
+posed by the GPU, or on the CPU), `__wwPoseCheck()` (each GPU-posed mob in
+view against a CPU-posed twin, frame against frame), `__wwGrabFrame()` (the next frame drawn, as
 ImageData, for comparing frames in the page), `__wwPlayers()` (who is in the
 world), `__wwChat.send(text)` (say a line, or run a command, as the player
 would) and `__wwChat.ops()`, `__wwStrike(playerId, damage)` (a blow on
@@ -5327,24 +6744,26 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 | Area | Current State | Next Step |
 |---|---|---|
 | Lighting | Moving sun/moon, propagated sky and block light (torches, lanterns, lamps), held light, weather tint, eye adaptation | Coloured block light (one warm colour for now), dim dropped-item sprites, light for dropped torches |
-| Weather | Visual + audio + light gameplay (ice, wind, lightning, tornado pull) | Snow accumulating on the ground, lightning fires, tornado block damage |
-| Water | Sources, flows of seven levels and falls; it drains when its source goes; drawn as one sloping sheet; with Surfaces on Detailed it reflects the sky and clouds, ripples, runs, foams and glints | Detailed water reflects only the sky and the clouds: no terrain, no mobs (nothing reads the depth buffer or the screen). Nor does it read depth for how deep it is: a shallow beach and a deep sea are the same colour looked at from the same angle, and there is no foam along a shore. Only standing water is carried over a smooth shore, not flowing water, and the player standing on the shore under it is not in water. Flowing water's ripples follow each block's own slope, so they turn block by block. The waves are shading only: the surface does not move. It does not push what is in it, and nothing floats. It does not seek the nearest way down: it spreads evenly. A flow stops at the edge of the loaded land until something there changes. Every game works it out for itself, so two players can for a moment see different water; a block of it a guest's game made and the host's did not is put right only by the next change near it. No sound of its own when it runs |
-| Blocks that are not cubes | Slabs, wall slabs, stairs, fences, walls, gates, doors, ladders, beds, furniture, paintings, curtains, bunting, pots, plants: 290 blocks in families, one description for drawing, collision and the crosshair | A fence does not join a wall slab; a sofa's corner is one sofa turned, not a corner piece of its own. Put down against the top of a lower slab, a block goes in the block above, with a gap. What a model hides of its neighbours' faces is still drawn (a little overdraw). In a smooth world the ground under a slab or a fence is squared off, as under any block |
-| Fire, bombs, trees | Run by the game of the player nearest; fire spreads and burns out, bombs chain, saplings grow | Nothing burns or grows where no player is within 56 blocks. A blast's crater is the same ragged ball whatever it is in (no block resists it but bedrock and water). No smoke, no sparks; the explosion borrows the thunder. A fire can take a forest: only rain, water or running out of things to burn stops it |
+| Weather | Visual + audio + light gameplay (ice, wind, lightning, tornado pull); localised by the climate round the player, changing gradually at a biome's edge | Snow accumulating on the ground, lightning fires, tornado block damage. A weather type already running (rain in a forest walked out of into a desert) goes on until the chain moves on: only the chain's next step, and how wet it is, follow the climate |
+| Water | Body water (the sea, lakes, rivers) never runs dry; streams from it run toward the nearest way down and fill closed channels and pits to its level; buckets and cut-off streams are loose water that keeps its amount, runs downhill, levels out, pools, and dries as a film; drawn as one sloping sheet; with Surfaces on Detailed it reflects the sky and clouds, ripples, runs, foams and glints | Detailed water reflects only the sky and the clouds: no terrain, no mobs (nothing reads the depth buffer or the screen). Nor does it read depth for how deep it is: a shallow beach and a deep sea are the same colour looked at from the same angle, and there is no foam along a shore. Flowing water's ripples follow each block's own slope, so they turn block by block. The waves are shading only: the surface does not move. A current pushes by the levels of the blocks beside, so it turns block by block, and loose water running downhill pushes nothing. Only things dropped float (no boats; a mob in water floats by its own rules). The rings of swimmers go on any water surface under them, whatever its height, and are not drawn on flowing water's sides. There is no pressure: water in a closed pipe or a U-bend does not rise to its level, and a space dug from a lake fills only on the lake's surface level (a pit dug under it fills with falling water). Loose water evens out only to within an eighth (a unit apart it stands still), spreads a unit a step, and a film too thin to move on level ground stays until it dries. Seas, lakes and rivers are infinite: a pond dug off by a dam keeps its water, but a natural pond never drains. A space over BASIN_MOST blocks, or with more than BASIN_SPILLS edges, is open land to a stream, which does not fill it. Rain fills only hollows open to the sky that are closed in on all four sides, and only near a player while it rains on them; it does not raise a lake or start a stream. A flow stops at the edge of the loaded land until something there changes. Every game works it out for itself, so two players can for a moment see different water; a block of it a guest's game made and the host's did not is put right only by the next change near it. Running water is heard by how much of it is near, not from where it is (no direction). A stream down a smooth hillside is one sheet on the ground (`_sheet`), but as deep as the simulator's levels say (a level 6 is three quarters of a block), so it stands over the ground like a ribbon with sides, not a film; and where it runs into standing water or off a cliff (falls over falls) it is drawn level by level as before. Checked in one hand-made scene and in tests, not on the generator's own streams |
+| Blocks that are not cubes | Slabs, wall slabs, stairs, fences, walls, gates, doors, ladders, beds, furniture, paintings, curtains, bunting, pots, plants: 290 blocks in families, one description for drawing, collision and the crosshair | A plant is three flat blades: no leaf has a thickness, and a flower's head is the picture on its blades. A fence does not join a wall slab; a sofa's corner is one sofa turned, not a corner piece of its own. Put down against the top of a lower slab, a block goes in the block above, with a gap. What a model hides of its neighbours' faces is still drawn (a little overdraw). In a smooth world the ground under a slab or a fence is squared off, as under any block |
+| Fire, bombs, trees | Run by the game of the player nearest; fire spreads and burns out, bombs chain, saplings grow; a blast has a flash, fireball, sparks, embers, smoke and dust | Nothing burns or grows where no player is within 56 blocks. A blast's crater is the same ragged ball whatever it is in (no block resists it but bedrock and water). The blast's look was not seen in the real game by its author: judged only by its code. Its smoke and sparks go through walls and are not veiled by cloud or water. A fire can take a forest: only rain, water or running out of things to burn stops it |
 | Beds, chairs, the map | A bed is lain in and a chair sat in, for real; a bed is a respawn point, and sleeping in it cuts the clock forward an hour or so every second or two, with the eyes shut, with the world brought up to the new time; a seat rests whoever sits in it; a map shows the generated land with markers | A cut brings forward water, fire, saplings, bombs, dropped items, the weather and the clouds in full, but the mobs only by their last `FAST_MOST` (30) seconds — a sleeper wakes to animals that have wandered half a minute, not a night; and only round this game's player. There is no farmland, nor anything else that grows but saplings. Lying down, the body's shading takes its light as if it stood up. Mobs do not sit. The map does not show what players have built or dug, has no names on it, and is drawn afresh each time it is opened |
 | Hands | Put away for now (`SHOW_HANDS`): they did not look right. When on, the player's own hands in first person, from the body's arms | How they should look; nothing is held in them (what is in the hotbar is not shown); no hand animation for eating or drawing the bow, only the swing |
 | Quiddle look | A carved and painted figure (2026-11-01, after `QuiddleFake/`, then given more detail the same day, and a Mii-like editor on 2026-11-02): a round head with a brow, cheekbones and a chin, a plain body about four and a half heads tall whose thighs come out of its hips, hands with fingers, rounded shoes, garments painted with their seams, pockets and stitching. 54 choices (see *Models*): gender and build; face shape, nose, ears; eyes, brows and mouth drawn on the head in many shapes, moved and sized by sliders; marks and make-up; 30 heads of hair, beards, moustaches; tops, coats, bottoms, shoes, gloves, hats, glasses and masks, neckwear and things worn on the back, each in a colour of its own | Seven expressions, each drawn once a look (a blink, happy, angry, hurt, surprised, talking): a face goes from one to the next at once, with nothing in between, and nothing moves on it but that. Talking is the mouth open and shut in time, not shaped to the words. A smile now and then is all a villager does of its own; a player's face shows only what the game knows (hurt, asleep, talking), not what they feel. The expressions take a moment to be drawn for a new look (a few milliseconds a frame), and until then it shows its face as it is. The Character screen's pictures of shapes are rendered beforehand in fixed colours (the face's are drawn in the look's own). A look costs a texture of about 2.7 MB (3.6 with its smaller levels) and drawing its face 10–30 ms, and its six expressions as much again, spread over frames; the heaviest look is 6,323 vertices (an average villager 3,550). Wings are stiff and a long cloak can be stepped through at a run; glasses keep to the eyes' height, not their spacing; a face mask is drawn over a full beard, which comes through it. The afro is a big round mass, not a tall one, and covers the ears. Spikes, blades and tufts are cones and sweeps, all alike in their kind; a mohawk is jagged along its top, not combed into one smooth fin. Every hat flattens the hair under it, a headband too. Garments are painted on the body; only belts, hems, collars, cuffs, turn-ups and skirts are shapes, so a T-shirt's sleeve and a shirt's cuff have no edge of their own. Only long hair and a ponytail swing; the rest moves rigidly with the head. Sitting in a skirt, the knees come through its front, and at full stride the back leg shows through a long skirt for a frame (its middle hangs from the hips; draping it would need a bone of its own). Curly hair is a mass with bumps, not curls. A look's colours can clash: nothing stops pink trousers under an orange jumper (villagers keep to plainer dyes). The first-person hands (`SHOW_HANDS`, off) were not looked at: `HOLD.eye` was only moved with the eyes. A villager is 3,450 vertices and poses in about 2.6 times a cow's time — more than any Quiddle before it. Sitting, the crease where a thigh leaves the hip is ragged at the side; the top of a T-shirt's sleeve still reads as a cap on the shoulder. Hair and hats are 12 texels a px, the body 16: a hat is a little softer than the coat under it. Judged from the review shots (`npm run mobshots`, `-- --review`) and the Character screen, not yet from playing with it |
-| Structures | Hardcoded builders (trees, plants, boulders, a house), frequencies per biome | GamePack-defined structure blueprints; villages |
+| Structures | Hardcoded builders (trees, plants, boulders, a house), frequencies per biome; the structure post copies, saves, shows and builds a box of the world, joined at connectors | GamePack-defined structure blueprints; villages. A structure is not turned to fit: joined at a connector it is built the way round it was copied, so two pieces join only if they were made facing the same way. The structure post's picture is coloured cubes (each block its textures' average), not the blocks as the game draws them: a chair is a small cube, a painting a block of its colour. Connectors are hidden unless their item is in hand, so a player who does not know of one can put a block where it is (it takes the connector's place) |
+| Trees | Grown of branches that join the wood beside them, nine kinds and six more in worldGen 5; the wood r 3 and up drawn as one smooth surface round a skeleton — staircase limbs straightened, elbows curved, boughs blended into their trunk with a fillet, trunks flared into the ground — and a square of trunk wood 2 × 2 … 5 × 5 one round log (*The wood surface*); crowns of leaves rounded, with sprigs out of the faces that show; a branch broken off is a piece of itself, a trunk gives a block of wood | Wood costs more to mesh than the tubes did: in a dense forest about 10 ms a chunk (13.5 in all, where it was about 4), in a jungle of giants 26–29 ms (about 33, against 8), with 1.5 to 2 times the triangles. It is done in the workers, so it shows as land coming in more slowly among trees, not as a slower frame. The surface is found on a grid of four points to a block: up close a branch r 3 is a little faceted, and a cut end's rim a little soft (its vertices held in their cell, up to a fifth of a block off the true edge). The bark is wrapped round the nearest piece of wood, so where two limbs blend its grain jumps along a seam. Twigs (r 1, 2) are still tubes, which the surface meets at the face between them. A square of trunk wood is a log only if it is a square and at least as tall as it is wide (or 3): a 2 × 3, or a floor of logs, is blocks. Where two limbs leave a trunk side by side (the tree builders lay them so, and changing them would change the pinned worlds), the blend between them is a knot. The look was judged from a few screenshots, not from playing among trees. A crown is rounded only where its edges bend by more than `LEAF_BEND` (0.08 of a block): a lone block of leaves is a ball, but a crown two blocks wide is still a box with rounded corners and flat faces, and big crowns are lumpy rather than round. What stops a body and what is aimed at are still the boxes of a branch and the cube of a leaf. A round trunk piece is in no inventory, and in worlds of worldGen 3 and 4 the logs a player put down are round trunk pieces (only worldGen 1 and 2 worlds have their logs turned into blocks of wood). Editing leaves at a chunk's corner in a blocky world leaves the diagonal chunk's corner stale until it is drawn again. A tree's wood is not cut down whole, leaves do not decay, and the new woods have no planks, saplings or furniture of their own (their logs make oak planks). A branch next to a block of leaves does not reach into it. Sprigs fade at a distance as their picture's smaller levels lose their alpha |
 | Mobs | Six kinds with jointed, skinned limbs, variants, and gaits that plant their feet; A* paths, jumps, no walking into pits; passive or defensive; voices; struck where their bodies are; kept with the world when left behind; hurt by falls; pushed by whoever they stand in, and pushing | A push only moves bodies apart, by their boxes (a cow's is shorter than the cow); a player in another game pushes a mob from where that game last heard they were. A fall hurts by its height alone: nothing softens it but water (no hay bale, no slowing fall). A mob left behind wakes idle (what it was doing is not kept), and one in a chunk a guest never loads waits there. Hands that hold things (a player's too: what they hold is not shown); ears and tails that hang by their weight; a gallop; feet that find the height of the ground on a slope (they are placed on the level the mob stands at); spawning by biome (`spawnRules.biomes` is not enforced yet); herds that keep together; Quiddle villages, trades and talk; mobs that are hostile unprovoked |
 | Playing together | Split screen (2–4, a controller each) and other machines on the network, in one session a world; blocks, players, chests, the mobs (each run by the game of the player nearest it), and the host's clock and weather are shared | A mob changing hands starts afresh in its new game: what it was doing (fleeing, a fight) is forgotten, and its health is the only thing it brings. Two players moving things in one chest in the same instant can cross: the later word stands. Dropped items are each game's own (a mob's drops go to whoever killed it; what a player throws down the others do not see). Each pane of a split screen is a whole game — its own chunks, meshes and workers — so two cost twice the memory. When the host leaves, the session ends. Chat needs a keyboard: a split screen's further panes, which are a controller each, can read it and not write it |
 | Dying | The death screen, then Respawn at the world's spawn | "Your things are lying where you fell" is not true yet: armor is dropped, and a `_death_pack_` item in place of everything else, which holds nothing (`EntityManager.spawnDeathPack`) — what was carried is lost |
-| Menu scene | A model baked from real terrain (18.0 MB, 460 thousand triangles): two views of it and the way between them | Only what those cameras see is in it, so a new view means a new bake, and a screen wider than 16:9 is cropped, not widened. One afternoon's light: no weather, no shadows, still water. The animals graze but do not walk. It does not follow the game: after a change to the generator, the mesher or a block texture it goes on looking as the game did until it is baked again |
-| Sound | Footsteps, blocks, animals, ambience and rain from files made by a script; wind and thunder made as they happen; menu music | The voices are built, not recorded (a cow is a larynx and a mouth in arithmetic): recordings dropped in under the same names replace them. No music in the world itself. Nothing is muffled by walls; other players' footsteps are not heard |
-| World generation | Continents, mountain belts, rivers and creeks at sea level, elevated lakes, fjords, cliffs, mesas, 28 biomes chosen after the terrain, six kinds of cave | Waterfalls (rivers all run at sea level, so none are needed yet — a spring feature would add them; water itself now falls); small plants are by ground and biome name in code (`SMALL_PLANTS`), not in the biome files, and existing chunks do not gain them; per-biome grass tint; mobs spawning by biome (entity `spawnRules.biomes` is not enforced yet) |
+| GamePacks | A world's packs: definitions laid over the game's, files standing in for its textures and sounds; new blocks, items and creatures (on the game's models); downloaded by guests — from the host's server on the network, through the room online (compressed, only what is missing, checked, kept a week) | A creature cannot have a model of its own (packs hold no code): it wears one of the game's with its own textures. A Flat world's layers are chosen from the game's own blocks. Exporting a world does not take its packs with it: imported elsewhere, it asks whether to play without them. Changing a world's packs is done from the world list, not in the world. Deleting a pack while its world is open leaves the textures not loaded yet missing. A pack that takes a block away is not possible, and one taken off a world leaves its blocks in the saved land as ids nothing knows. Each guest's game checks what it is sent, but nothing checks that a pack is pleasant: a host can show its guests any picture. A mob texture must be painted on a copy of the model's own file (its layout). The legacy packs' lists of definitions are not read |
+| Menu scene | A model baked from real terrain (36.5 MB, 0.9 million triangles): a bay with a mountain beside it, three views of it (the first screen's from high above, the title's, the worlds') and a curved flight between each two | Only what those cameras see is in it, so a new view or a new flight means a new bake, and a screen wider than 16:9 is cropped, not widened. The flights and the intro's wide view are what make it big; past the haze of every place it is seen from nothing is kept, which is what holds it to 36.5 MB. The mountain's near face is steep, so it is bare stone, with cave mouths on it; its snow is on the crest. The list of worlds, as it is, covers most of the mountain it flies to (the UI is to be redone for it). One afternoon's light: no weather, no shadows, still water. The animals graze but do not walk. It does not follow the game: after a change to the generator, the mesher or a block texture it goes on looking as the game did until it is baked again |
+| Sound | Footsteps, blocks, doors, animals, Quiddles (a man's and a woman's voice), the player, fire, a fuse, an explosion, buckets, cooking, chests, plates, ambience of each kind of country, running water, strokes under water and rain: all made by a script; wind (stronger high up), a fall's rush and thunder made as they happen; menu music, which pauses while other media plays | The country's ambience blends from one biome into the next over a hundred blocks or so; a biome only 40 blocks across is heard faintly. Loops for country not yet near are decoded when first wanted. Every Quiddle man has the same few calls and every woman hers, whatever its look (no ages, no voice of its own); an animal's takes are of one made voice. Nothing has been listened to by the script's author (who cannot hear): made sounds can come out thin, buzzy or not like the thing at all, and only an ear can tell. Fire is one loop, however many fires (no crackle placed where each is); the fuse is one 3.4 s take, which a chained bomb's shorter fuse cuts off with its blast. No music in the world itself. Nothing is muffled by walls; other players' footsteps are not heard. The music makes way for other media on Windows only (a Mac or Linux has no such check yet), and only for what lists itself in the system's media controls (nearly every browser and music app; not a game's own sound, or a program that plays without saying so). In a browser, Windows lists one media session per browser: another tab's video is seen while it is the one the browser reports |
+| World generation | Continents, mountain belts (taller in worldGen 5, to 470), rivers that come down from the hills in steps with waterfalls between and through high ground in caves (canyon rivers cut to sea level only in gorge and dry plateau country) — in worldGen 6 a drainage network, its water only ever running down, from spring to lake to the sea —, elevated lakes (whose floors only go down toward the middle in worldGen 5; in 6, the network's, filling its hollows to their outlets), fjords, cliffs, mesas, 52 biomes chosen after the terrain (ten of them only in worlds of worldGen 4 and on, fifteen only in 5) and a variant of each (worldGen 5), six kinds of cave | worldGen 5's biomes and variants were looked at in the real game in only a few places. A variant is a patch of its base's climate, not a climate of its own, so where a base biome is rare its variant is rarer still. The new grounds' and plants' textures were painted by script and judged in small screenshots. In worldGen 6 the drainage network is on a lattice 64 blocks apart, so a river's course is the lattice's, wound by a noise (it can run straight for a while, and a stream narrower than a node's share of the land does not exist); a hollow smaller than a node is no lake, and a lake's shore is the lattice's smoothed. In worldGen 5 and before a river's level follows the land's broad lie, not where the water would really run: now and then one rises in two directions from a hill, or two meet in a pool. A river's waterfalls are steps of two blocks (a slope steeper than that is several falls side by side), and no river is made of running water — the falls and the flow over them are the only flowing water. Rivers widen downstream only in worldGen 6. A cave river can be long (a mountain range across); about a third of river water is in caves on the seeds tried; small plants are by ground and biome name in code (`SMALL_PLANTS`, `BIOME_PLANTS`), not in the biome files, and existing chunks do not gain them; per-biome grass tint; mobs spawning by biome (entity `spawnRules.biomes` is not enforced yet). worldGen 7's gentler mountains and bigger biomes were judged from maps and a few screenshots, not from playing in them. Its banks a block over the water leave a little lip where a bank two blocks wide at the water's level comes down steep ground to land below it |
 | Far terrain | The geography as a heightfield, with trees and buildings as boxes in the two nearest levels (thinned in woods) and the surfaces of chunks the player has changed; no caves or overhangs; a river narrower than a cell shows only where a sample falls in it; a new level of detail pops in when tiles swap, and trees become a tinted canopy at the third level | Blend (geomorph) between levels; a changed chunk shows only its highest blocks (a bridge is a wall down to the ground) |
 | Underground geometry | Every cave wall is meshed, and the sections of a chunk the camera could not see are left out of the draw (*What the camera cannot see*): about half the triangles from the surface | A chunk draws one range, from the lowest section it needs to the highest: one visible cave deep down brings everything above it with it. Ranges of sections a chunk (multi-draw) would leave more out. The pinholes in the mesh, which are there with or without this |
 | Online | A world opened online from the Players panel, joined by a code, through Ably: the host's game still runs the world and settles what a server would have. Works against Ably itself (`npm run test:online:live`, with a key). `data/online.json` names a deployed token service; **on 2026-10-11 the copy deployed there was older than `online/auth.js`** — it had no `/rooms` and gave out no listing tag, which is why no public game was ever listed | **Deploy `online/` again** (`npx wrangler deploy`) for public games; the game says "out of date" until then. Every game now tells the others of its mobs when they are near, where only the host did: with four players together that is about as many mob messages again for each player past the first (the measured table in `online/README.md` is of the host alone telling). Compare the message counts with Ably's statistics. The free plan's six million messages a month is tens of hours of four-player play in total (cost grows with the square of the players): lower the rates, or pay, before shipping to many. No server checks movement or inventories: a changed game can fly or place what it does not have, within reach. A removed player is silenced but could go on listening until the room is opened again. Names are display names. A guest is sent every chunk the host has saved near them, changed or not. Far terrain does not show a guest what the host has built. Opening or closing a world online sends away whoever was in it by split screen or network, to join again. Public games are unmoderated: names are restricted to plain characters, but nothing filters words — in a name or in the chat — and nothing reports a room. A removed player can come back when the room is opened again |
-| Chat and commands | Chat for everyone in the world; sixteen commands run by the owner's game, most for operators | No lasting ban (a player sent away is kept out only while the game stays open); no completing a name or a command with Tab; a command cannot name a place by a player (`/tp ~ ~ ~` is the only relative form); nothing is logged. What the chat held is gone when the world is left |
+| Chat and commands | Chat for everyone in the world; seventeen commands run by the owner's game, most for operators (`/settings` changes the world's own settings) | No lasting ban (a player sent away is kept out only while the game stays open); no completing a name or a command with Tab; a command cannot name a place by a player (`/tp ~ ~ ~` is the only relative form); nothing is logged. What the chat held is gone when the world is left |
 | Split-screen joining | Any button on a spare controller, then Start | Not tried with real controllers by its author: it was written against the Gamepad API and the split-screen manager, and nothing drives it in a test. With one controller and the first player on the keyboard, the first press in a world is always the question (B hands the controller to the first player) |
 | The Players panel | Operator and Remove buttons, numbers after shared names, the network toggle held while guests are in | Checked through the functions behind it in the two-game test, not by looking at it or pressing its buttons |
 | PvP | Blows and arrows between players, on by default, the host's rule | The game of whoever is struck decides what a blow does, and believes its size (up to 30) and who sent it: a changed game can hit harder or more often than a weapon allows, within reach. No teams, no safe time after respawning, and other players do not glow under the crosshair |
@@ -5353,10 +6772,10 @@ requests. Treat any of those being non-zero as a failure, not as noise.
 | Pausing | A world that is the player's alone stops entirely | Rain already falling and a bolt mid-flash freeze where they are. Sounds that were looping (ambience, rain) go on |
 | Clouds | Simple: the cloud field, smooth. Detailed: lobed heaps lit from the side | The Detailed look was judged from screenshots of four skies (part cloud at midday, overcast, sunset) on integrated graphics and its cost was not measured: `npm run bench:render` with `pro+clouds=fast` prices it. At a low angle a little of the sampling pattern shows at a cloud's edge. Rain and cloud shadows still come from the field as it is, so the edge of a Detailed cloud and the edge of its rain can be a few blocks apart |
 | The block under the crosshair | A glow on the block as it is drawn; the look passes over the cut-away part of a smooth voxel | Placing against smooth ground still goes by the face of the voxel the look came in by, not by the slope's own direction (a block that is not a cube is met on its own faces) |
-| See-through blocks | Leaves and glass are cutouts in the opaque pass; water and ice are blended, ordered exactly along each axis and chunk by chunk | Between axes the order is fixed (horizontal faces first), so the side of an ice block standing in water can blend in the wrong order; glass is clear with a frame, not tinted; nothing but terrain is veiled by cloud (mobs, items, rain) |
-| Smooth terrain | The user's four rules (2026-11-20; rule 4 widened for slopes 2026-11-21, and the edges of slopes made gentle the same day): every shape inside its own block, every top off a slope reaching the top of its block (but a lone block or a ridge one wide is a low swell, a quarter of a block, since 2026-11-26), a slope of steps one plane where its steps are within the gentle radius and one more apart (a staircase too) and a ramp that wide at the edge of every other step (a third of a hilltop or a platform at most), the edges of tops five wide or less rounded inside the block that ends, and on level ground nothing read further than the columns next to a voxel; a hidden per-world gentle radius (`gentleRadius`, 0 … 10, 4; 0 is plain blocks); ground of different kinds blends along a ragged line, and a lone block keeps its face; shading is smooth | A ramp is straight, with a gentle crease where it meets the level ground above it. A diagonal slope keeps a ripple (rule 1 holds two corners of each tooth of its zigzag at a whole level): an eighth of a block where its steps are two wide, a tenth where a slanted step line zigzags across a ramp. A slope that climbs in x and in z at once a block a block — many mountainsides and sea cliffs — is a sawtooth: each block keeps a dropped corner and a triangle of wall shows below it (rule 1 leaves no room for it to be a plane). Ground two or more above the ground beside it is a wall under a rounded edge. Where a staircase meets level ground there is a crease. A block put down within the radius of a step's edge, or a hole dug that near the foot of a step up, reshapes the slope between them; a block put down into a gap in the edge of a step becomes part of the slope, its middle rising as little as a tenth of a block. Blocks put down together into a top wider than five round off at its edges like a hilltop (they cannot be told from one), and on a ramp the ground rises in a little cone round a tree trunk or a cactus (it must meet a Solid block at full height). A lone block or a line one wide is a swell a quarter of a block high and a two-by-two a mound 0.35 high, but three by three is a top at full height: a step in how much a block shows. A two-by-two's middle reads two blocks past it, a little further than rule 4's neighbours. Beside water, crests and two-by-twos keep their full height (lower, they would be under the water's surface). On a ramp a lone block still stands on ground that comes up to the bottom of its block round it (the ground under it must meet it there), so it shows more than on level ground. An edit re-meshes all eight chunks round it. The radius is read when a world loads: changing it reshapes the whole world, and no screen offers it |
+| See-through blocks | Leaves and glass are cutouts in the opaque pass; water and ice are blended, ordered exactly along each axis and chunk by chunk | Between axes the order is fixed (horizontal faces first), so the side of an ice block standing in water can blend in the wrong order; glass is clear with a frame, not tinted; only terrain, mobs and players are veiled by cloud (not dropped items or rain) |
+| Smooth terrain | The user's four rules (2026-11-20; rule 4 widened for slopes 2026-11-21, and the edges of slopes made gentle the same day): every shape inside its own block, every top off a slope reaching the top of its block (but a lone block or a ridge one wide is a low swell, a quarter of a block, since 2026-11-26), a slope of steps one plane where its steps are within the gentle radius and one more apart (a staircase too) and a ramp that wide at the edge of every other step (a third of a hilltop or a platform at most), the edges of tops five wide or less rounded inside the block that ends, and on level ground nothing read further than the columns next to a voxel; a hidden per-world gentle radius (`gentleRadius`, 0 … 10, 4; 0 is plain blocks); ground of different kinds blends along a ragged line, and a lone block keeps its face; shading is smooth | A ramp is straight, with a gentle crease where it meets the level ground above it. A diagonal slope keeps a ripple (rule 1 holds two corners of each tooth of its zigzag at a whole level): an eighth of a block where its steps are two wide, a tenth where a slanted step line zigzags across a ramp. Steep ground (2026-11-30): a step of two or three blocks is one steep slope, and where three heights meet round a corner the triangle of wall is gone; but a step of four or more is still a cliff (a rounded edge over a wall), a slanting edge of a level top is a row of steep facets down to its outside corners (a smooth diagonal would need lower ground to rise), a top that a ledge meets at one corner alone comes down only a block there, over a little wall, and a pillar or a ridge one wide stands on walls. Steep slopes show earth under a grass top; they are not walked up. Where a staircase meets level ground there is a crease. A block put down within the radius of a step's edge, or a hole dug that near the foot of a step up, reshapes the slope between them; a block put down into a gap in the edge of a step becomes part of the slope, its middle rising as little as a tenth of a block. Blocks put down together into a top wider than five round off at its edges like a hilltop (they cannot be told from one), and on a ramp the ground rises in a little cone round a tree trunk or a cactus (it must meet a Solid block at full height). A lone block or a line one wide is a swell a quarter of a block high and a two-by-two a mound 0.35 high, but three by three is a top at full height: a step in how much a block shows. A two-by-two's middle reads two blocks past it, a little further than rule 4's neighbours. Ground under and beside water is smooth, as on land (2026-12-04): a lone block or a two-by-two put down in a pond at its level is a low swell under the water's surface, not a block standing out of it. Water is carried on over a shore only where it stands open to the sky (not a stream's flow, not under a roof), so under a roof the edge of the water's block can show over a shore. On a ramp a lone block still stands on ground that comes up to the bottom of its block round it (the ground under it must meet it there), so it shows more than on level ground. An edit re-meshes all eight chunks round it. The radius is read when a world loads: changing it reshapes the whole world, and no screen offers it |
 | Controller | Play and every menu, analog movement, no pointer lock needed; names typed on a keypad | No rumble; no remapping; the other text boxes (a world's name, the creative search, a network address) still need a keyboard; sensitivity is shared with the mouse |
-| Textures | 32 × 32, painted by a script, mipmapped; item icons 64 × 64, painted by a script in the look of the hand-drawn meats | Block textures repeat every block (hidden by the shader's large-scale variation, not removed). 185 of the 255 texture layers are used: paintings of several blocks are 16 texels to a block to fit |
+| Textures | 32 × 32, painted by a script, mipmapped; item icons 64 × 64, painted by a script in the look of the hand-drawn meats | Block textures repeat every block (hidden by the shader's large-scale variation, not removed). 218 of the 255 texture layers are used: paintings of several blocks are 16 texels to a block to fit |
 | Draw calls | ~105 at render distance 8 and ~280 on Pro, looking at the horizon — one opaque + one transparent mesh per chunk, each a draw. What a draw costs is now mostly its own GL calls (bind the vertex array and the light texture, one `uChunk` upload, draw). On integrated graphics Pro is still the preset limited by its triangles (1.1 M now, 2.1 M before the caves were left out) | Merge chunks into 2×2 regions (one light volume per region) — about a quarter of the draws |
 | Pixels | What a frame costs on integrated graphics is mostly its pixels (*Where a frame goes*): half the resolution more than doubles Classic's frame rate. The drawing buffer follows the screen's pixel ratio up to 2, so a laptop at 150–200% scaling draws two to four times the pixels of a 1080p panel at every preset, Simple included | Resolution that follows the frame time, or a cap on the pixel count rather than on the ratio — both change how sharp the picture is, so they are choices to make, not optimisations. Cheaper sky-light lookup (it is the dearest single thing in the chunk shader) |
 | Memory | Chunk geometry is the largest holder: ~330 KB a chunk on the GPU, 107 MB at render distance 8 and 275 MB on Pro (`__wwMemory()`), then voxels (55 MB on Pro) and light volumes | Quantise positions (they are floats, half of each vertex); fewer cave triangles (below) |

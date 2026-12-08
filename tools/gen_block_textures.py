@@ -292,7 +292,7 @@ def rings(name, wood, wood_dark, bark_rgb, count=5.5):
     return mix(rgb, bark_rgb, rim)
 
 
-def foliage(name, base, dark, light, leaf=3.0, count=64, needles=False):
+def foliage(name, base, dark, light, leaf=3.0, count=64, needles=False, narrow=1.0):
     """
     Leaves, opaque: lit leaves over the shade between them. Drawn solid — a
     crown is a mass of leaves, and the dark between them reads as depth.
@@ -317,7 +317,7 @@ def foliage(name, base, dark, light, leaf=3.0, count=64, needles=False):
         for _ in range(count):
             x, y = r.random() * N, r.random() * N
             ang = r.random() * np.pi
-            a, b = leaf * (0.7 + r.random() * 0.6), leaf * (0.35 + r.random() * 0.25)
+            a, b = leaf * (0.7 + r.random() * 0.6), leaf * (0.35 + r.random() * 0.25) * narrow
             b0 = 0.4 + r.random() * 0.5
             dx = (xx - x + N / 2) % N - N / 2
             dy = (yy - y + N / 2) % N - N / 2
@@ -809,6 +809,308 @@ def _():
     save('Acacia_Leaves', foliage('Acacia_Leaves', (108, 128, 52), (48, 62, 26), (156, 172, 78), leaf=2.0, count=100))
 
 
+# ── Trees of branches (tools/gen_decor.mjs: 1100–1199) ───────────────────────
+# The woods that had no log of their own, the leaves of the trees that are new,
+# and for every kind of leaves its sprig: what a leaf block grows out of each
+# face that shows (BlockRegistry `tufts`).
+
+JUNGLE_BARK = dict(base=(96, 80, 50), dark=(50, 42, 26), light=(130, 112, 72))
+ACACIA_BARK = dict(base=(112, 104, 94), dark=(64, 58, 52), light=(146, 138, 126))
+DARK_OAK_BARK = dict(base=(66, 50, 34), dark=(32, 24, 16), light=(94, 74, 50))
+WILLOW_BARK = dict(base=(98, 88, 70), dark=(52, 46, 36), light=(130, 120, 98))
+
+
+@tex('Jungle_Log')
+def _():
+    save('Jungle_Log', bark('Jungle_Log', **JUNGLE_BARK, ridges=7, rough=0.8))
+
+
+@tex('Jungle_Log_Top')
+def _():
+    save('Jungle_Log_Top', rings('Jungle_Log_Top', (178, 138, 88), (140, 104, 62), bark('Jungle_Log', **JUNGLE_BARK, ridges=7, rough=0.8), count=6.5))
+
+
+@tex('Acacia_Log')
+def _():
+    save('Acacia_Log', bark('Acacia_Log', **ACACIA_BARK, ridges=10, rough=1.25))
+
+
+@tex('Acacia_Log_Top')
+def _():
+    save('Acacia_Log_Top', rings('Acacia_Log_Top', (196, 108, 62), (156, 80, 44), bark('Acacia_Log', **ACACIA_BARK, ridges=10, rough=1.25), count=5))
+
+
+@tex('Dark_Oak_Log')
+def _():
+    save('Dark_Oak_Log', bark('Dark_Oak_Log', **DARK_OAK_BARK, ridges=8, rough=1.15))
+
+
+@tex('Dark_Oak_Log_Top')
+def _():
+    save('Dark_Oak_Log_Top', rings('Dark_Oak_Log_Top', (128, 94, 58), (92, 64, 38), bark('Dark_Oak_Log', **DARK_OAK_BARK, ridges=8, rough=1.15), count=7))
+
+
+@tex('Willow_Log')
+def _():
+    save('Willow_Log', bark('Willow_Log', **WILLOW_BARK, ridges=12, rough=1.3))
+
+
+@tex('Willow_Log_Top')
+def _():
+    save('Willow_Log_Top', rings('Willow_Log_Top', (204, 184, 142), (168, 146, 106), bark('Willow_Log', **WILLOW_BARK, ridges=12, rough=1.3), count=6))
+
+
+def cherry_bark():
+    """Smooth red-brown bark ringed with pale lenticels."""
+    s = _seed('Cherry_Log')
+    body = fbm(s, (4, 8, 16), 0.6, sx=0.6, sy=1.4)
+    rgb = ramp(body, [(0, (70, 38, 34)), (0.5, (98, 56, 48)), (1, (126, 78, 66))])
+    r = np.random.default_rng(s + 1)
+    yy, xx = np.mgrid[0:N, 0:N] + 0.5
+    mark = np.zeros((N, N))
+    for _ in range(18):
+        x, y = r.random() * N, r.random() * N
+        a, b = 2.0 + r.random() * 3.5, 0.45 + r.random() * 0.4
+        dx = (xx - x + N / 2) % N - N / 2
+        dy = (yy - y + N / 2) % N - N / 2
+        mark = np.maximum(mark, 1 - ((dx / a) ** 2 + (dy / b) ** 2))
+    rgb = mix(rgb, (150, 112, 96), smooth(0.0, 0.5, mark) * 0.75)
+    return shade(rgb, grain(s + 5, 0.03))
+
+
+@tex('Cherry_Log')
+def _():
+    save('Cherry_Log', cherry_bark())
+
+
+@tex('Cherry_Log_Top')
+def _():
+    save('Cherry_Log_Top', rings('Cherry_Log_Top', (204, 134, 104), (166, 100, 76), cherry_bark(), count=6))
+
+
+@tex('Dark_Oak_Leaves')
+def _():
+    save('Dark_Oak_Leaves', foliage('Dark_Oak_Leaves', (40, 84, 30), (14, 34, 14), (78, 122, 48), leaf=3.2, count=60))
+
+
+@tex('Willow_Leaves')
+def _():
+    save('Willow_Leaves', foliage('Willow_Leaves', (98, 140, 56), (44, 70, 28), (150, 184, 82), leaf=2.2, count=90))
+
+
+@tex('Cherry_Leaves')
+def _():
+    save('Cherry_Leaves', foliage('Cherry_Leaves', (222, 150, 176), (146, 78, 104), (250, 210, 224), leaf=1.8, count=110))
+
+
+# ── The biomes of worldGen 4 ─────────────────────────────────────────────────
+
+@tex('Olive_Leaves')
+def _():
+    # Narrow leaves, grey-green above and silver beneath, so a crown glitters.
+    save('Olive_Leaves', foliage('Olive_Leaves', (112, 128, 96), (50, 60, 44), (178, 190, 158), leaf=2.6, count=120, narrow=0.6))
+
+
+@tex('Autumn_Red_Leaves')
+def _():
+    # Red going over to orange where the light catches it.
+    save('Autumn_Red_Leaves', foliage('Autumn_Red_Leaves', (176, 62, 28), (88, 26, 14), (230, 124, 54), leaf=3.0, count=64))
+
+
+@tex('Autumn_Gold_Leaves')
+def _():
+    save('Autumn_Gold_Leaves', foliage('Autumn_Gold_Leaves', (212, 148, 36), (124, 74, 16), (248, 206, 94), leaf=2.6, count=76))
+
+
+@tex('Fern_Fronds')
+def _():
+    # A tree fern's crown: fresh green leaflets crossing every which way.
+    save('Fern_Fronds', foliage('Fern_Fronds', (70, 132, 48), (24, 60, 22), (132, 186, 80), needles=True))
+
+
+@tex('Salt')
+def _():
+    # A salt crust: a white skin dried into plates, their rims pushed up into
+    # low, brighter ridges with a thin crack along each, a little grey where
+    # the mud under it shows through.
+    s = _seed('Salt')
+    d1, d2, _ = worley(4, s + 1, 0.85)
+    edge = d2 - d1
+    body = fbm(s, (4, 8, 16, 32), 0.6)
+    t = np.clip(0.52 + (body - 0.5) * 0.35 + smooth(2.2, 0.0, edge) * 0.32, 0, 1)
+    rgb = ramp(t, [(0, (190, 184, 174)), (0.55, (234, 230, 222)), (1, (250, 249, 245))])
+    rgb = mix(rgb, (150, 140, 128), smooth(0.7, 0.0, edge) * 0.6)
+    save('Salt', shade(rgb, grain(s + 5, 0.03)))
+
+
+@tex('Scoria')
+def _():
+    # Volcanic cinder rock: near black, rusty where it oxidised, full of the
+    # small round holes the gas left as it cooled.
+    s = _seed('Scoria')
+    rgb = stone('Scoria', (72, 58, 56), (40, 32, 32), (106, 82, 74), vein=0.1, cells=(4, 8, 16, 32), contrast=1.2)
+    rgb = mix(rgb, (124, 60, 42), smooth(0.55, 0.8, fbm(s + 9, (3, 6, 12), 0.6)) * 0.45)
+    p1, _, pid = worley(36, s + 3, 1.0)
+    size = 0.7 + np.random.default_rng(s + 4).random(64)[pid % 64] * 1.1
+    rgb = mix(rgb, (22, 18, 18), (p1 < size) * 0.85)
+    save('Scoria', shade(rgb, grain(s + 5, 0.05)))
+
+
+@tex('Volcanic_Ash')
+def _():
+    # Fine grey ash in faint wind ripples, with black cinders and the odd pale fleck of pumice.
+    s = _seed('Volcanic_Ash')
+    rgb = sand('Volcanic_Ash', (100, 98, 96), (72, 70, 70), (128, 126, 122), ripple=0.35)
+    r = np.random.default_rng(s + 11).random((N, N))
+    rgb = mix(rgb, (40, 36, 36), (r < 0.05) * 0.6)
+    rgb = mix(rgb, (152, 148, 142), (r > 0.985) * 0.5)
+    save('Volcanic_Ash', rgb)
+
+
+def sprig(name, base, dark, light, kind='broad', leaf=3.0, count=30, twig=(70, 52, 36), width=0.42):
+    """
+    A sprig of leaves, cut out: what a leaf block grows out of each face that
+    shows (GreedyMesher._emitTuft). It is seen once, on a card turned any way,
+    so it does not tile: a few twigs out from near the middle, leaves along and
+    between them, thinning toward a ragged edge, nothing within a texel of the
+    border. Lit from above. `kind`: 'broad' leaves, 'needle' (a conifer),
+    'strand' (a willow's: hanging from the top edge down), 'blossom' (cherry).
+    """
+    s = _seed(name)
+    r = np.random.default_rng(s)
+    yy, xx = np.mgrid[0:N, 0:N] + 0.5
+    val = np.zeros((N, N))           # brightness, where there is something
+    alpha = np.zeros((N, N), bool)
+    is_twig = np.zeros((N, N), bool)
+    pink = np.zeros((N, N), bool)    # blossom, not leaf
+    cx, cy = N / 2 + r.normal(0, 1), N / 2 + r.normal(0, 1)
+    rim = N / 2 - 1.2
+    inside = (np.hypot(xx - N / 2, yy - N / 2) < rim) if kind != 'strand' else (xx > 1) & (xx < N - 1) & (yy < N - 1)
+
+    def stroke(x0, y0, x1, y1, w=0.6):
+        """A twig: the texels within w of the segment."""
+        dx, dy = x1 - x0, y1 - y0
+        L2 = dx * dx + dy * dy + 1e-9
+        t = np.clip(((xx - x0) * dx + (yy - y0) * dy) / L2, 0, 1)
+        d = np.hypot(xx - (x0 + t * dx), yy - (y0 + t * dy))
+        return (d < w) & inside
+
+    def leaf_at(x, y, ang, a, b, b0, flower=False):
+        nonlocal val, alpha
+        u = (xx - x) * np.cos(ang) + (yy - y) * np.sin(ang)
+        v = -(xx - x) * np.sin(ang) + (yy - y) * np.cos(ang)
+        if flower:
+            # Five round petals about a centre.
+            th = np.arctan2(v, u)
+            rad = np.hypot(u, v)
+            m = (rad < a * (0.62 + 0.38 * np.abs(np.cos(th * 2.5)))) & inside
+            vv = b0 * (0.85 + 0.15 * np.cos(th * 5)) - 0.25 * (rad < a * 0.25)
+            pink[m] = True
+        else:
+            m = ((u / a) ** 2 + (v / b) ** 2 < 1) & inside
+            vv = b0 * (0.8 + 0.18 * (v / b)) - 0.08 * (np.abs(v) < 0.35)
+        val = np.where(m, vv + 0.14 * (1 - yy / N), val)
+        alpha = alpha | m
+        is_twig[m] = False
+
+    if kind == 'strand':
+        for k in range(6):
+            x = 3 + k * (N - 6) / 5 + r.normal(0, 0.8)
+            sway = r.normal(0, 1.2)
+            m = stroke(x, 0.5, x + sway, N - 1.5, 0.5)
+            is_twig[m] = True
+            alpha |= m
+            val[m] = 0.3
+            y = 1.0 + r.random() * 2
+            side = 1
+            while y < N - 2:
+                px = x + sway * y / N
+                ang = np.pi / 2 + side * (0.45 + r.random() * 0.3)
+                leaf_at(px + side * 1.2, y + 1.2, ang, leaf * (0.8 + r.random() * 0.4), leaf * 0.32, 0.45 + r.random() * 0.45)
+                y += 1.6 + r.random() * 1.2
+                side = -side
+    else:
+        n_twigs = 4 + int(r.integers(0, 3))
+        ends = []
+        for k in range(n_twigs):
+            ang = k / n_twigs * 2 * np.pi + r.normal(0, 0.35)
+            ln = rim * (0.55 + 0.35 * r.random())
+            x1, y1 = cx + np.cos(ang) * ln, cy + np.sin(ang) * ln
+            m = stroke(cx, cy, x1, y1, 0.55)
+            is_twig[m] = True
+            alpha |= m
+            val[m] = 0.28
+            ends.append((ang, ln))
+        if kind == 'needle':
+            for ang, ln in ends:
+                for k in range(int(ln * 2.2)):
+                    t = (k + 0.5) / (ln * 2.2)
+                    px, py = cx + np.cos(ang) * ln * t, cy + np.sin(ang) * ln * t
+                    for side in (-1, 1):
+                        a2 = ang + side * (0.9 + r.normal(0, 0.2))
+                        nl = 2.2 + 2.2 * r.random() * (1 - 0.5 * t)
+                        m = stroke(px, py, px + np.cos(a2) * nl, py + np.sin(a2) * nl, 0.45)
+                        b0 = 0.4 + r.random() * 0.45
+                        val = np.where(m, np.maximum(val * alpha, b0 + 0.14 * (1 - yy / N)), val)
+                        alpha |= m
+                        is_twig[m] = False
+        else:
+            flower = kind == 'blossom'
+            for i in range(count):
+                ang, ln = ends[i % len(ends)]
+                t = 0.12 + 0.9 * r.random()
+                px = cx + np.cos(ang) * ln * t + r.normal(0, 2.3)
+                py = cy + np.sin(ang) * ln * t + r.normal(0, 2.3)
+                la = ang + (1 if i % 2 else -1) * (0.5 + 0.5 * r.random())
+                size = leaf * (0.75 + 0.5 * r.random()) * (1.1 - 0.35 * t)
+                leaf_at(px, py, la, size, size * (0.5 if flower else width), 0.42 + r.random() * 0.48, flower)
+            if flower:
+                # A few green leaves among the blossom.
+                for i in range(5):
+                    ang, ln = ends[i % len(ends)]
+                    t = 0.3 + 0.6 * r.random()
+                    leaf_at(cx + np.cos(ang) * ln * t, cy + np.sin(ang) * ln * t, ang + 0.7, 2.4, 1.0, 0.5)
+    v = np.clip(val + grain(s + 5, 0.035), 0, 1)
+    rgb = ramp(v, [(0, dark), (0.5, base), (1, light)])
+    if kind == 'blossom':
+        green = ramp(v, [(0, (40, 70, 30)), (0.5, (86, 128, 56)), (1, (130, 168, 80))])
+        rgb = np.where(pink[..., None], rgb, green)
+    tw = ramp(np.clip(0.4 + grain(s + 7, 0.1), 0, 1), [(0, shade(flat(twig), -0.3)[0, 0]), (1, twig)])
+    rgb = np.where(is_twig[..., None], tw, rgb)
+    return rgb, alpha * 255
+
+
+SPRIGS = {
+    'Oak_Leaves_Sprig':      dict(base=(66, 116, 46), dark=(24, 52, 24), light=(118, 164, 68), leaf=3.2, count=64),
+    'Spruce_Leaves_Sprig':   dict(base=(40, 82, 58), dark=(14, 32, 26), light=(78, 124, 88), kind='needle', twig=(62, 46, 34)),
+    'Birch_Leaves_Sprig':    dict(base=(104, 146, 58), dark=(40, 70, 30), light=(164, 194, 90), leaf=2.6, count=76, twig=(200, 196, 186)),
+    'Jungle_Leaves_Sprig':   dict(base=(42, 118, 40), dark=(12, 44, 18), light=(98, 178, 64), leaf=4.8, count=34),
+    'Acacia_Leaves_Sprig':   dict(base=(108, 128, 52), dark=(48, 62, 26), light=(162, 178, 82), leaf=2.0, count=110, twig=(110, 100, 90)),
+    'Dark_Oak_Leaves_Sprig': dict(base=(40, 84, 30), dark=(14, 34, 14), light=(80, 124, 50), leaf=3.4, count=66, twig=(52, 40, 28)),
+    'Willow_Leaves_Sprig':   dict(base=(98, 140, 56), dark=(44, 70, 28), light=(152, 186, 84), kind='strand', leaf=2.4, twig=(96, 86, 66)),
+    'Cherry_Leaves_Sprig':   dict(base=(230, 160, 186), dark=(170, 92, 122), light=(252, 216, 228), kind='blossom', leaf=2.4, count=56, twig=(92, 54, 46)),
+    # The biomes of worldGen 4: the olive's narrow silvery leaves, and autumn's.
+    'Olive_Leaves_Sprig':       dict(base=(122, 138, 106), dark=(56, 68, 50), light=(186, 198, 166), leaf=2.8, count=86, twig=(118, 110, 98), width=0.28),
+    'Autumn_Red_Leaves_Sprig':  dict(base=(186, 68, 32), dark=(100, 30, 18), light=(236, 132, 60), leaf=3.2, count=62, twig=(74, 54, 38)),
+    'Autumn_Gold_Leaves_Sprig': dict(base=(220, 158, 44), dark=(132, 82, 20), light=(250, 212, 102), leaf=2.8, count=70, twig=(112, 92, 72)),
+    # A tree fern's frond: a stalk with leaflets in pairs all along it.
+    'Fern_Fronds_Sprig':        dict(base=(76, 142, 52), dark=(30, 70, 26), light=(140, 196, 86), kind='needle', twig=(86, 104, 48)),
+    # A palm's (worldGen 5): long leaflets hanging from the frond's rib.
+    'Palm_Fronds_Sprig':        dict(base=(80, 148, 56), dark=(30, 74, 28), light=(156, 206, 96), kind='strand', leaf=2.6, twig=(150, 140, 86)),
+}
+
+
+def _sprig_recipe(name, spec):
+    @tex(name)
+    def _():
+        rgb, a = sprig(name, **spec)
+        save(name, rgb, a)
+
+
+for _name, _spec in SPRIGS.items():
+    _sprig_recipe(_name, _spec)
+
+
 @tex('Cactus_Side')
 def _():
     s = _seed('Cactus_Side')
@@ -1158,6 +1460,215 @@ def _():
     scuff = np.random.default_rng(s + 1).random((N, N))
     rgb = mix(rgb, (150, 152, 160), (scuff > 0.975) * 0.6)
     save('Anvil', rgb)
+
+
+# ── The ground of the biomes of worldGen 5 ───────────────────────────────────
+
+@tex('Peat')
+def _():
+    # Peat: dark, fibrous, half-rotted moss and roots packed into a wet brown mass,
+    # with pale threads of dead stems through it.
+    s = _seed('Peat')
+    r = np.random.default_rng(s)
+    rgb = soil('Peat', (66, 46, 32), (36, 24, 18), (92, 66, 46), clods=0.35)
+    fib = np.zeros((N, N))
+    for _ in range(46):
+        x, y, ang, ln = r.random() * N, r.random() * N, r.normal(0.2, 0.5), 3 + r.random() * 5
+        for k in range(int(ln * 2)):
+            f = k / (ln * 2)
+            fib[int(y + np.sin(ang) * ln * f) % N, int(x + np.cos(ang) * ln * f) % N] = 0.4 + r.random() * 0.6
+    rgb = mix(rgb, (124, 100, 66), fib * 0.45)
+    wet = smooth(0.6, 0.85, fbm(s + 20, (3, 6, 12), 0.6))
+    save('Peat', mix(rgb, (30, 24, 20), wet * 0.3))
+
+
+@tex('Loess')
+def _():
+    # Loess: wind-laid silt, pale buff and very fine, with faint level bedding and
+    # the little vertical cracks it stands in cliffs by.
+    s = _seed('Loess')
+    rgb = sand('Loess', (200, 172, 120), (170, 142, 94), (222, 198, 150), ripple=0.15)
+    yy, xx = np.mgrid[0:N, 0:N]
+    bed = 0.5 + 0.5 * np.sin(yy * 2 * np.pi / N * 3 + fbm(s + 4, (2, 4), 0.5) * 3)
+    rgb = shade(rgb, (bed - 0.5) * 0.08)
+    crack = 1 - smooth(0.0, 0.04, np.abs(fbm(s + 8, (4, 8), 0.5, sx=4.0, sy=0.5) - 0.5))
+    save('Loess', shade(rgb, -0.12 * crack))
+
+
+@tex('Chalk')
+def _():
+    # Chalk: soft white rock, a little grey in its hollows, with black flint
+    # nodules here and there.
+    s = _seed('Chalk')
+    rgb = stone('Chalk', (226, 224, 214), (196, 194, 186), (244, 243, 236), vein=0.2, cells=(4, 8, 16), contrast=0.7)
+    p1, _, pid = worley(5, s + 3, 0.9)
+    keep = np.random.default_rng(s + 4).random(64)[pid % 64] < 0.22
+    size = 0.8 + np.random.default_rng(s + 6).random(64)[pid % 64] * 1.0
+    flint = (p1 < size) & keep
+    rgb = mix(rgb, (52, 54, 62), flint * 0.9)
+    rgb = mix(rgb, (150, 152, 160), ((p1 < size + 0.6) & ~flint & keep) * 0.35)
+    save('Chalk', shade(rgb, grain(s + 5, 0.02)))
+
+
+@tex('Black_Sand')
+def _():
+    # Black sand: ground lava, near black with a glint of glassy grains.
+    s = _seed('Black_Sand')
+    rgb = sand('Black_Sand', (48, 46, 48), (26, 25, 28), (72, 70, 72), ripple=0.6)
+    r = np.random.default_rng(s + 9).random((N, N))
+    rgb = mix(rgb, (128, 130, 138), (r > 0.982) * 0.7)
+    save('Black_Sand', mix(rgb, (84, 58, 48), (r < 0.03) * 0.5))
+
+
+@tex('Shell_Sand')
+def _():
+    # Shell sand: pale sand that is mostly broken shells — cream, white and a
+    # little pink — with whole small shells in it.
+    s = _seed('Shell_Sand')
+    rgb = sand('Shell_Sand', (226, 214, 190), (196, 182, 156), (244, 236, 218), ripple=0.35)
+    r = np.random.default_rng(s + 3)
+    yy, xx = np.mgrid[0:N, 0:N]
+    for _ in range(9):
+        x, y, rr = r.random() * N, r.random() * N, 0.9 + r.random() * 0.9
+        c = [(246, 238, 226), (232, 186, 176), (210, 196, 170), (240, 224, 200)][int(r.integers(4))]
+        d = np.hypot((xx - x + N / 2) % N - N / 2, (yy - y + N / 2) % N - N / 2)   # (it tiles)
+        rgb = mix(rgb, c, smooth(rr + 0.5, rr - 0.5, d) * 0.9)
+    q = np.random.default_rng(s + 7).random((N, N))
+    rgb = mix(rgb, (226, 170, 162), (q > 0.975) * 0.6)
+    save('Shell_Sand', rgb)
+
+
+@tex('Red_Earth')
+def _():
+    # Red earth: iron-rich, sun-baked laterite, rusty red, crusted, with
+    # darker pea-sized nodules.
+    s = _seed('Red_Earth')
+    rgb = soil('Red_Earth', (160, 78, 44), (112, 50, 30), (188, 104, 64), clods=0.45, stones=0.35, stone_colour=(92, 40, 28))
+    crust = smooth(0.55, 0.8, fbm(s + 12, (4, 8, 16), 0.6))
+    save('Red_Earth', mix(rgb, (196, 120, 80), crust * 0.3))
+
+
+@tex('Travertine')
+def _():
+    # Travertine: the rock hot springs lay down, cream in wavy bands, full of
+    # small holes and long, flat pores.
+    s = _seed('Travertine')
+    rgb = strata('Travertine', (218, 204, 174), (188, 170, 136), (236, 226, 202), bands=7)
+    p1, _, pid = worley(28, s + 3, 1.0)
+    size = 0.5 + np.random.default_rng(s + 4).random(64)[pid % 64] * 0.9
+    rgb = mix(rgb, (150, 130, 100), (p1 < size) * 0.6)
+    save('Travertine', shade(rgb, grain(s + 5, 0.03)))
+
+
+@tex('Sulfur_Crust')
+def _():
+    # A yellow crust of sulfur where the hot springs vent, over grey mineral
+    # mud, with orange where the water runs off it.
+    s = _seed('Sulfur_Crust')
+    d1, d2, _ = worley(6, s + 1, 0.85)
+    edge = d2 - d1
+    body = fbm(s, (4, 8, 16, 32), 0.6)
+    t = np.clip(0.5 + (body - 0.5) * 0.5 + smooth(1.8, 0.0, edge) * 0.25, 0, 1)
+    rgb = ramp(t, [(0, (176, 150, 54)), (0.55, (218, 196, 74)), (1, (240, 226, 128))])
+    rgb = mix(rgb, (128, 122, 110), smooth(0.6, 0.0, edge) * 0.65)
+    rgb = mix(rgb, (204, 116, 44), smooth(0.62, 0.82, fbm(s + 9, (3, 6, 12), 0.6)) * 0.45)
+    save('Sulfur_Crust', shade(rgb, grain(s + 5, 0.035)))
+
+
+@tex('Silt')
+def _():
+    # Silt: the fine grey-brown mud of an estuary, smooth and wet, with the
+    # worm casts and little channels the tide leaves.
+    s = _seed('Silt')
+    body = fbm(s, (3, 6, 12, 24), 0.55)
+    rgb = ramp(body, [(0, (92, 86, 72)), (0.5, (118, 110, 94)), (1, (142, 134, 116))])
+    chan = 1 - smooth(0.0, 0.03, np.abs(fbm(s + 3, (2, 4, 8), 0.5) - 0.5))
+    rgb = shade(rgb, -0.16 * chan)
+    r = np.random.default_rng(s + 7).random((N, N))
+    rgb = shade(rgb, (r < 0.02) * 0.18)
+    wet = smooth(0.62, 0.86, fbm(s + 20, (3, 6, 12), 0.6))
+    save('Silt', shade(mix(rgb, (84, 82, 76), wet * 0.3), grain(s + 5, 0.02)))
+
+
+@tex('Lichen_Stone')
+def _():
+    # Frost-split rock of the fells, grey, crusted with lichen: pale green-grey
+    # rosettes and spots of orange.
+    s = _seed('Lichen_Stone')
+    rgb = stone('Lichen_Stone', (124, 126, 122), (88, 90, 88), (156, 158, 152), vein=0.7, cells=(3, 6, 12, 24))
+    p1, _, pid = worley(10, s + 3, 0.9)
+    sz = 1.4 + np.random.default_rng(s + 4).random(64)[pid % 64] * 2.2
+    kind = np.random.default_rng(s + 6).random(64)[pid % 64]
+    m = smooth(sz, sz * 0.4, p1) * (kind < 0.75)
+    rgb = mix(rgb, (164, 178, 132), m * (kind < 0.55) * 0.85)
+    rgb = mix(rgb, (204, 128, 52), m * ((kind >= 0.55) & (kind < 0.75)) * 0.85)
+    save('Lichen_Stone', shade(rgb, grain(s + 7, 0.03)))
+
+
+@tex('Palm_Fronds')
+def _():
+    # A palm's crown: long, bright, glossy leaflets.
+    save('Palm_Fronds', foliage('Palm_Fronds', (72, 140, 52), (26, 70, 26), (150, 202, 92), leaf=2.4, count=90, narrow=0.45))
+
+
+# ── The structure post ───────────────────────────────────────────────────────
+# A post of dark wood, bound in brass, that copies what stands round it to a
+# file and builds it again (world.js: Structures). Its top is a blueprint.
+
+POST_WOOD = dict(base=(92, 66, 44), dark=(58, 40, 26), light=(120, 88, 60))
+BRASS = (184, 146, 70)
+BRASS_DARK = (128, 98, 44)
+BLUEPRINT = (44, 82, 138)
+LINE = (168, 202, 236)
+
+
+@tex('Structure_Post_Top')
+def _():
+    rgb = boards('Structure_Post_Top', **POST_WOOD, rows=4)
+    _frame(rgb, 0, 0, N, N, BRASS_DARK)
+    _frame(rgb, 1, 1, N - 1, N - 1, BRASS)
+    _rect(rgb, 4, 4, N - 4, N - 4, BLUEPRINT)
+    for k in range(8, N - 4, 4):                     # the sheet's faint grid
+        _rect(rgb, k, 4, k + 1, N - 4, (70, 108, 164), 0.8)
+        _rect(rgb, 4, k, N - 4, k + 1, (70, 108, 164), 0.8)
+    # A house drawn on it: walls, a door, and a roof up to its ridge.
+    _rect(rgb, 9, 16, 23, 17, LINE)
+    _rect(rgb, 9, 16, 10, 26, LINE)
+    _rect(rgb, 22, 16, 23, 26, LINE)
+    _rect(rgb, 9, 25, 23, 26, LINE)
+    _rect(rgb, 14, 20, 15, 26, LINE)
+    _rect(rgb, 17, 20, 18, 26, LINE)
+    _rect(rgb, 14, 20, 18, 21, LINE)
+    for i in range(8):
+        _rect(rgb, 8 + i, 15 - i, 9 + i, 16 - i, LINE)
+        _rect(rgb, 23 - i, 15 - i, 24 - i, 16 - i, LINE)
+    for (x, y) in ((4, 4), (N - 5, 4), (4, N - 5), (N - 5, N - 5)):   # its pins
+        _rect(rgb, x, y, x + 1, y + 1, BRASS)
+    save('Structure_Post_Top', rgb)
+
+
+@tex('Structure_Post_Side')
+def _():
+    rgb = boards('Structure_Post_Side', **POST_WOOD, rows=4, vertical=True, joints=False)
+    for y0 in (0, N - 4):                            # bands of brass, top and foot
+        _rect(rgb, 0, y0, N, y0 + 4, BRASS)
+        _rect(rgb, 0, y0 + (3 if y0 == 0 else 0), N, y0 + (4 if y0 == 0 else 1), BRASS_DARK)
+    # The corners of a box, as a builder marks one out: what the post copies.
+    c = BRASS
+    for (x, y, dx, dy) in ((8, 9, 1, 1), (23, 9, -1, 1), (8, 22, 1, -1), (23, 22, -1, -1)):
+        for i in range(4):
+            _rect(rgb, x + dx * i, y, x + dx * i + 1, y + 1, c)
+            _rect(rgb, x, y + dy * i, x + 1, y + dy * i + 1, c)
+    _rect(rgb, 13, 13, 19, 19, BLUEPRINT)
+    _frame(rgb, 13, 13, 19, 19, LINE)
+    save('Structure_Post_Side', rgb)
+
+
+@tex('Structure_Post_Bottom')
+def _():
+    rgb = boards('Structure_Post_Bottom', **POST_WOOD, rows=4)
+    _frame(rgb, 0, 0, N, N, BRASS_DARK)
+    save('Structure_Post_Bottom', rgb)
 
 
 # ── Run ──────────────────────────────────────────────────────────────────────

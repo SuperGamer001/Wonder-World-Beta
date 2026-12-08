@@ -24,5 +24,7 @@
     }
   ],
   "render": "cutout",
-  "flammable": 70
+  "flammable": 70,
+  "tufts": "puff",
+  "tuftTexture": "Oak_Leaves_Sprig.png"
 }

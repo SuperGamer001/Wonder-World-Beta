@@ -1,5 +1,6 @@
 {
   "name": "JUNGLE",
+  "slot": 10,
   "category": "land",
   "temperature": 0.88,
   "humidity": 0.82,

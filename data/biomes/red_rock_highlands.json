@@ -1,0 +1,66 @@
+{
+  "name": "RED_ROCK_HIGHLANDS",
+  "slot": 78,
+  "since": 5,
+  "variantOf": "WARM_HIGHLANDS",
+  "category": "land",
+  "temperature": 0.62,
+  "humidity": 0.3,
+  "mapColor": "#b67a52",
+  "surface": {
+    "top": "DRY_GRASS",
+    "layers": [
+      {
+        "block": "DIRT",
+        "depth": 2
+      }
+    ],
+    "stone": "RED_SANDSTONE",
+    "snow": "SNOW_DIRT",
+    "steep": {
+      "top": "RED_SANDSTONE",
+      "layers": [
+        {
+          "block": "RED_SANDSTONE",
+          "depth": 3
+        }
+      ]
+    },
+    "underwater": {
+      "top": "GRAVEL",
+      "layers": [
+        {
+          "block": "GRAVEL",
+          "depth": 2
+        },
+        {
+          "block": "CLAY",
+          "depth": 1
+        }
+      ]
+    },
+    "patches": [
+      {
+        "block": "RED_SAND",
+        "scale": 12,
+        "threshold": 0.35
+      },
+      {
+        "block": "COARSE_DIRT",
+        "scale": 10,
+        "threshold": 0.55
+      }
+    ]
+  },
+  "structures": {
+    "sandstone_boulder": {
+      "frequency": 0.0015
+    },
+    "acacia_tree": {
+      "frequency": 0.0005
+    }
+  },
+  "weather": {
+    "precipitation": 0.7
+  }
+}

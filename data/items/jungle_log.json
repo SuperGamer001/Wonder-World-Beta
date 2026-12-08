@@ -1,0 +1,10 @@
+{
+  "id": "jungle_log",
+  "name": "Jungle Wood",
+  "type": "resource",
+  "weight": 1,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "log",
+  "places": "JUNGLE_WOOD"
+}

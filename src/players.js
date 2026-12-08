@@ -58,18 +58,22 @@ function _setProfiles(list) {
 /** A new hidden code for a name: sixteen hex digits nobody is shown. */
 const newProfileCode = () => { const b = new Uint8Array(8); crypto.getRandomValues(b); return [...b].map(x => x.toString(16).padStart(2, '0')).join(''); };
 
-/** Add a name to the list, or change the look kept with it. A name without a code (one from before there were any) is given one. */
-function saveProfile(name, skin = undefined) {
+/**
+ * Add a name to the list, or change the look kept with it. A name without a code (one from before there were any) is given one.
+ * `looks`: its slots too — { slots, slot, pics } (the Character screen: up to SKIN_SLOTS looks, which is worn, a picture of each).
+ */
+function saveProfile(name, skin = undefined, looks = undefined) {
     const list = getProfiles().map(p => ({ ...p }));
     let p = list.find(q => q.name === name);
     if (!p) list.push(p = { name, skin: null });
     if (skin !== undefined) p.skin = skin;
+    if (looks) Object.assign(p, { slots: looks.slots, slot: looks.slot, pics: looks.pics });
     if (!/^[0-9a-f]{16,32}$/.test(p.code ?? '')) p.code = newProfileCode();
     _setProfiles(list);
     if (_lanGuest) return;                   // a guest's names are kept by their own browser
     fetch(`${SERVER_URL}/api/profiles`, {
-        method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, skin: p.skin, code: p.code }),
+        method: 'POST', keepalive: !looks, headers: { 'Content-Type': 'application/json' },     // (keepalive is for small bodies only)
+        body: JSON.stringify({ name, skin: p.skin, code: p.code, ...(looks ? { slots: p.slots, slot: p.slot, pics: p.pics } : {}) }),
     }).then(r => (r.ok ? r.json() : null)).then((kept) => {
         // What the server keeps is what there is: a code it had already given this name stands.
         if (Array.isArray(kept) && kept.some(q => q?.name === name)) _setProfiles(kept);
@@ -121,7 +125,9 @@ async function refreshProfiles() {
 /** Play as `name`: its look with it. Remembered as the name to start with next time. */
 function selectProfile(name) {
     const s = getSettings(), p = getProfiles().find(q => q.name === name);
-    const next = { ...s, playerName: name, skin: p?.skin ?? s.skin ?? null };
+    // The look worn is the one in the slot chosen last (the Character screen), or the one look of a name from before there were slots.
+    const worn = Array.isArray(p?.slots) ? p.slots[p.slot ?? 0] : null;
+    const next = { ...s, playerName: name, skin: worn ?? p?.skin ?? s.skin ?? null };
     if (name && !/^[0-9a-f]{16,32}$/.test(p?.code ?? '')) saveProfile(name);      // a name from before names had codes
     saveSettings(next);
     applyPlayerSettings(next);
@@ -130,7 +136,11 @@ function selectProfile(name) {
 function _showPlayerName() {
     const name = getSettings().playerName || 'Player';
     const btn = document.getElementById('titlePlayerBtn');
-    if (btn) btn.textContent = `Playing as ${name}`;
+    if (btn) {
+        // Over the player's Quiddle: "Playing as" small, the name large (its text is still "Playing as <name>").
+        btn.replaceChildren(Object.assign(document.createElement('span'), { className: 'npLabel', textContent: 'Playing as ' }),
+                            Object.assign(document.createElement('span'), { className: 'npName', textContent: name }));
+    }
     const title = document.getElementById('characterTitle');
     if (title) title.textContent = name;
 }
@@ -324,6 +334,7 @@ async function enterGame() {
 
     if (isGuest()) {
         DOM.appLoadingContainer.classList.add('hidden');
+        document.body.classList.remove('booting');
         document.body.classList.add('isGuest');
         DOM.titleLogo?.classList.add('hidden');
         // Each new player says who they are; the others play on meanwhile.
@@ -337,10 +348,22 @@ async function enterGame() {
         let world = null;
         // The first player's game is online: this pane joins the same room, as a further player of this machine.
         const code = PANE > 0 ? PARAMS.get('online') : null, theirs = PARAMS.get('world') === 'online';
+        if (code && !theirs) {
+            // The first player's own world: this machine has its GamePacks, laid down before the door (which asks for them).
+            try { world = await (await fetch(`${SERVER_URL}/api/worlds/${encodeURIComponent(PARAMS.get('world') ?? '')}`)).json(); } catch { /* below */ }
+            if (!world?.id) return sessionOver('unreachable');
+            if (!(await preparePacks(world))) return sessionOver('packs');
+        }
         if (code) {
             try {
-                await window.__wwOnline.join(code, { name, skin: getSettings().skin, slot: SLOT, gamepack: mergedGamePackData, key: currentPlayerKey() }, !theirs);
-            } catch (e) { return sessionOver(e?.reason ?? 'unreachable'); }
+                // Somebody else's world, with GamePacks: this player is asked about them as anyone joining is (main.js: onlinePacks).
+                await window.__wwOnline.join(code, { name, skin: getSettings().skin, slot: SLOT, gamepack: mergedGamePackData, key: currentPlayerKey(), onPacks: theirs ? onlinePacks : null }, !theirs);
+            } catch (e) { dropPacks(); return sessionOver(e?.reason ?? 'unreachable'); }
+        }
+        if (world) {
+            world = { ...world, online: true };
+            DOM.titleLogo?.classList.remove('hidden');
+            return startWorld(world);
         }
         try {
             world = code && theirs ? window.__wwOnline.world()
@@ -354,10 +377,12 @@ async function enterGame() {
     }
 
     // Is there a newer version? The launcher has been looking since it started;
-    // the loading card stays up the moment it takes to hear, and then the
-    // player is asked — before anything else (main.js: UPDATES).
+    // the loading card stays up the moment it takes to hear. Then the first
+    // screen — "Press any button to Play" — and the player is asked about the
+    // update before anything else (main.js: UPDATES, THE FIRST SCREEN).
     await updateSettled();
-    DOM.appLoadingContainer.classList.add('hidden');
+    sound?.playMusic(MENU_MUSIC);
+    const pressed = await firstScreen();
     await askToUpdate();
 
     // The first time: a name. After that, the one chosen last.
@@ -368,9 +393,8 @@ async function enterGame() {
         else await pickName({ title: 'Welcome! What shall we call you?', required: true });
     } else if (!getProfiles().some(p => p.name === s.playerName)) selectProfile(getProfiles()[0].name);
     _showPlayerName();
+    await arriveAtTitle(pressed);
     DOM.titleScreen.classList.remove("hidden");
-    sound?.playMusic(MENU_MUSIC);
-    startMenuWorld();
     // A newer version than was played last: what it added and fixed, over the title.
     maybeShowWhatsNew(returning);
 }
@@ -387,6 +411,10 @@ const SESSION_WHY = {
     busy: 'Too many attempts. Wait a minute and try again.', auth: 'The online service would not let this game in.',
     unavailable: 'This copy of the game has no online play set up.', world: "This world's seed cannot be shared online.",
     outdated: 'The online service has not been updated for public games yet, so this game cannot be listed. Open it for "Whoever has the code" for now.',
+    // GamePacks (main.js: GAMEPACKS).
+    packs: 'You did not join: the game uses GamePacks, and they were not downloaded.',
+    cancelled: 'You did not join: the game uses GamePacks, and they were not downloaded.',
+    packsFailed: "The game's GamePacks could not be downloaded from the host. Try joining again.",
 };
 const sessionWhy = (reason) => SESSION_WHY[reason] ?? 'The game has ended.';
 
@@ -793,9 +821,12 @@ async function joinOnline(text, listed = false) {
     note.textContent = 'Joining…';
     try {
         const s = getSettings();
-        await window.__wwOnline.join(code, { name: s.playerName, skin: s.skin, slot: 0, gamepack: mergedGamePackData, key: currentPlayerKey() });
+        // A world with GamePacks: the player is asked about them, and they are downloaded, at the door (main.js: onlinePacks).
+        await window.__wwOnline.join(code, { name: s.playerName, skin: s.skin, slot: 0, gamepack: mergedGamePackData, key: currentPlayerKey(), onPacks: onlinePacks });
     } catch (e) {
         _joiningOnline = false;
+        dropPacks();                // downloaded, and then not let in after all: they go
+        if (e?.reason === 'cancelled') { note.textContent = ''; return; }        // the player said no: nothing to tell them
         // A public game that has gone or filled since the list was drawn: say so, and draw the list again.
         note.textContent = listed && e?.reason === 'code' ? 'That game has just ended.' : sessionWhy(e?.reason ?? 'unreachable');
         if (listed) refreshOnlineRooms();

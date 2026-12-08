@@ -1,0 +1,30 @@
+{
+  "id": 1144,
+  "name": "JUNGLE_BRANCH_1",
+  "terrainType": "solid",
+  "model": "branch",
+  "shape": {
+    "r": 1
+  },
+  "textures": {
+    "top": "Jungle_Log_Top.png",
+    "side": "Jungle_Log.png",
+    "bottom": "Jungle_Log_Top.png"
+  },
+  "sound": "wood",
+  "flammable": 15,
+  "color": [
+    0.42,
+    0.33,
+    0.18
+  ],
+  "hardness": 0.55,
+  "tool": "axe",
+  "drops": [
+    {
+      "itemId": "jungle_branch_1",
+      "count": 1
+    }
+  ],
+  "category": "Natural"
+}

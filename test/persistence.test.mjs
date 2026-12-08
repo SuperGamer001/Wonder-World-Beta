@@ -1,6 +1,7 @@
 // Verifies chunk persistence round-trips byte-for-byte, that the legacy
-// JSON+base64 region format is still readable, and that chunks saved by a
-// different world height are rejected rather than silently truncated.
+// JSON+base64 region format is still readable, that a world saved when the
+// world was 448 tall is read laid out again, and that chunks saved by any
+// other world height are rejected rather than silently truncated.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +12,7 @@ process.env.WONDER_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ww-persist-
 const DATA_DIR = process.env.WONDER_DATA_DIR;
 
 const { serverReady } = await import('../server/server.js');
-const { CHUNK_VOLUME } = await import('../src/scripts/engine/ChunkData.js');
+const { CHUNK_VOLUME, CHUNK_SIZE_Y, OLD_HEIGHT } = await import('../src/scripts/engine/ChunkData.js');
 const { port, host } = await serverReady;
 const base = `http://${host}:${port}`;
 
@@ -119,8 +120,59 @@ const rDir = path.join(DATA_DIR, 'user', 'worlds', world.id, 'regions');
 const rFiles = fs.readdirSync(rDir).filter(f => f.endsWith('.wwr'));
 check('region files written', rFiles.length > 0, `${rFiles.length} files`);
 const rawRegion = zlib.gunzipSync(fs.readFileSync(path.join(rDir, rFiles[0])));
-check('region uses binary WWR2 format', rawRegion.toString('latin1', 0, 4) === 'WWR2',
-      `magic=${JSON.stringify(rawRegion.toString('latin1', 0, 4))}`);
+check('region uses binary WWR3 format, which says how tall its chunks are', rawRegion.toString('latin1', 0, 4) === 'WWR3' && rawRegion.readUInt16LE(4) === CHUNK_SIZE_Y,
+      `magic=${JSON.stringify(rawRegion.toString('latin1', 0, 4))} height=${rawRegion.readUInt16LE(4)}`);
+
+// ── A world saved when the world was 448 tall ─────────────────────────────────
+// (2026-12-05: the world got taller, its bottom where it was.) Its chunks come
+// back laid out at the new height, every block at the same level and air over
+// them — AIR given a slot of its own where the palette had none — and the
+// changes it kept waiting for unloaded chunks point at the same blocks.
+{
+    const old = await (await fetch(`${base}/api/worlds`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Old', seed: 12 }),
+    })).json();
+    const oDir = path.join(DATA_DIR, 'user', 'worlds', old.id, 'regions');
+    fs.mkdirSync(oDir, { recursive: true });
+    const OV = 16 * OLD_HEIGHT * 16, palette = [19, 3, 1];          // bedrock, stone, grass: no air
+    const oldIdx = Buffer.alloc(OV);
+    for (let z = 0; z < 16; z++) for (let y = 0; y < OLD_HEIGHT; y++) for (let x = 0; x < 16; x++) {
+        oldIdx[x + y * 16 + z * 16 * OLD_HEIGHT] = y === 0 ? 0 : y < 100 ? 1 : (x + y + z) % 3;
+    }
+    const head = Buffer.alloc(4 + 2 + 2 + 2 + palette.length * 2);
+    head.write('WWR2', 0, 'latin1'); head.writeUInt16LE(1, 4);
+    head.writeUInt8(1, 6); head.writeUInt8(2, 7); head.writeUInt16LE(palette.length, 8);
+    palette.forEach((p, i) => head.writeUInt16LE(p, 10 + i * 2));
+    fs.writeFileSync(path.join(oDir, '0,0.wwr'), zlib.gzipSync(Buffer.concat([head, oldIdx])));
+    fs.writeFileSync(path.join(DATA_DIR, 'user', 'worlds', old.id, 'pending-edits.json'),
+        JSON.stringify({ '5,6': [[3 + 70 * 16 + 9 * 16 * OLD_HEIGHT, 7]] }));
+    const got = await new Promise((res) => {
+        const h = (ev) => {
+            if (!(ev.data instanceof ArrayBuffer)) return;
+            const dv = new DataView(ev.data);
+            if (dv.getInt32(0, true) !== 1 || dv.getInt32(4, true) !== 2) return;
+            ws.removeEventListener('message', h);
+            if (dv.getUint8(8) !== 1) return res(null);
+            const palLen = dv.getUint16(9, true), pal = [];
+            for (let i = 0; i < palLen; i++) pal.push(dv.getUint16(11 + i * 2, true));
+            res({ pal, idx: new Uint8Array(ev.data, 11 + palLen * 2, CHUNK_VOLUME) });
+        };
+        ws.addEventListener('message', h);
+        ws.send(JSON.stringify({ type: 'loadChunk', worldId: old.id, cx: 1, cz: 2 }));
+    });
+    let same = 0, wrong = 0, air = 0;
+    if (got) for (let z = 0; z < 16; z++) for (let y = 0; y < CHUNK_SIZE_Y; y++) for (let x = 0; x < 16; x++) {
+        const id = got.pal[got.idx[x + y * 16 + z * 16 * CHUNK_SIZE_Y]];
+        if (y < OLD_HEIGHT) { if (id === palette[oldIdx[x + y * 16 + z * 16 * OLD_HEIGHT]]) same++; else wrong++; }
+        else if (id === 0) air++; else wrong++;
+    }
+    check('a chunk saved when the world was 448 tall comes back at the new height: the same blocks at the same levels, air above',
+        !!got && wrong === 0 && same === 16 * 16 * OLD_HEIGHT && air === 16 * 16 * (CHUNK_SIZE_Y - OLD_HEIGHT), `${same} the same, ${air} air above, ${wrong} wrong`);
+    const pend = await (await fetch(`${base}/api/worlds/${old.id}/pending-edits`)).json();
+    check('… and the changes it kept waiting point at the same blocks', JSON.stringify(pend) === JSON.stringify({ '5,6': [[3 + 70 * 16 + 9 * 16 * CHUNK_SIZE_Y, 7]] }),
+        JSON.stringify(pend));
+}
 
 // ── Legacy JSON region is still readable ─────────────────────────────────────
 const legacy = await (await fetch(`${base}/api/worlds`, {

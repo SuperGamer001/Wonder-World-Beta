@@ -1,0 +1,9 @@
+{
+  "id": "spruce_branch_1",
+  "name": "Spruce Twig",
+  "type": "resource",
+  "weight": 0.5,
+  "maxStack": 64,
+  "category": "Natural",
+  "group": "branch"
+}

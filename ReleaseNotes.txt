@@ -1,5 +1,12 @@
 # **Wonder World 0.3.0** — Design overhaul
 
+### GamePacks
+- Added GamePacks: packs that change how the game looks and sounds, and can add new blocks, items and creatures.
+- Choose which GamePacks a world is played with when you make it, or later in its Settings. Each world has its own, so your other worlds stay as they are.
+- Settings → Game → GamePacks lists your packs. Import one from a .zip file, or put its folder in your GamePacks folder.
+- When you join a game that uses GamePacks, you're told which ones and how big they are, and you choose whether to download them or not join. They're only used while you're in that game.
+- Online, only what you don't already have is downloaded, compressed, so joining the same game again costs nothing.
+
 ### Quiddles
 - Changed how Quiddles look, updating their models.
 - Added the Quiddle editor.
@@ -12,39 +19,201 @@
 - Fixed the world's Quiddles losing their clothes, hair and much of their face when a world was opened again: only part of each Quiddle's look was being saved. Quiddles that were saved that way get new clothes and hair in place of what was lost (it cannot be brought back), and keep the rest of their look from now on.
 
 ### Terrain
-- Rebuilt how smooth terrain is shaped. The ground never reaches outside its own blocks, and on level ground placing or digging a block only changes the blocks right next to it.
+- Rebuilt how smooth terrain is shaped. On level ground placing or digging a block only changes the blocks right next to it.
+- Steep ground is now steep slopes instead of blocks: a drop of two or three blocks is one steep slope from the top down to the ground below, and mountainsides and the sides of hills no longer show rows of little triangles and block-shaped walls. Steep slopes of grass show the bare earth under it. Taller cliffs keep their rounded edge over a rock face, and pillars and walls one block wide keep their shape.
+- Steep slopes can't be walked up the way gentle ones can: jump up them, as you would up a block.
 - Hillsides are smooth slopes instead of stairs: where the steps in the ground are close together, the ground runs in one even slope from each step to the next, and everywhere else the edge of every step is a gentle ramp instead of a steep drop. Diagonal slopes are smoother too.
 - Placing a block or digging a hole close to a step in a slope blends it into the slope. Elsewhere, blocks you place and holes you dig only change the ground right next to them. Small builds keep their shape, and wider platforms keep a flat top with gently rounded edges.
-- Every block of ground you put down shows. A single block, a line of blocks one wide, or a 2×2 is a low, gentle swell rather than a lump sticking out of the ground, and the tops of hills no longer end in a spike. In water they still stand out above the surface.
+- Every block of ground you put down shows. A single block, a line of blocks one wide, or a 2×2 is a low, gentle swell rather than a lump sticking out of the ground, and the tops of hills no longer end in a spike. In water they are a low swell under the surface, as on land.
 - Steps in the ground are rounded slopes that meet the ground above and below smoothly, and a staircase of one-block steps is one even slope.
 - Holes you dig are rounded bowls.
+- The world is taller: it now reaches up to height 511 instead of 319, and the mountains of new worlds are taller and broader, up to about 470. Worlds you made before get the extra room overhead and keep the land they had.
+- The beds of lakes in new worlds only get deeper toward the middle, with no lumps or ridges rising up from the bottom.
+- Mountains in new worlds are giant hills instead of walls: they rise gently from a broad foot to their peaks, and a mountain range tapers away at its ends instead of stopping in a cliff. There are fewer of them, further apart, so they are common without being everywhere.
+
+### Trees
+- Houses in new worlds have roofs of blocks of oak wood instead of logs.
+- New trees, grown out of branches: trunks that get thinner as they go up, limbs that fork and reach out, and leaves in clumps around their ends. Every kind of tree has its own shape.
+- Trees are made of round branches of wood, from a thin twig to a thick trunk, and the wood of a tree is drawn as one smooth, natural surface instead of a set of pipes: a trunk thins into its boughs, limbs that grow at a slant are straight and slanting instead of a staircase, a bough curves where it turns, and where a bough leaves its trunk it grows out of it smoothly. Trunks spread out a little where they meet the ground.
+- Treetops are rounded: the corners, edges and steps of a crown of leaves curve, so a tree looks round instead of like a stack of cubes, and a single block of leaves is a round ball. The edges of big treetops round over gently, so a crown is a dome rather than a box with rounded corners. Round wood is drawn more simply where you can't tell, so forests cost about what they did before.
+- You can stand on thick branches. Thin twigs you can walk through.
+- Leaves now grow leafy sprigs out of every side of the crown that you can see, so treetops look leafy instead of like stacks of cubes.
+- New leaves for every kind of tree, and three new trees: the dark oak, with a thick trunk and a heavy crown, in dense forests; the willow, whose leaves hang down in long strands, in swamps; and the pink-blossomed cherry, in meadows and birch forests.
+- New logs: jungle, acacia, dark oak, willow and cherry. Each makes oak planks.
+- A branch you cut off is a piece of that branch, as thick as it was (from a twig to a heavy bough), and puts down the same branch again. Thin pieces make sticks and thick ones planks.
+- Cutting a tree's trunk gives a block of its wood: a full block with bark round it and the rings on its ends, for building. The logs you already have, in your inventory and in chests, are now these blocks of wood.
+- Thick trunks are one big round log: wood in a square from 2×2 up to 5×5, and at least as tall as it is wide (or three high), joins into a single round trunk instead of a bundle of separate logs. That goes for the trunks of big trees and for blocks of wood you put down. A big log narrows smoothly into a smaller one or a branch that grows out of its top, and branches grow out of its sides as they do out of any trunk. A floor of wood stays blocks.
+- Forests take a little longer to appear as new land comes in, since their wood takes more work to draw.
+- Trees look more natural: the bark runs on unbroken up a trunk and along its boughs instead of starting again at every bend, boughs grow out of their trunks more smoothly, and the ends of thick branches inside a treetop are rounded instead of sawn off.
+
+### Rivers
+- Rivers now start up in the hills and flow down to the sea. They step down in small waterfalls as the land falls away.
+- Where a river meets a mountain, a mesa or a sea cliff, it runs through it in a cave, and comes out of a cave mouth on the other side. Cave rivers can run level or step down inside the cave.
+- Rivers that cut a deep valley down to sea level are now rare: they only happen in a few gorge regions and in dry plateau country.
+- The water of every river stays where it is until you change something near it, and then flows as you'd expect.
+- Where a river runs into a pool or out into the sea, its bed now turns into the pool's or the sea's a little before it gets there, instead of running on across it as a stripe of river sand.
+- Lakes keep a little further from rivers.
+- In new worlds the banks of a river where it steps down a hillside, and the rims of pools on a slope, stand a block higher than the water, so the water no longer looks as if it is floating over the slope.
+- In new worlds rivers and lakes follow the lie of the land: water only ever runs downhill, from a spring in the hills through any lakes on the way down to the sea, and never climbs back up a stream. Rivers get wider as more streams join them, and lakes fill the hollows in the land up to where they spill over.
+- These rivers and trees are in new worlds. Worlds you made before keep their rivers and the shape of their trees, so the land you haven't explored yet still joins up with what you have. Their logs (in their trees and in what you built) are now blocks of wood, as they always looked, and their leaves are rounded.
+
+### Biomes
+- Ten new kinds of country:
+- **Steppe**: cool, dry grassland, open and windy, with wildflowers in the grass.
+- **Cold desert**: bare gravel and sand under a cold sky, with granite tors.
+- **Rocky desert**: hot, stony high ground with sandstone rocks and the odd cactus.
+- **Salt flats**: low, flat and blinding white, a crust of salt over clay, in the hottest, driest lowlands.
+- **Scrubland**: warm hills of dry grass and pale limestone, with gnarled olive trees and bushes.
+- **Fern forest**: cool, wet woods of tree ferns, slender trunks under crowns of long arching fronds, among a few tall trees, on moss thick with ferns.
+- **Heathland**: cool, wet uplands of heather, bog and granite tors, often misty.
+- **Cloud forest**: warm, wet mountainsides of moss and ferns under crooked trees hung with leaves, with mist rolling in often.
+- **Volcanic fields**: rare grey plains of volcanic ash and dark scoria rock, where ash sometimes falls from the sky.
+- **Tidal flats**: muddy, sandy shores on mild, wet coasts.
+- New blocks to go with them: salt, scoria, volcanic ash, heather, olive leaves and fern fronds; and red and gold autumn leaves, for building.
+- The mushroom fields are gone.
+- Fifteen more new kinds of country:
+- **Prairie**: warm, half-dry tallgrass running to the horizon, with wildflowers, lavender and hardly a tree.
+- **Peat bog**: cold, wet lowland of moss over dark peat, with cottongrass, pools of mud and little stunted spruces.
+- **Loess hills**: warm, dry uplands of soft yellow loess under thin grass and scrub, often dusty.
+- **Chalk downs**: mild, rolling grassland over white chalk, with flowers and the odd oak.
+- **Outback**: hot, dry red earth with spinifex, acacias and tall termite mounds.
+- **Geyser basin**: rare, steaming country of pale travertine and yellow sulfur crust, dotted with mineral cones.
+- **Lavender hills**: warm limestone hills purple with lavender, with olive trees.
+- **Marsh**: mild, wet lowland of grass and reeds over silt and mud.
+- **Karst**: hot, wet country of tall limestone spires among jungle trees.
+- **Fell**: cold high ground of lichen-covered stone, moss, gravel and tors.
+- **Black sand beach**: a shore of black volcanic sand and scoria.
+- **Palm coast**: hot, wet beaches of sand and broken shells, with leaning palm trees.
+- **Shell shallows**: warm, shallow sea over a bed of shells.
+- **Estuary**: where the rivers of wet country meet the sea, over silt and mud, with reeds.
+- **Pine barrens**: sandy soil under tall pines, bare most of the way up.
+- New blocks to go with them: peat, loess, chalk, black sand, shell sand, red earth, travertine, sulfur crust, silt and lichen stone; reeds, lavender, cottongrass and spinifex; and palm fronds.
+- Every kind of country now also has a variant, found in patches here and there inside it, with its own ground and its own plants: painted hills in the badlands, blossoming birch woods, dune seas in the desert, glades in the forest, salt pans, olive groves, moorland on the heath, fens in the swamp, and forty-four more.
+- The new country is in new worlds. Worlds you made before keep the country they had (apart from the mushroom fields), so the land you haven't explored yet still joins up with what you have.
+- Biomes in new worlds are much bigger, about three times as wide, and hills no longer turn into a different biome at their tops.
 
 ### Saving
 - The game now saves a little at a time as you play, so opening a menu or the autosave no longer makes the game stutter after you have explored a lot.
 - Fixed builds not being saved at long render distances: a world's first save at render distance 16 was too large for the game to send, so nothing in it was kept. This happened every time in Flat worlds. Builds that were lost this way cannot be brought back.
 
 ### Night
+- The moon's phase now changes from one night to the next instead of in the middle of the night, and every world goes through the same nights: a half moon on the first night, then a larger moon, a full moon on the third night, back down to a half moon on the fifth, a new moon on the seventh, and round again.
 - The moon's phase now lights the night: under a full moon it is bright enough to see far, with moonlit shadows; under a new moon it is really dark, and the stars are out.
+
+### Weather
+- The weather and the sounds of a place now change gradually as you travel from one kind of country into another, instead of all at once at the border, and no longer flick back and forth when you stand on it.
 
 ### Performance
 - Fixed the game freezing for a moment (up to a second or two, with keys and the mouse not answering) when Quiddles came into view or a village woke up: their looks are now put together a little at a time.
 - Fixed key presses and clicks being missed when the game is running slowly: a quick tap of a key or a click now always counts.
 - Smoother when flying over new land at long render distances, and a little faster with shadows on.
+- Fixed bursts of heavy processor use while exploring at long render distances: every time you crossed into new land the whole row of land at the edge of what you can see was drawn again, and saving the world held the game up while it compressed and listed what it had saved. Each piece of land is now drawn once, and saving happens in the background.
 - Smoother with shadows on at long render distances: as the sun moves, the shadows are now redrawn a little at a time over a few frames instead of all at once every second or so, which caused regular stutters at render distance 16.
+- Walking and standing about take less work: the game checks your footing in a quarter of the time it used to, and animals and Quiddles standing still are no longer checked against the ground every frame.
+- Animals and Quiddles far away are animated a little less often, a difference too small to see at that distance, which helps most around villages.
+- The world is drawn with much less work for the processor: the land around you is drawn directly instead of one piece at a time through the 3D library, which roughly halves the time each frame takes to prepare at long render distances. Most noticeable on computers with a separate graphics card.
+- Animals and Quiddles are now animated by the graphics card, so a village full of Quiddles costs the processor almost nothing.
+- Smoother when new land loads in as you travel: the game reuses memory instead of making new copies of every piece of land it sends to be built.
 - Shadow edges are softer, and take less than half the work to draw.
+
+### Getting around
+- You fit through tight spaces more easily: you are a little narrower, so gaps between rounded cave walls no longer catch you, and walking into a gap too low to stand in makes you duck through it. You stand up again as soon as there is room.
+
+### Main menu
+- The main menu has a new home: a sandy bay of the sea, with a snow-capped mountain rising beside it.
+- Pressing Play now flies the camera out over the beach and the water and round to the mountain, and your worlds come up as it arrives. Back flies you home again.
+- A new first screen: the game opens on a distant view of the bay while it loads, then "Press any button to Play" — and the camera flies down to the main menu.
+- A new look for the main menu: your Quiddle takes centre stage, the buttons are down the left side, your name is shown over your Quiddle with the Character button at its feet, and the version is under the logo.
+- The worlds screen now fills the screen. Your worlds are listed down the left; hover over one to see it large on the right, with a bigger picture and more about it. Click a world to bring up what you can do with it.
+- World pictures are now taken at a higher resolution (each world's picture updates the next time you play it).
+- Added Alaster Ashford to the Credits as Play Tester.
+- How to Play is now a full-screen Electronic Manual: thirteen chapters, from your first day to commands, with pictures. Turn the pages with the arrow keys or LB and RB.
+- Settings are easier to use: they fill the screen, each section has a picture and a line saying what is in it, and a panel on the right explains whichever setting you point at. Click anywhere on an on/off setting to switch it.
+- Settings work much better with a controller: move up and down a setting at a time, change it with left and right, press A to switch it, and B to go back to the sections.
+
+### Your looks
+- Each player can now keep up to ten looks for their Quiddle. Pick one at the top of the Character screen to wear it; whatever you change is kept in that look. Choose an empty slot to save a copy to change, and right-click one (X on a controller) to clear it.
+
+### Music
+- The music now pauses by itself, within about half a second, while a video or a music app is playing on your computer, and comes back soon after it stops. Other sounds play as usual. (Windows; turn it off in Settings → Audio → Pause for Other Media.)
+- The game's music no longer takes over your keyboard's play/pause key, and no longer shows up in Windows' media controls in the desktop app.
 
 ### Fixes
 - Fixed the inside of a block covering the whole screen when your head was in one: the health bars, the hotbar, the crosshair, the chat and "Click to play" now stay on top of it, and it is darker. In the views from behind and in front it no longer covers a view that can see the world.
+- Fixed an error that could be recorded in Error Reports when leaving a world just after it opened.
+- Fixed holes in the roofs of caves that you could see the sky and the land through. They were in caves that run up at an angle, where the ceiling steps up in two directions at once.
+- Fixed far-off mountains showing as a pale ghost against the sky where the fog hides them: land now fades into the sky's own colour behind it, as high as it stands.
 
 ### Water
 - The surface of water now sits a little lower than the top of its block.
-- Water now meets the shore smoothly: its surface runs on over a sloping beach until the ground rises out of it, with no edges of water floating beside the land.
+- Ground under water is as smooth as the land: the beds of lakes and seas and their shores are smooth slopes, and the water's surface runs on over a shore that slopes down under it, meeting it along a curve.
+- Running water now carries you along: swim in a stream and it pushes you downstream, harder the steeper it runs, and a waterfall pulls you down. Animals and things you drop are carried too.
+- Things you drop into water float up to the surface, bob there, and drift away with the current.
+- Rain now collects: holes and pits open to the sky slowly fill with water while it rains, and puddles grow, then soak away or dry once the rain stops.
+- Puddles dry faster in hot, dry country and slower in cold, wet country.
+- You can hear running water: streams babble and waterfalls roar as you come near them.
+- Water works differently now. A bucket holds one block of water, and that is all there is of it: poured out, it runs downhill, fills holes and pits, levels out, and spreads into a shallow puddle on flat ground. A bucket of water no longer becomes a spring, and two of them side by side don't make more water.
+- Puddles slowly soak into the ground or dry up, faster on dirt, grass and sand than on stone, and not while it's raining.
+- Fill a pit or a pond bucket by bucket and it stays full; scoop it up again a bucketful at a time. A puddle is too shallow to scoop up.
+- Seas, lakes and rivers never run dry, and you can fill a bucket from any of them, or from a stream, as often as you like.
+- Water running out of a lake, a river or the sea flows the way the ground slopes, toward the nearest way down, instead of spreading out evenly. On flat ground it only spreads a few blocks before soaking in.
+- A channel or a pit dug from a lake or the sea fills right up to the lake's level, however far it goes.
+- Dam a stream, and the water already in it doesn't vanish: it runs on downhill and collects in the lowest place it can reach. Dam off a channel and its water stays where it is.
+- Water running down a smooth hillside now lies on the slope instead of hanging in the air over the ground, and a stream coming down a hillside is one smooth sheet of water instead of a row of little walls of water at every step.
+- The water at the top of a river's waterfall, and a stream as high as the lake it runs out of, now runs on over a shore that slopes down under it, as a lake does.
+
+### Swimming
+- Holding jump at the surface now keeps your head just above the water, floating there with your eyes at the waterline, instead of bobbing up and splashing back over and over.
+- Tap jump while floating at the surface to leap up out of the water.
+- Swim into a bank whose top is at the water's level and you climb out onto it: you no longer get stuck in the water at the edge.
+- Swimming leaves rings spreading over the water, and so do animals and other players. Falling or diving in throws up a splash, and bubbles rise from you while you swim under the water. (With either Surfaces setting.)
+- Bubbles look like bubbles: clear, with a bright rim and a glint of light, instead of little cubes.
+- Animals and Quiddles swim the way you do: they float at the surface with their heads above the water, bob there, and leap or climb out at a bank.
+- Strokes: moving under the water makes slow, muffled swimming strokes.
+
+### Underwater
+- Under the water, the world fades into the water's colour within a few blocks, deeper and darker the further down you are, with soft shafts of light coming down from the surface. Looking up, you can see the sky through the surface.
+- With your eyes at the surface, the screen is split by the waterline: below it is under the water and above it is not.
+- Coming up out of the water, drops run down the screen for a moment.
+
+### Sounds
+- Every kind of country now sounds different: birds in the woods, a jungle full of calls and insects by day and frogs by night, frogs in swamps, cicadas in the heat of the savanna, dry wind over deserts, a cold wind over snow and tundra, wind in the pines of the taiga, gulls on the shore, owls in the woods at night, and the rumble of the ground in volcanic fields.
+- The sounds of a place now come in almost at once as you arrive: run up to the sea and you hear the waves straight away.
+- The higher you are above the ground, the quieter the birds and crickets get and the stronger the wind blows, on a mountain top as well.
+- Falling makes a low rush of wind that grows louder the further you fall.
+- Every sound has been made again to sound more like the real thing: footsteps on every kind of ground, mining, breaking and placing blocks, doors and gates, splashing into water and swimming, the animals, the Quiddles (who now have men's and women's voices), getting hurt, eating, swinging, punching, the bow, and picking things up.
+- Things that made no sound, or borrowed another's, have their own: fire crackles near flames, a lit bomb's fuse fizzes, bombs explode, flint and steel strike, buckets fill and empty, meat sizzles over a campfire, chests open and shut, and food clinks onto a plate.
+- Landing from a fall high enough to hurt makes a crunch.
+- Bombs go off with a bang to match how they look (below).
+
+### Animals and Quiddles
+- Fog, mist, rain haze, cloud and water now hide animals and Quiddles as they hide the land, so they no longer stand out clearly through the fog.
+- Quiddles dress for where they live: warm coats, beanies, scarves and mittens in the snow, light clothes, sandals and wide hats in the desert, shorts and vests in the jungle, raincoats and rain boots in the swamp, beachwear on the shore, and hard hats among the volcanoes.
+- Fish are much more common in big, deep water like the sea and large lakes, and come in bigger schools there. Small ponds have few.
+
+### Worlds
+- You can now rename a world in its World Settings, and in the game under Settings → This World.
+- World Settings have a new Weather Cycle switch beside Daylight Cycle. Choose a weather and it comes as you chose it, then the weather goes on changing from there; set the time of day and the day goes on from that time. Turn a cycle off to keep the weather or the time as it is.
+- Opening or shutting a curtain opens or shuts every curtain joined to it, so a whole window or wall of curtains moves together.
 
 ### Beds
 - Sleeping is quicker: time moves on every second or two, by a slightly different amount each time.
 - Fixed the clock jumping forward while your eyes were still closing: it now only moves on once they are fully shut.
 
+### Structure Post
+- Added the Structure Post (four planks, two iron ingots and a block of glass, at a crafting table). Use it to mark out a box of the world beside it, up to 64 wide, 128 high and 64 deep, and copy what is in it.
+- Save what you copied as a file (.wwstruct) to keep or give to a friend, and load one to build it.
+- Build Here builds the structure you hold in the box, in Creative. Choose whether its air clears what is there. With other players in the world, only the host and operators can build, and everyone sees it go up.
+- What you copied stays with you from world to world. Chests are copied empty, and a structure is built the way round it was copied.
+- The Structure Post's screen shows a model of the structure you hold, or of what is in the box right now, turning slowly. Drag it or use the mouse wheel (or the buttons under it) to turn it and look closer.
+- Added the Structure Connector (two sticks, an iron ingot and a block of glass at a crafting table make four): a post you can only see, and aim at, while you are holding one. Put connectors in a structure where it should join onto another, and with Join at a connector on, the Structure Post builds the structure you hold with one of its connectors on a connector near the box, so pieces line up exactly. The outline shows where it will go.
+
+### Bombs
+- Bombs go off with a flash that lights up the ground, a fireball, sparks that fly and bounce, embers drifting up, smoke rolling up and spreading, and a ring of dust in the colour of the ground. The crater burns for a moment after. Settings → Video → Particles says how much of it you see.
+
 ### Graphics
+- Grass, flowers, ferns and other small plants are now clumps of curling leaves, each turned its own way and of its own height, instead of two flat pictures crossed the same way everywhere.
+- Clouds are taller heaps, and in a storm they tower up into thunderheads. Thin wisps of high cloud now streak across the sky, drifting with the wind, white by day and gold and pink at sunset.
 - Added Surfaces (Settings → Video → Graphics). On Detailed, water reflects the sky and the clouds, with waves and ripples that move with the wind, white water where it runs fast and the sun glinting on it, and the textures of the ground catch the sunlight. Simple keeps the old look. Every preset but Simple uses Detailed.
 
 ### Commands
@@ -52,6 +221,7 @@
 - Narrow them down in brackets: type (a mob, or player; type=!player leaves players out), name, distance (such as ..20 for within 20 blocks), limit, sort (nearest, furthest, random), health, x, y, z and dx, dy, dz, and tag (passive, defensive, aquatic, land, fleeing, angry, grazing, hurt). For example, /kill @e[type=cow,distance=..20] kills every cow within 20 blocks.
 - Or just name the mob after the selector: /kill @e pig kills every pig.
 - As in Minecraft, @e and @n include you unless you leave players out.
+- New command /settings: see the world's settings, or change one, such as /settings pvp off or /settings weathercycle on. It covers the world's name, game mode, difficulty, Daylight Cycle, Weather Cycle and PvP. For the host and operators.
 
 ---
 
