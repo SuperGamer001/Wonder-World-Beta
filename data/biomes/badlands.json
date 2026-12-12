@@ -73,7 +73,10 @@
   },
   "weather": {
     "precipitation": 0.1,
-    "dusty": 0.8
+    "dusty": 0.8,
+    "haze": 0.3,
+    "dust": 0.1,
+    "cloud": -0.45
   },
   "structures": {
     "cactus": {
@@ -89,5 +92,32 @@
       "minSize": 2,
       "maxSize": 7
     }
-  ]
+  ],
+  "tint": {
+    "grass": [
+      0.74,
+      0.56,
+      0.3
+    ],
+    "foliage": [
+      0.5,
+      0.42,
+      0.18
+    ],
+    "water": [
+      0.55,
+      0.4,
+      0.28
+    ],
+    "sky": [
+      0.44,
+      0.56,
+      0.84
+    ],
+    "horizon": [
+      0.86,
+      0.78,
+      0.7
+    ]
+  }
 }

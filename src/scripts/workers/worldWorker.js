@@ -61,7 +61,7 @@ import { BlockRegistry }     from '../engine/BlockRegistry.js';
 import { TerrainGenerator }  from './TerrainGenerator.js';
 import { LegacyWorldGen }    from './legacy/LegacyTerrainGenerator.js';
 import { TerrainGenerator as TerrainGeneratorV2 } from './legacy/v2/TerrainGenerator.js';
-import { biomesOf }          from './Biomes.js';
+import { biomesOf, biomeTintTable } from './Biomes.js';
 import { buildFarTile }      from './FarTiles.js';
 import { GreedyMesher }      from './GreedyMesher.js';
 import { SmoothMesher }      from './SmoothMesher.js';
@@ -86,6 +86,7 @@ self.onmessage = function (e) {
             case 'meshChunk':     handleMesh(data);     break;
             case 'lightChunk':    handleLight(data);    break;
             case 'farTile':       handleFarTile(data);  break;
+            case 'biomeTint':     handleBiomeTint(data); break;
             default:
                 console.warn('[worldWorker] unknown message type:', type);
         }
@@ -114,6 +115,9 @@ function handleInit({ seed, blockRegistry: serialisedReg, biomes, blockFaceMap, 
               : gen === 2 ? new TerrainGeneratorV2(seed, reg, biomesOf(biomes, 2), terrain, flat)
               : new LegacyWorldGen(seed, reg);
     generator.setFarPalette(farPalette);
+    // The biomes' colours (Biomes.biomeTint), for the tint map and far terrain.
+    _tints = generator.biomes?.list ? biomeTintTable(generator.biomes.list, biomes) : null;
+    generator.setBiomeTints?.(_tints);
     mesher    = new GreedyMesher(reg, blockFaceMap ?? {});
     // gentle: the world's gentle-ground radius (SmoothShape gentleRadius).
     smoother  = terrainStyle === 'smooth' ? new SmoothMesher(reg, mesher, gentle) : null;
@@ -297,14 +301,63 @@ function _rainHeights(voxels, yRange) {
     return out;
 }
 
-function handleFarTile({ taskId, x0, z0, step, cells, edits }) {
+// ── Biome colours (world.js: *Biome colours*) ─────────────────────────────────
+// A square of the tint map round the player: `cells` × `cells` texels, `step`
+// blocks apart, from (x0, z0). Each is the tint of the biome there — the
+// generator's own lattice (Geography.region in its coarse mode, as far terrain
+// samples it) — blurred over TINT_BLUR texels each way, so one country's
+// colours fade into the next's over a score of blocks. Three layers of RGBA
+// bytes (grass, foliage, water): the colour itself, 0–255 for 0–1. A generator
+// with no lattice (the first, worlds of worldGen 1) has none: null, and the map
+// stays as the textures are painted.
+let _tints = null;
+const TINT_BLUR = 2;
+const TINT_W = [1, 2, 3, 2, 1];      // TINT_BLUR each way, summing to 9
+function handleBiomeTint({ taskId, x0, z0, cells, step }) {
+    const geo = generator?.geo;
+    if (!_tints || !geo?.region || !(cells > 0 && cells <= 64) || !(step >= 1)) {
+        self.postMessage({ type: 'biomeTinted', taskId, x0, z0, data: null });
+        return;
+    }
+    const B = TINT_BLUR, m = cells + 2 * B;
+    // Texel i covers [x0 + i·step, … + step): its middle is sampled.
+    const O = geo.region(x0 + step / 2 - B * step, z0 + step / 2 - B * step, m, step);
+    const nb = _tints.length / 12;
+    // Each point's three tints, then blurred along x and along z.
+    const a = new Float32Array(m * m * 9), b = new Float32Array(m * m * 9);
+    for (let o = 0; o < m * m; o++) {
+        const bi = Math.min(nb - 1, Math.max(0, O.biome[o] | 0)) * 12;
+        for (let k = 0; k < 9; k++) a[o * 9 + k] = _tints[bi + k];
+    }
+    // (O's index is i·m + j, i along x.)
+    for (let i = B; i < m - B; i++) for (let j = 0; j < m; j++) {
+        for (let k = 0; k < 9; k++) {
+            let s = 0;
+            for (let d = -B; d <= B; d++) s += a[((i + d) * m + j) * 9 + k] * TINT_W[d + B];
+            b[(i * m + j) * 9 + k] = s / 9;
+        }
+    }
+    const data = new Uint8Array(cells * cells * 4 * 3);
+    for (let i = 0; i < cells; i++) for (let j = 0; j < cells; j++) {
+        for (let k = 0; k < 9; k++) {
+            let s = 0;
+            for (let d = -B; d <= B; d++) s += b[((i + B) * m + j + B + d) * 9 + k] * TINT_W[d + B];
+            const layer = (k / 3) | 0, ch = k % 3;
+            // Texel (x i, z j) of the layer: rows along z.
+            data[layer * cells * cells * 4 + (j * cells + i) * 4 + ch] = Math.max(0, Math.min(255, Math.round(s / 9 * 255)));
+        }
+        for (let layer = 0; layer < 3; layer++) data[layer * cells * cells * 4 + (j * cells + i) * 4 + 3] = 255;
+    }
+    self.postMessage({ type: 'biomeTinted', taskId, x0, z0, data }, [data.buffer]);
+}
+
+function handleFarTile({ taskId, x0, z0, step, cells, edits, mergeWater }) {
     // Thrown, not just logged, so the pool hears back and frees this worker.
     if (!generator) throw new Error('farTile called before init');
-    const t = buildFarTile(generator, x0, z0, step, cells, edits);
-    self.postMessage(
-        { type: 'farTileBuilt', taskId, x0, z0, step, ...t },
-        [t.positions.buffer, t.colors.buffer, t.normals.buffer, t.indices.buffer],
-    );
+    const t = buildFarTile(generator, x0, z0, step, cells, edits, { mergeWater: !!mergeWater });
+    const xfer = [t.positions.buffer, t.colors.buffer, t.normals.buffer, t.indices.buffer];
+    if (t.water) xfer.push(t.water.positions.buffer, t.water.colors.buffer, t.water.normals.buffer, t.water.indices.buffer);
+    self.postMessage({ type: 'farTileBuilt', taskId, x0, z0, step, ...t }, xfer);
 }
 
 /**
@@ -349,7 +402,17 @@ function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
     // The chunks at this one's corners, expanded here when the shapes or
     // flowing water read them (the light wants them anyway): a smooth world's
     // slopes reach into them, and flowing water's corners do.
-    const fluids = mesher.hasFluids(chunk.palette);
+    // The water in low ground (WaterSimulator: a smooth world's ground lower than 60% of its
+    // block holds water), of the chunk and the eight round it: voxel index → water block.
+    let wet = null;
+    for (const [k, snap] of [['0,0', chunk], ...Object.entries(neighbors ?? {}), ...Object.entries(diagonals ?? {})]) {
+        const w = snap?.wet;
+        if (!w || w.length === 0) continue;
+        const m = new Map();
+        for (let i = 0; i < w.length; i += 2) m.set(w[i], w[i + 1]);
+        (wet ??= {})[k] = m;
+    }
+    const fluids = mesher.hasFluids(chunk.palette) || !!wet?.['0,0'];
     let diagonalViews = null;
     // (Round leaves too: a crown's corner at the chunk's corner reads them; and the wood, drawn as
     // one surface, is read some blocks round the chunk: here, beside it, and round its corners.)
@@ -374,7 +437,7 @@ function handleMesh({ taskId, cx, cz, chunk, neighbors, diagonals }) {
 
     // Torches, branches and the rest are drawn from their models, and leaves grow their sprigs, if the palette has any.
     const models = mesher.hasModels(chunk.palette);
-    const geo   = mesher.meshGroup(voxelView, neighbourViews, ALL_FACES, yRange, smoothCtx, models, { fluids, diagonals: diagonalViews, cx, cz, wood });
+    const geo   = mesher.meshGroup(voxelView, neighbourViews, ALL_FACES, yRange, smoothCtx, models, { fluids, diagonals: diagonalViews, cx, cz, wood, wet });
     geo.rain    = _rainHeights(voxelView, yRange);
     // Which faces of each section open space joins, for the render thread to
     // work out what the camera cannot see (engine/Visibility.js). Sight passes

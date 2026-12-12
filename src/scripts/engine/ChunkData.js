@@ -190,6 +190,26 @@ export class ChunkData {
         // Three.js Mesh handles, owned by world.js — null until first mesh upload.
         this.mesh            = null;
         this.transparentMesh = null;
+
+        // Water in ground (smooth worlds): voxelIndex → the water block that is
+        // in a voxel of low ground, which is still ground (WaterSimulator: the
+        // ground that fills less than IN_GROUND_FILL of its block, which water
+        // can be in as in an open block). Null while there is none. Worked out
+        // by every game's water for itself, never saved: what was in the
+        // ground comes back as the water round it runs again.
+        this.wet = null;
+    }
+
+    /** The water in the ground of voxel (lx, ly, lz), or 0. */
+    getWet(lx, ly, lz) {
+        return this.wet === null ? 0 : (this.wet.get(lx + ly * ROW + lz * (ROW * CHUNK_SIZE_Y)) ?? 0);
+    }
+
+    /** Put water `id` in the ground of voxel (lx, ly, lz) (0: none). */
+    setWet(lx, ly, lz, id) {
+        const k = lx + ly * ROW + lz * (ROW * CHUNK_SIZE_Y);
+        if (id) { (this.wet ??= new Map()).set(k, id); this.dirty = true; }
+        else if (this.wet !== null && this.wet.delete(k)) { this.dirty = true; if (this.wet.size === 0) this.wet = null; }
     }
 
     /** Whether the chunk holds any block `test(id)` is true of — by its palette, so without reading a voxel. */
@@ -255,6 +275,8 @@ export class ChunkData {
         }
         this._indices[lx + r * ROW + lz * this._band] = pi;
         this.dirty = true;
+        // Whatever the block is now, the water that was in its ground is not.
+        if (this.wet !== null) this.setWet(lx, ly, lz, 0);
         if (id !== 0) {
             if (ly < this.minFilledY) this.minFilledY = ly;
             if (ly > this.maxFilledY) this.maxFilledY = ly;
@@ -387,6 +409,8 @@ export class ChunkData {
             indices,
             minY:    lo,
             maxY:    hi,
+            // The water in its ground, [voxelIndex, id, …] (null: none): the mesher draws it.
+            wet:     this.wet === null ? null : Uint32Array.from([...this.wet].flat()),
         };
     }
 

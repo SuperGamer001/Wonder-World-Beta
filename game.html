@@ -210,9 +210,9 @@
                 <input class="worldFormInput" id="worldSettingsName" type="text" placeholder="New World" maxlength="40" autocomplete="off" spellcheck="false">
                 <label class="formLabel">Game Mode</label>
                 <select class="settingsSelect seg" id="worldSettingsGameMode">
-                    <option value="SURVIVAL">Survival</option>
-                    <option value="CREATIVE">Creative</option>
-                    <option value="SPECTATOR">Spectator</option>
+                    <option value="SURVIVAL">Survive</option>
+                    <option value="CREATIVE">Build</option>
+                    <option value="SPECTATOR">Ghost</option>
                 </select>
                 <label class="formLabel">Difficulty</label>
                 <select class="settingsSelect seg" id="worldSettingsDifficulty">
@@ -301,9 +301,9 @@
                 <input class="worldFormInput" id="newWorldSeed" type="text" placeholder="Leave empty for a random world" maxlength="20">
                 <label class="formLabel">Game Mode</label>
                 <select class="settingsSelect seg" id="newWorldGameMode">
-                    <option value="SURVIVAL">Survival</option>
-                    <option value="CREATIVE">Creative</option>
-                    <option value="SPECTATOR">Spectator</option>
+                    <option value="SURVIVAL">Survive</option>
+                    <option value="CREATIVE">Build</option>
+                    <option value="SPECTATOR">Ghost</option>
                 </select>
                 <label class="formLabel">Difficulty</label>
                 <select class="settingsSelect seg" id="newWorldDifficulty">
@@ -658,12 +658,12 @@
                             <span class="settingsLabel">Name</span>
                             <input class="worldFormInput" id="settingWorldName" type="text" placeholder="New World" maxlength="40" autocomplete="off" spellcheck="false">
                         </div>
-                        <div class="settingsRow" data-help="Survival: the real game. Creative: every block is yours, nothing hurts, and you can fly. Spectator: fly through anything and just look.">
+                        <div class="settingsRow" data-help="Survive: the real game. Build: every block is yours, nothing hurts, and you can fly. Ghost: fly through anything and just look.">
                             <span class="settingsLabel">Game Mode</span>
                             <select class="settingsSelect seg" id="settingGameMode">
-                                <option value="SURVIVAL">Survival</option>
-                                <option value="CREATIVE">Creative</option>
-                                <option value="SPECTATOR">Spectator</option>
+                                <option value="SURVIVAL">Survive</option>
+                                <option value="CREATIVE">Build</option>
+                                <option value="SPECTATOR">Ghost</option>
                             </select>
                         </div>
                         <div class="settingsRow" data-help="How hard the world is on you.">
@@ -680,6 +680,10 @@
                             <label class="settingsToggle"><input type="checkbox" id="settingPvp" checked><span class="track"></span></label>
                         </div>
                         <div class="settingsSectionTitle">Time &amp; Weather</div>
+                        <div class="settingsRow" data-help="How many days have gone by in this world: one more every midnight. /time add moves it with the clock, either way (below zero too). The moon goes by it: each night has the next phase.">
+                            <span class="settingsLabel">Days Played<small>the moon goes by it</small></span>
+                            <span class="settingsValue" id="settingDaysPlayed">0</span>
+                        </div>
                         <div class="settingsRow" data-help="Off: the clock stands still at the hour it is now.">
                             <span class="settingsLabel">Daylight Cycle</span>
                             <label class="settingsToggle"><input type="checkbox" id="settingDaylightCycle" checked><span class="track"></span></label>
@@ -803,79 +807,102 @@
     </div>
 
     <!-- The structure post (main.js: STRUCTURES): a box of the world, from the
-         post, copied to a .wwstruct file and built again. The world stays in
-         view: the box is outlined in it. -->
+         post, copied to a .wwstruct file and built again. Two modes: Save (the
+         box, copied or saved to a file) and Build (a structure held, built at
+         the box's corner). What the post is and what it does on the left; on
+         the right, what is in the box (Save) or the structure held (Build), with
+         its own textures. Nothing on it scrolls. -->
     <div class="scrim top clear hidden" id="StructureScreen">
-        <div class="panel popup structPanel">
-            <div class="popupTitle">Structure Post</div>
-            <div class="formNote">A box of the world, measured from this post (outlined in gold). Copy what is in it, save it as a file to keep or share, and build a structure from a file.</div>
-            <!-- The structure, as a little model (StructurePreview.js): drag to turn it, the wheel to come closer. -->
-            <div class="structPreviewWrap">
-                <canvas id="structPreview" title="Drag to turn it; the wheel brings it closer"></canvas>
-                <div class="structPreviewNote" id="structPreviewNote"></div>
+        <div class="structLayout">
+            <div class="panel structSide">
+                <div class="structHead">
+                    <div class="popupTitle">Structure Post</div>
+                    <div class="structPostAt" id="structPostAt"></div>
+                </div>
+                <div class="structModes" role="tablist">
+                    <div class="structMode" id="structModeSave" data-mode="save" role="tab" data-help="Save mode: choose a box of the world, then copy it or save it as a file.">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5z M8 3v6h8V3 M8 14h8v7H8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+                        <span>Save</span>
+                    </div>
+                    <div class="structMode" id="structModeBuild" data-mode="build" role="tab" data-help="Build mode: load a structure from a file (or the one you copied), and build it at the box's corner.">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18 M5 21V11l7-6 7 6v10 M10 21v-6h4v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+                        <span>Build</span>
+                    </div>
+                </div>
+                <div class="structModeNote" id="structModeNote"></div>
+
+                <!-- Save: the structure's name. Build: the structure held. -->
+                <div class="structRow structOnlySave">
+                    <span class="structLabel">Name</span>
+                    <input class="worldFormInput" id="structName" type="text" placeholder="Structure" maxlength="48" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="structHeldCard structOnlyBuild">
+                    <div class="structHeldText" id="structHeld"></div>
+                    <div class="menuButton small" id="structLoadBtn">Load File…</div>
+                </div>
+
+                <div class="structGroup">
+                    <div class="structGroupTitle">Corner <small>blocks from the post</small></div>
+                    <div class="structXYZ">
+                        <label class="intIn"><span>X</span><input type="number" id="structOx" step="1" value="1"><i class="intArrows"><b class="intUp" data-for="structOx">▲</b><b class="intDown" data-for="structOx">▼</b></i></label>
+                        <label class="intIn"><span>Y</span><input type="number" id="structOy" step="1" value="0"><i class="intArrows"><b class="intUp" data-for="structOy">▲</b><b class="intDown" data-for="structOy">▼</b></i></label>
+                        <label class="intIn"><span>Z</span><input type="number" id="structOz" step="1" value="1"><i class="intArrows"><b class="intUp" data-for="structOz">▲</b><b class="intDown" data-for="structOz">▼</b></i></label>
+                    </div>
+                </div>
+                <div class="structGroup structOnlySave">
+                    <div class="structGroupTitle">Size <small>in blocks</small></div>
+                    <div class="structXYZ">
+                        <label class="intIn"><span>X</span><input type="number" id="structW" step="1" min="1" value="8"><i class="intArrows"><b class="intUp" data-for="structW">▲</b><b class="intDown" data-for="structW">▼</b></i></label>
+                        <label class="intIn"><span>Y</span><input type="number" id="structH" step="1" min="1" value="8"><i class="intArrows"><b class="intUp" data-for="structH">▲</b><b class="intDown" data-for="structH">▼</b></i></label>
+                        <label class="intIn"><span>Z</span><input type="number" id="structD" step="1" min="1" value="8"><i class="intArrows"><b class="intUp" data-for="structD">▲</b><b class="intDown" data-for="structD">▼</b></i></label>
+                    </div>
+                </div>
+                <div class="structGroup structOnlyBuild">
+                    <div class="structGroupTitle">Size <small>the structure's own</small></div>
+                    <div class="structSizeShown" id="structHeldSize">—</div>
+                </div>
+                <div class="structWhere" id="structWhere"></div>
+
+                <div class="structToggles">
+                    <label class="structToggle" data-help="Keep this box's outline in the world after you close this screen, for as long as the post stands, so you can build and mend a structure inside it.">
+                        <span class="settingsToggle"><input type="checkbox" id="structPin"><span class="track"></span></span>
+                        <span>Show the outline in the world</span>
+                    </label>
+                    <label class="structToggle structOnlyBuild" data-help="On: the structure's empty space clears what is there as it is built. Off: only its blocks are put down.">
+                        <span class="settingsToggle"><input type="checkbox" id="structAir" checked><span class="track"></span></span>
+                        <span>Build its air too</span>
+                    </label>
+                    <label class="structToggle structOnlyBuild" data-help="A structure with a Structure Connector in it is built with that connector on the nearest one in the world (within 40 blocks of the box), so pieces made to meet line up.">
+                        <span class="settingsToggle"><input type="checkbox" id="structJoin" checked><span class="track"></span></span>
+                        <span>Join at a connector</span>
+                    </label>
+                </div>
+
+                <div class="structStatus" id="structStatus"></div>
+                <div class="structButtons">
+                    <div class="menuButton structOnlySave" id="structCopyBtn" data-help="Hold what is in the box, to build it somewhere else (in Build mode).">Copy</div>
+                    <div class="menuButton primary structOnlySave" id="structSaveBtn" data-help="Save what is in the box as a .wwstruct file.">Save to File</div>
+                    <div class="menuButton primary structOnlyBuild" id="structBuildBtn">Build Here</div>
+                    <div class="menuButton quiet" id="structCloseBtn">Close</div>
+                </div>
+                <input type="file" id="structFileInput" accept=".wwstruct,.json" class="hidden">
             </div>
-            <div class="structPreviewBar">
-                <div class="menuButton small" id="structViewHeld" data-help="Show the structure you hold: the one copied or loaded, which Build Here puts down.">Held structure</div>
-                <div class="menuButton small" id="structViewBox" data-help="Show what is in the box now.">In the box</div>
-                <div class="menuButton small quiet" id="structTurnL" title="Turn it left">↺</div>
-                <div class="menuButton small quiet" id="structTurnR" title="Turn it right">↻</div>
-                <div class="menuButton small quiet" id="structZoomIn" title="Closer">+</div>
-                <div class="menuButton small quiet" id="structZoomOut" title="Further">−</div>
+            <!-- The structure, textured (StructurePreview.js): drag to turn it, the wheel to come closer. -->
+            <div class="panel structView">
+                <div class="structViewHead">
+                    <span id="structViewTitle"></span>
+                    <span class="structPreviewBar">
+                        <span class="menuButton small quiet" id="structTurnL" title="Turn it left">↺</span>
+                        <span class="menuButton small quiet" id="structTurnR" title="Turn it right">↻</span>
+                        <span class="menuButton small quiet" id="structZoomIn" title="Closer">+</span>
+                        <span class="menuButton small quiet" id="structZoomOut" title="Further">−</span>
+                    </span>
+                </div>
+                <div class="structPreviewWrap">
+                    <canvas id="structPreview" title="Drag to turn it; the wheel brings it closer"></canvas>
+                    <div class="structPreviewNote" id="structPreviewNote"></div>
+                </div>
             </div>
-            <div class="settingsRow" data-help="The name the structure is saved under.">
-                <span class="settingsLabel">Name</span>
-                <input class="worldFormInput" id="structName" type="text" placeholder="Structure" maxlength="48" autocomplete="off" spellcheck="false">
-            </div>
-            <div class="settingsSectionTitle">The box's corner, from the post</div>
-            <div class="settingsRow" data-help="How far east of the post the box begins (west, below zero).">
-                <span class="settingsLabel">East<small>negative: west</small></span>
-                <input type="range" id="structOx" min="-64" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
-                <span class="settingsValue" id="structOxVal">0</span>
-            </div>
-            <div class="settingsRow" data-help="How far above the post the box begins (below it, under zero).">
-                <span class="settingsLabel">Up<small>negative: down</small></span>
-                <input type="range" id="structOy" min="-64" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
-                <span class="settingsValue" id="structOyVal">0</span>
-            </div>
-            <div class="settingsRow" data-help="How far south of the post the box begins (north, below zero).">
-                <span class="settingsLabel">South<small>negative: north</small></span>
-                <input type="range" id="structOz" min="-64" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
-                <span class="settingsValue" id="structOzVal">0</span>
-            </div>
-            <div class="settingsSectionTitle">Its size, in blocks</div>
-            <div class="settingsRow" data-help="How wide the box is, from its corner eastward.">
-                <span class="settingsLabel">Width<small>east to west</small></span>
-                <input type="range" id="structW" min="1" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
-                <span class="settingsValue" id="structWVal">0</span>
-            </div>
-            <div class="settingsRow" data-help="How tall the box is, from its corner upward.">
-                <span class="settingsLabel">Height<small>up</small></span>
-                <input type="range" id="structH" min="1" max="128" step="1" value="0" class="settingsSlider" data-fine="1">
-                <span class="settingsValue" id="structHVal">0</span>
-            </div>
-            <div class="settingsRow" data-help="How deep the box is, from its corner southward.">
-                <span class="settingsLabel">Depth<small>north to south</small></span>
-                <input type="range" id="structD" min="1" max="64" step="1" value="0" class="settingsSlider" data-fine="1">
-                <span class="settingsValue" id="structDVal">0</span>
-            </div>
-            <div class="settingsRow" data-help="On: the structure's empty space clears what is there as it is built. Off: only its blocks are put down, and what was there stays round them.">
-                <span class="settingsLabel">Build its air too<small>clears what is in the way</small></span>
-                <label class="settingsToggle"><input type="checkbox" id="structAir" checked><span class="track"></span></label>
-            </div>
-            <div class="settingsRow" data-help="On: a structure with a Structure Connector in it is built with that connector on the nearest connector in the world (within 40 blocks of the box), so pieces made to meet line up. Hold a connector to see where they are.">
-                <span class="settingsLabel">Join at a connector<small>when the structure has one</small></span>
-                <label class="settingsToggle"><input type="checkbox" id="structJoin" checked><span class="track"></span></label>
-            </div>
-            <div class="formNote structHeld" id="structHeld"></div>
-            <div class="formNote structStatus" id="structStatus"></div>
-            <div class="popupButtons">
-                <div class="menuButton" id="structCopyBtn">Copy Box</div>
-                <div class="menuButton" id="structSaveBtn">Save Box to File</div>
-                <div class="menuButton" id="structLoadBtn">Load File</div>
-                <div class="menuButton primary" id="structBuildBtn">Build Here</div>
-                <div class="menuButton quiet" id="structCloseBtn">Close</div>
-            </div>
-            <input type="file" id="structFileInput" accept=".wwstruct,.json" class="hidden">
         </div>
     </div>
 
@@ -1109,7 +1136,7 @@
                     </div>
                     <h3>Your first day</h3>
                     <ol class="mSteps">
-                        <li><b>Make a world.</b> Press <b>Play</b>, then <b>New World</b>. Give it a name and choose <b>Survival</b> to play the real game, or <b>Creative</b> to build freely.</li>
+                        <li><b>Make a world.</b> Press <b>Play</b>, then <b>New World</b>. Give it a name and choose <b>Survive</b> to play the real game, or <b>Build</b> to build freely.</li>
                         <li><b>Gather wood.</b> Hold <kbd>Left-click</kbd> (<kbd class="pad">RT</kbd>) on a tree trunk for blocks of wood. A branch comes off as a piece of itself, as thick as it was: thin ones make sticks, thick ones planks.</li>
                         <li><b>Craft.</b> Press <kbd>C</kbd> (<kbd class="pad">X</kbd>): turn wood into planks, planks into sticks and a <b>crafting table</b>, and then wooden tools.</li>
                         <li><b>Find coal</b> in the rock and make <b>torches</b> before night falls. A day lasts twenty minutes.</li>
@@ -1161,7 +1188,7 @@
                     <h3>Falling</h3>
                     <p>A drop of four blocks does you no harm. Any further and it hurts — a lot, from high up.</p>
                     <h3>Flying</h3>
-                    <p>In <b>Creative</b> and <b>Spectator</b> you can fly: <kbd>Space</kbd> goes up and <kbd>Shift</kbd> goes down. A Spectator can fly through anything.</p>
+                    <p>In <b>Build</b> and <b>Ghost</b> mode you can fly: <kbd>Space</kbd> goes up and <kbd>Shift</kbd> goes down. A ghost can fly through anything.</p>
                     <h3>Seeing yourself</h3>
                     <p>Press <kbd>V</kbd> or <kbd>F5</kbd> to look through your own eyes, over your shoulder, or at yourself from the front. <kbd>F2</kbd> takes a screenshot; <b>Pause → Screenshots Folder</b> shows where they are kept.</p>
                 </section>
@@ -1196,7 +1223,7 @@
 
                 <section class="manualPage" data-title="Staying Alive" data-sub="Health, food, sleep, and coming back">
                     <h2>Staying Alive</h2>
-                    <p class="lead">In Survival, three bars at the bottom of the screen matter: <b>Health</b>, <b>Hunger</b> and <b>Energy</b>.</p>
+                    <p class="lead">In Survive mode, three bars at the bottom of the screen matter: <b>Health</b>, <b>Hunger</b> and <b>Energy</b>.</p>
                     <h3>Eating</h3>
                     <div class="mRow">
                         <figure><img class="mPic" src="data/textures/items/raw_beef.png" alt=""><figcaption>Raw</figcaption></figure>
@@ -1218,7 +1245,7 @@
                     <h3>If you fall</h3>
                     <p>You come back at the last bed you lay in, as long as it is still standing — otherwise at the world's spawn.</p>
                     <h3>Game modes</h3>
-                    <p><b>Survival</b>: the real game. <b>Creative</b>: every block is yours, nothing hurts, and you can fly. <b>Spectator</b>: fly through anything, and just look.</p>
+                    <p><b>Survive</b>: the real game. <b>Build</b>: every block is yours, nothing hurts, and you can fly. <b>Ghost</b>: fly through anything, and just look.</p>
                 </section>
 
                 <section class="manualPage" data-title="Inventory & Crafting" data-sub="What you carry, and what you can make">
@@ -1250,7 +1277,7 @@
                     <p>Gold lies deep — near the bottom of the world. Iron is easier to find, and iron tools will get you there faster.</p>
                     <h3>Chests</h3>
                     <p>A chest holds twenty-seven stacks. Right-click to open it; break it and everything inside spills out.</p>
-                    <div class="mBox tip"><b>In Creative</b>, <kbd>C</kbd> opens every block and item there is, on shelves — Natural, Building, Tools, Food and Materials — with a search box.</div>
+                    <div class="mBox tip"><b>In Build mode</b>, <kbd>C</kbd> opens every block and item there is, on shelves — Natural, Building, Tools, Food and Materials — with a search box.</div>
                 </section>
 
                 <section class="manualPage" data-title="Things to Use" data-sub="Doors, beds, campfires, buckets and more">
@@ -1352,7 +1379,7 @@
                         <span class="keyHead">Command</span><span class="keyHead">What it does</span>
                         <span><code>/time set day</code></span><span>Morning, noon, sunset, night — or any hour, 0 – 24</span>
                         <span><code>/weather rain</code></span><span>Choose the weather, or <code>dynamic</code> to let it change</span>
-                        <span><code>/gamemode creative</code></span><span>Survival, Creative or Spectator</span>
+                        <span><code>/gamemode build</code></span><span>Survive, Build or Ghost</span>
                         <span><code>/tp Alex</code></span><span>Go to a player, or to <code>x y z</code></span>
                         <span><code>/give torch 16</code></span><span>Hand out an item</span>
                         <span><code>/summon cow 3</code></span><span>Bring animals</span>
@@ -1541,7 +1568,7 @@
         <!-- Creative Inventory (C key in Creative mode) -->
         <div id="CreativeInventoryPanel" class="panel hidden">
             <div class="interactiveHeader panelHeader">
-                <span class="panelTitle">Creative Inventory</span>
+                <span class="panelTitle">Every Block &amp; Item</span>
                 <div class="headerBtns">
                     <input id="creativeInvFilter" class="worldFormInput" type="text" placeholder="Search…">
                     <div class="menuButton small primary" id="creativeInvClose">Close</div>

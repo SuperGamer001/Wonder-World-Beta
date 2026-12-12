@@ -4,7 +4,7 @@
 // is one made to do harm — is refused with a reason, never half read.
 import {
     makeStructure, encodeStructure, decodeStructure, packStructure, unpackStructure, solidCount,
-    toBase64, fromBase64, StructureError, STRUCT_FORMAT, STRUCT_MOST, STRUCT_FILE_BYTES,
+    toBase64, fromBase64, StructureError, STRUCT_FORMAT, STRUCT_MOST, STRUCT_FILE_BYTES, STRUCT_JSON_BYTES,
 } from '../src/scripts/engine/StructureFile.js';
 
 let failures = 0;
@@ -72,18 +72,19 @@ const house = makeStructure('  Little\nhouse ', [W, H, D], [2, 0, -3], pal, cell
     await bad('a list of blocks that are not names', o => { o.palette = ['AIR', '../../etc', 'x', 'y']; });
     await bad('a block named twice', o => { o.palette = ['AIR', 'STONE', 'STONE', 'GLASS']; });
     await bad('a name that would reach an object\'s prototype', o => { o.palette = ['__proto__', 'STONE', 'B', 'C']; });
-    await bad('an offset out of a post\'s reach', o => { o.offset = [1000, 0, 0]; });
+    await bad('an offset out of a post\'s reach', o => { o.offset = [100000, 0, 0]; });
+    await bad('more blocks than a structure can have', o => { o.size = [512, 640, 512]; o.blocks = [512 * 640 * 512, 0]; });
     check('refused: not JSON', !!(await refused(new TextEncoder().encode('hello'))));
     check('refused: empty', !!(await refused(new Uint8Array(0))));
     check('refused: gzip that is damaged', !!(await refused(new Uint8Array([0x1f, 0x8b, 8, 0, 1, 2, 3, 4, 5]))));
     check('refused: a file larger than any structure', !!(await refused(new Uint8Array(STRUCT_FILE_BYTES + 1))));
-    // A file that unpacks to far more than any structure: 60 MB of spaces, gzipped to a few kilobytes.
+    // A file that unpacks to far more than any structure: more spaces than a structure may unpack to, gzipped to a few hundred kilobytes.
     const bomb = await (async () => {
-        const stream = new Blob([new Uint8Array(60 * 1024 * 1024).fill(32)]).stream().pipeThrough(new CompressionStream('gzip'));
+        const stream = new Blob([new Uint8Array(STRUCT_JSON_BYTES + 8 * 1024 * 1024).fill(32)]).stream().pipeThrough(new CompressionStream('gzip'));
         return new Uint8Array(await new Response(stream).arrayBuffer());
     })();
     const why = await refused(bomb);
-    check(`refused: a small file that unpacks to 60 MB (${Math.round(bomb.length / 1024)} KB packed)`, /more than/.test(why ?? ''), why);
+    check(`refused: a small file that unpacks to ${Math.round(STRUCT_JSON_BYTES / 1048576) + 8} MB (${Math.round(bomb.length / 1024)} KB packed)`, /more than/.test(why ?? ''), why);
     try { decodeStructure(null); check('refused: nothing', false); } catch (e) { check('refused: nothing', e instanceof StructureError); }
 }
 

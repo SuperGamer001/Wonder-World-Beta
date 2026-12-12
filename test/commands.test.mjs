@@ -17,7 +17,7 @@ function world() {
             { id: 2, name: 'Big Al', x: 100, y: 64, z: -40, owner: false },
             { id: 3, name: 'Bo', x: -8, y: 80, z: 8, owner: false },
         ],
-        ops: new Set(), acts: [], said: [], told: [], hours: 9, weather: 'dynamic', mobs: [], blocks: [], kicked: [], pvp: true,
+        ops: new Set(), acts: [], said: [], told: [], hours: 9, days: 0, weather: 'dynamic', mobs: [], blocks: [], kicked: [], pvp: true,
         // The living mobs this game has (what /kill's selectors see), what was killed, and which filters the other games were sent.
         herd: [
             { id: 11, type: 'cow', x: 3, y: 70, z: 0, health: 10, tags: ['passive', 'land', 'grazing'] },
@@ -40,6 +40,9 @@ function world() {
         pvp: () => w.pvp, setPvp: (on) => { w.pvp = on; },
         act: (id, a) => w.acts.push([id, a]),
         hours: () => w.hours, setHours: (h) => { w.hours = h; },
+        // The clock moved either way: past midnight the days played go with it (below zero too).
+        addHours: (d) => { const t = w.hours + d, whole = Math.floor(t / 24); w.hours = t - whole * 24; w.days += whole; },
+        days: () => w.days,
         weathers: () => ['dynamic', 'sunny', 'heavy_rain', 'thunderstorm'],
         setWeather: (id) => { w.weather = id; },
         weatherCycle: () => w.settings.weatherCycle,
@@ -104,6 +107,14 @@ function world() {
     const w = world();
     w.as('Alex', '/time add 20');
     check('time is added round the clock', Math.abs(w.hours - 5) < 1e-9 && /05:00/.test(w.said.at(-1)), `${w.hours}`);
+    check('… and past midnight the days played go up', w.days === 1 && /day 1/.test(w.said.at(-1)), `${w.days} ${w.said.at(-1)}`);
+    w.as('Alex', '/time add -54');
+    check('the clock put back past midnight takes days off, below zero too', w.days === -2 && Math.abs(w.hours - 23) < 1e-9, `${w.days} ${w.hours}`);
+    w.as('Alex', '/time add 1');
+    check('… and forward again', w.days === -1 && Math.abs(w.hours) < 1e-9, `${w.days} ${w.hours}`);
+    w.as('Alex', '/time');
+    check('/time alone says the hour and the days played', /00:00. Days played: -1/.test(w.told.at(-1)[1]), w.told.at(-1)?.[1]);
+    w.as('Alex', '/time add 5');
     w.as('Alex', '/time set 99');
     check('a time that is none is refused, with how it is used', Math.abs(w.hours - 5) < 1e-9 && /^Usage: \/time/.test(w.told.at(-1)[1]));
     w.as('Alex', '/weather snowballs');
@@ -111,10 +122,10 @@ function world() {
     w.as('Alex', '/weather Thunderstorm');
     check('weather is taken in any case', w.weather === 'thunderstorm');
 
-    w.as('Alex', '/gamemode creative');
+    w.as('Alex', '/gamemode build');
     check('a mode with no name is for whoever asked', w.acts.at(-1)[0] === 1 && w.acts.at(-1)[1].k === 'mode' && w.acts.at(-1)[1].mode === 'CREATIVE');
     w.as('Alex', '/gm sp Bo');
-    check('… and with one, for that player, in their own game', w.acts.at(-1)[0] === 3 && w.acts.at(-1)[1].mode === 'SPECTATOR' && /put Bo in Spectator mode/.test(w.said.at(-1)), w.said.at(-1));
+    check('… and with one, for that player, in their own game', w.acts.at(-1)[0] === 3 && w.acts.at(-1)[1].mode === 'SPECTATOR' && /put Bo in Ghost mode/.test(w.said.at(-1)), w.said.at(-1));
     w.as('Alex', '/gamemode flying');
     check('a mode there is none of does nothing', w.acts.length === 2);
 
@@ -260,7 +271,7 @@ function world() {
     w.as('Bo', '/settings pvp off');
     check('/settings is for operators', w.settings.pvp === true && /operator/.test(w.told.at(-1)[1]));
     w.as('Alex', '/settings');
-    check('/settings alone lists the world\'s settings', /name "Home" · gamemode survival · difficulty normal · daylightcycle on · weathercycle on · pvp on/.test(w.told.at(-2)[1]), w.told.at(-2)?.[1]);
+    check('/settings alone lists the world\'s settings', /name "Home" · gamemode survive · difficulty normal · daylightcycle on · weathercycle on · pvp on/.test(w.told.at(-2)[1]), w.told.at(-2)?.[1]);
     w.as('Alex', '/settings difficulty');
     check('… and with a setting, says what it is', /difficulty is normal/.test(w.told.at(-1)[1]));
     w.as('Alex', '/settings difficulty hard');

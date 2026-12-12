@@ -1588,6 +1588,29 @@ function gridLimit(g, wantMax) {
     return best;
 }
 
+/**
+ * The volume under a grid within its own block: each triangle's heights held
+ * to [0, 1], times its area (exact for the triangles as they are drawn,
+ * where none crosses 0 or 1; close where one does).
+ */
+export function gridVolume(g) {
+    const us = g.us, vs = g.vs, nu = us.length - 1, nv = vs.length - 1, w = nu + 1, h = g.h;
+    const c = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+    let vol = 0;
+    for (let j = 0; j < nv; j++) {
+        for (let i = 0; i < nu; i++) {
+            const k = j * w + i, a = (us[i + 1] - us[i]) * (vs[j + 1] - vs[j]);
+            // Either split of a cell into two triangles has the same volume
+            // under it but for the fold: take each triangle as drawn.
+            const h00 = c(h[k]), h10 = c(h[k + 1]), h01 = c(h[k + w]), h11 = c(h[k + w + 1]);
+            vol += g.diag[j * nu + i] === 0
+                ? a * ((h00 + h10 + h11) + (h00 + h11 + h01)) / 6
+                : a * ((h00 + h10 + h01) + (h10 + h11 + h01)) / 6;
+        }
+    }
+    return vol;
+}
+
 /** A grid moved up (or down) by d, split the same way: the surface of the voxel d over (under) this one. */
 function shiftGrid(g, d) {
     const h = new Float64Array(g.h.length);
@@ -1629,13 +1652,18 @@ export class SmoothTerrain {
         this._tcx = NaN; this._tcz = NaN; this._tlast = null;
     }
 
-    /** Catch up with the world: drop what its changes since last time could have touched. */
+    /**
+     * Catch up with the world: drop what its changes since last time could
+     * have touched. Only the changes that can change a shape, where the world
+     * keeps a log of those (WorldState.shapeLog: a block of one kind becoming
+     * another — water coming and going is none).
+     */
     _sync() {
-        const w = this.world;
-        const ver = w.editVersion ?? 0;
+        const w = this.world, shapes = w.shapeLog !== undefined;
+        const ver = (shapes ? w.shapeVersion : w.editVersion) ?? 0;
         if (ver === this._ver) return;
         this._ver = ver;
-        const log = w.changeLog, seq = w.changeSeq;
+        const log = shapes ? w.shapeLog : w.changeLog, seq = shapes ? w.shapeSeq : w.changeSeq;
         if (!log || this._seq < 0 || seq - this._seq > (log.length >> 1) || this._tiles.size > MAX_TILES) {
             this._clear();
         } else {
@@ -1764,6 +1792,34 @@ export class SmoothTerrain {
     topAt(bx, by, bz) {
         const shape = this.shapeAt(bx, by, bz);
         return shape ? gridHeightAt(shape.top, 0.5, 0.5) : 1;
+    }
+
+    /**
+     * How much of its block the Mesh voxel (bx, by, bz) fills, 0 … 1: the
+     * ground between its bottom and its top surface, as they are drawn (only
+     * what is inside its own block). 1 for a full cube.
+     */
+    fillAt(bx, by, bz) {
+        const shape = this.shapeAt(bx, by, bz);
+        if (!shape) return 1;
+        if (shape.fill === undefined) shape.fill = Math.max(0, gridVolume(shape.top) - gridVolume(shape.bot));
+        return shape.fill;
+    }
+
+    /**
+     * The lower of the two top corners of the Mesh voxel at (bx, by, bz) on
+     * its side toward d (0 +x, 1 −x, 2 +z, 3 −z), in its own block (1 for a
+     * full cube). An edge curve never leaves the heights of its ends but by a
+     * crest's hump, so the ground along that side comes no lower than this:
+     * water higher than it can cross that side (WaterSimulator.sideOpen).
+     */
+    sideLow(bx, by, bz, d) {
+        const shape = this.shapeAt(bx, by, bz);
+        if (!shape) return 1;
+        const g = shape.top, h = g.h, nu = g.us.length - 1, nv = g.vs.length - 1, w = nu + 1;
+        const a = d === 1 || d === 3 ? h[0] : d === 0 ? h[nu] : h[nv * w];
+        const b = d === 0 || d === 2 ? h[nv * w + nu] : d === 1 ? h[nv * w] : h[nu];
+        return Math.min(a, b);
     }
 
     /** Is the world-space point inside the solid part of the Mesh voxel it is in? */

@@ -55,6 +55,21 @@
     }
   },
   "weather": {
-    "precipitation": 0.6
+    "precipitation": 0.6,
+    "haze": 0.3,
+    "dust": 0.06,
+    "cloud": -0.25
+  },
+  "tint": {
+    "grass": [
+      0.68,
+      0.56,
+      0.26
+    ],
+    "foliage": [
+      0.4,
+      0.4,
+      0.16
+    ]
   }
 }

@@ -1220,6 +1220,13 @@ export class EntityManager {
         });
     }
 
+    /** The block at (x, y, z), or the water in it where it is low ground holding some (smooth worlds: WorldState.getWet). */
+    _fluidAt(x, y, z) {
+        const id = this.world.getBlock(x, y, z);
+        if (id === 0 || this.blkReg.isLiquid(id) || this.world.getWet === undefined) return id;
+        return this.world.getWet(x, y, z) || id;
+    }
+
     _updateDrops(dt, playerPos, inventory, gameMode) {
         for (let i = this._drops.length - 1; i >= 0; i--) {
             const d = this._drops[i];
@@ -1238,9 +1245,9 @@ export class EntityManager {
             // carried along by running water (waterCurrent) and slowed by the
             // rest. Out of it, simple gravity and a bounce.
             const wx = Math.floor(d.pos.x), wy = Math.floor(d.pos.y), wz = Math.floor(d.pos.z);
-            const inBlock = this.world.getBlock(wx, wy, wz);
+            const inBlock = this._fluidAt(wx, wy, wz);
             if (this.blkReg.isLiquid(inBlock)) {
-                const top = this.blkReg.isLiquid(this.world.getBlock(wx, wy + 1, wz));
+                const top = this.blkReg.isLiquid(this._fluidAt(wx, wy + 1, wz));
                 const float = top ? d.pos.y + 1 : wy + (this.blkReg.fluidHeight?.(inBlock) ?? 0.875) - 0.12;
                 if (!d.wet) { d.wet = true; if (d.vel.y < -2) this.onSplash?.(d.pos.x, float, d.pos.z, 0.35); }
                 const cur = waterCurrent(this.world, this.blkReg, d.pos.x, d.pos.y, d.pos.z, this._dropCur ?? (this._dropCur = { x: 0, y: 0, z: 0 }));
@@ -1249,7 +1256,7 @@ export class EntityManager {
                 d.vel.z += (cur.z * 0.8 - d.vel.z) * k;
                 d.vel.y += (Math.max(-1.5, Math.min(1.5, (float - d.pos.y) * 4)) + Math.min(0, cur.y) - d.vel.y) * (1 - Math.exp(-5 * dt));
                 // Not into the bank.
-                const nxw = this.world.getBlock(Math.floor(d.pos.x + d.vel.x * dt), wy, wz), nzw = this.world.getBlock(wx, wy, Math.floor(d.pos.z + d.vel.z * dt));
+                const nxw = this._fluidAt(Math.floor(d.pos.x + d.vel.x * dt), wy, wz), nzw = this._fluidAt(wx, wy, Math.floor(d.pos.z + d.vel.z * dt));
                 if (nxw !== 0 && !this.blkReg.isLiquid(nxw) && !this.blkReg.isNoCollision(nxw)) d.vel.x = 0;
                 if (nzw !== 0 && !this.blkReg.isLiquid(nzw) && !this.blkReg.isNoCollision(nzw)) d.vel.z = 0;
             } else {

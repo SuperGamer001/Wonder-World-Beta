@@ -911,17 +911,6 @@ def _():
     save('Olive_Leaves', foliage('Olive_Leaves', (112, 128, 96), (50, 60, 44), (178, 190, 158), leaf=2.6, count=120, narrow=0.6))
 
 
-@tex('Autumn_Red_Leaves')
-def _():
-    # Red going over to orange where the light catches it.
-    save('Autumn_Red_Leaves', foliage('Autumn_Red_Leaves', (176, 62, 28), (88, 26, 14), (230, 124, 54), leaf=3.0, count=64))
-
-
-@tex('Autumn_Gold_Leaves')
-def _():
-    save('Autumn_Gold_Leaves', foliage('Autumn_Gold_Leaves', (212, 148, 36), (124, 74, 16), (248, 206, 94), leaf=2.6, count=76))
-
-
 @tex('Fern_Fronds')
 def _():
     # A tree fern's crown: fresh green leaflets crossing every which way.
@@ -1089,10 +1078,8 @@ SPRIGS = {
     'Dark_Oak_Leaves_Sprig': dict(base=(40, 84, 30), dark=(14, 34, 14), light=(80, 124, 50), leaf=3.4, count=66, twig=(52, 40, 28)),
     'Willow_Leaves_Sprig':   dict(base=(98, 140, 56), dark=(44, 70, 28), light=(152, 186, 84), kind='strand', leaf=2.4, twig=(96, 86, 66)),
     'Cherry_Leaves_Sprig':   dict(base=(230, 160, 186), dark=(170, 92, 122), light=(252, 216, 228), kind='blossom', leaf=2.4, count=56, twig=(92, 54, 46)),
-    # The biomes of worldGen 4: the olive's narrow silvery leaves, and autumn's.
+    # The biomes of worldGen 4: the olive's narrow silvery leaves.
     'Olive_Leaves_Sprig':       dict(base=(122, 138, 106), dark=(56, 68, 50), light=(186, 198, 166), leaf=2.8, count=86, twig=(118, 110, 98), width=0.28),
-    'Autumn_Red_Leaves_Sprig':  dict(base=(186, 68, 32), dark=(100, 30, 18), light=(236, 132, 60), leaf=3.2, count=62, twig=(74, 54, 38)),
-    'Autumn_Gold_Leaves_Sprig': dict(base=(220, 158, 44), dark=(132, 82, 20), light=(250, 212, 102), leaf=2.8, count=70, twig=(112, 92, 72)),
     # A tree fern's frond: a stalk with leaflets in pairs all along it.
     'Fern_Fronds_Sprig':        dict(base=(76, 142, 52), dark=(30, 70, 26), light=(140, 196, 86), kind='needle', twig=(86, 104, 48)),
     # A palm's (worldGen 5): long leaflets hanging from the frond's rib.

@@ -51,7 +51,10 @@
     ]
   },
   "weather": {
-    "precipitation": 0.6
+    "precipitation": 0.6,
+    "haze": 0.3,
+    "dust": 0.06,
+    "cloud": -0.25
   },
   "structures": {
     "acacia_tree": {
@@ -60,5 +63,32 @@
     "oak_tree": {
       "frequency": 0.0003
     }
+  },
+  "tint": {
+    "grass": [
+      0.72,
+      0.62,
+      0.26
+    ],
+    "foliage": [
+      0.44,
+      0.46,
+      0.16
+    ],
+    "water": [
+      0.4,
+      0.48,
+      0.36
+    ],
+    "sky": [
+      0.38,
+      0.58,
+      0.88
+    ],
+    "horizon": [
+      0.88,
+      0.84,
+      0.7
+    ]
   }
 }

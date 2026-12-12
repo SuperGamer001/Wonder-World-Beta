@@ -1317,14 +1317,27 @@ async function arriveAtTitle(fly = true) {
 }
 
 /**
+ * Put screens away by fading them out of the view (`.leaving`, game.css), not
+ * at once; they are hidden once gone. Coming back, they come in by themselves
+ * (their entrance is in the CSS, each time they are shown).
+ */
+const MENU_LEAVE_MS = 280;
+function menuLeave(...els) {
+    for (const el of els) {
+        if (!el || el.classList.contains('hidden')) continue;
+        el.classList.add('leaving');
+        setTimeout(() => { if (el.classList.contains('leaving')) { el.classList.add('hidden'); el.classList.remove('leaving'); } }, MENU_LEAVE_MS);
+    }
+}
+
+/**
  * Play: the menu is put away, the camera goes to another part of the place,
  * and the list of worlds comes up there. Back does the same the other way.
  */
 async function goToWorlds() {
     if (_menuTravel) return;
     _menuTravel = true;
-    DOM.titleScreen.classList.add("hidden");
-    DOM.titleLogo?.classList.add("hidden");
+    menuLeave(DOM.titleScreen, DOM.titleLogo);
     await (window.__wwMenuScene?.goto('worlds') ?? Promise.resolve());
     _menuTravel = false;
     if (!gameStarted) showWorldList();
@@ -1332,12 +1345,12 @@ async function goToWorlds() {
 async function backToTitle() {
     if (_menuTravel) return;
     _menuTravel = true;
-    DOM.worldListScreen.classList.add("hidden");
+    menuLeave(DOM.worldListScreen);
     await (window.__wwMenuScene?.goto('title') ?? Promise.resolve());
     _menuTravel = false;
     if (gameStarted) return;
-    DOM.titleScreen.classList.remove("hidden");
-    DOM.titleLogo?.classList.remove("hidden");
+    DOM.titleScreen.classList.remove("hidden", "leaving");
+    DOM.titleLogo?.classList.remove("hidden", "leaving");
 }
 
 // ── Sharing the screen ───────────────────────────────────────────────────────
@@ -1508,6 +1521,8 @@ function openSettings(origin) {
         const diffEl = document.getElementById('settingDifficulty');
         if (diffEl) diffEl.value = activeWorld.difficulty ?? 'NORMAL';
         _populateAtmosphereControls('setting', activeWorld);
+        const days = document.getElementById('settingDaysPlayed');
+        if (days) days.textContent = String(window.__wwAtmos?.()?.daysPlayed ?? activeWorld.daysPlayed ?? 0);
     }
 
     populateSettingsForm();
@@ -2177,7 +2192,7 @@ async function showWorldList() {
     chooseWorld(null);                         // the list, not a world's options
     _worldListShown = null;                    // drawn afresh, whatever was there
     DOM.worldListContainer.innerHTML = '<div class="listNote">Looking for your worlds…</div>';
-    DOM.worldListScreen.classList.remove("hidden");
+    DOM.worldListScreen.classList.remove("hidden", "leaving");
     await refreshWorldList();
 }
 
@@ -2286,7 +2301,7 @@ async function importWorld(file) {
     if (!scan.ok) return openMessage('Import World', `${file.name} cannot be imported.\n${scan.error ?? ''}`);
     const w = scan.world;
     openConfirm('Import World',
-        `"${w.name}"\n${_titleCaseName(w.gameMode)}  ·  ${w.worldType === 'flat' ? 'Flat  ·  ' : ''}Seed ${w.seed}\n` +
+        `"${w.name}"\n${modeName(w.gameMode)}  ·  ${w.worldType === 'flat' ? 'Flat  ·  ' : ''}Seed ${w.seed}\n` +
         `${scan.chunks.toLocaleString()} saved chunks  ·  ${_megabytes(scan.bytes)}\n\nAdd this world to your worlds?`,
         async () => {
             showNotice(`Importing "${w.name}"…`);
@@ -2358,7 +2373,7 @@ function renderWorldList(worlds) {
             <div class="worldCardInfo">
                 <div class="worldCardName">${escapeHtml(world.name)}</div>
                 <div class="worldCardMeta">
-                    <span class="mode">${_titleCaseName(world.gameMode ?? 'SURVIVAL')}</span>
+                    <span class="mode">${modeName(world.gameMode)}</span>
                     ${world.worldType === 'flat' ? '<span>Flat</span>' : ''}
                     ${packs ? `<span>${packs === 1 ? '1 GamePack' : `${packs} GamePacks`}</span>` : ''}
                 </div>
@@ -2404,12 +2419,13 @@ function showFeature(world) {
     name.textContent = world.name;
     const packIds = _packIds(world.packs);
     const tag = (t, cls = '') => `<span class="tag ${cls}">${escapeHtml(t)}</span>`;
-    tags.innerHTML = tag(_titleCaseName(world.gameMode ?? 'SURVIVAL'), 'mode') + tag(_titleCaseName(world.difficulty ?? 'NORMAL')) +
+    tags.innerHTML = tag(modeName(world.gameMode), 'mode') + tag(_titleCaseName(world.difficulty ?? 'NORMAL')) +
         (world.worldType === 'flat' ? tag('Flat') : '') + (packIds.length ? tag(packIds.length === 1 ? '1 GamePack' : `${packIds.length} GamePacks`) : '');
     const onOff = (v) => v === false ? 'Off' : 'On';
     const rows = [
         ['Last played', _ago(world.lastPlayed)],
         ['Created', _when(world.created)],
+        ['Days played', String(Number.isFinite(world.daysPlayed) ? world.daysPlayed : 0)],
         ['World type', world.worldType === 'flat' ? 'Flat' : 'Normal'],
         ['Weather cycle', onOff(weatherCycleOf(world))],
         ['Daylight cycle', onOff(world.daylightCycle)],
@@ -2619,6 +2635,7 @@ function startWorld(world) {
 function _startWorldNow(world) {
     stopMenuWorld();
     activeWorld = world;
+    _structSyncPins();              // the structure posts' pinned outlines in this world (STRUCTURES)
     gameStarted = true;
     paused      = false;
     _menuOpen   = false;
@@ -2992,53 +3009,68 @@ window.addEventListener('ww_chestChanged', (e) => {
    ========================================================= */
 
 const STRUCT_FILE_TYPES = [{ description: 'Wonder World structure', accept: { 'application/octet-stream': ['.wwstruct'] } }];
+const STRUCT_FILE_MOST = 64 * 1024 * 1024;     // StructureFile's STRUCT_FILE_BYTES
 const STRUCT_FIELDS = { ox: 'structOx', oy: 'structOy', oz: 'structOz', w: 'structW', h: 'structH', d: 'structD' };
-const STRUCT_DEFAULT = { ox: 1, oy: 0, oz: 1, w: 8, h: 8, d: 8, air: true, join: true, name: '' };
+const STRUCT_DEFAULT = { ox: 1, oy: 0, oz: 1, w: 8, h: 8, d: 8, air: true, join: true, name: '', mode: 'save', pin: false };
 const STRUCT_POSTS_KEPT = 64;
+const STRUCT_MODE_NOTE = {
+    save: 'Save mode: set the box below (it is outlined in the world), then copy what is in it, or save it as a file to keep or share.',
+    build: 'Build mode: load a structure from a file (or copy one in Save mode), and it is built with its corner at the box\'s corner.',
+};
 let _structPost = null;            // { x, y, z }: the post whose screen is up
 let _structTimer = null;
-// The picture (StructurePreview.js): what it shows ('held' or 'box'), and what it last showed.
-let _structView = 'held', _structShown = '', _structBoxAt = 0;
+let _structMode = 'save';          // 'save' (the box: copy, save to a file) or 'build' (the structure held: load, build)
+// The picture (StructurePreview.js): what it last showed, and when the box was last looked at.
+let _structShown = '', _structBoxAt = 0;
 
 const _structPostKey = (p) => `${activeWorld?.id ?? 'world'}@${p.x},${p.y},${p.z}`;
+const _structInt = (v, fallback) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? n : fallback; };
 
-/** What the screen says now: { ox, oy, oz, w, h, d, air, name }. */
+/** What the screen says now: { ox, oy, oz, w, h, d, air, join, name, mode, pin }. Any whole number: no limits here (world.js says what is too far). */
 function _structRead() {
     const v = {};
-    for (const [k, id] of Object.entries(STRUCT_FIELDS)) v[k] = Number(document.getElementById(id)?.value) | 0;
+    for (const [k, id] of Object.entries(STRUCT_FIELDS)) {
+        const n = _structInt(document.getElementById(id)?.value, STRUCT_DEFAULT[k]);
+        v[k] = (k === 'w' || k === 'h' || k === 'd') ? Math.max(1, n) : n;
+    }
     v.air = !!document.getElementById('structAir')?.checked;
     v.join = !!document.getElementById('structJoin')?.checked;
+    v.pin = !!document.getElementById('structPin')?.checked;
     v.name = (document.getElementById('structName')?.value ?? '').trim().slice(0, 48);
+    v.mode = _structMode;
     return v;
 }
 
 function _structWrite(v) {
     for (const [k, id] of Object.entries(STRUCT_FIELDS)) {
         const el = document.getElementById(id);
-        if (!el || !Number.isFinite(Number(v[k]))) continue;
-        el.value = String(v[k]);
-        const out = document.getElementById(`${id}Val`);
-        if (out) out.textContent = el.value;
+        if (el && Number.isFinite(Number(v[k]))) el.value = String(Math.round(Number(v[k])));
     }
-    const air = document.getElementById('structAir');
-    if (air && typeof v.air === 'boolean') air.checked = v.air;
-    const join = document.getElementById('structJoin');
-    if (join && typeof v.join === 'boolean') join.checked = v.join;
+    for (const [key, id] of [['air', 'structAir'], ['join', 'structJoin'], ['pin', 'structPin']]) {
+        const el = document.getElementById(id);
+        if (el && typeof v[key] === 'boolean') el.checked = v[key];
+    }
     const name = document.getElementById('structName');
     if (name && typeof v.name === 'string') name.value = v.name;
+    if (v.mode === 'save' || v.mode === 'build') _structSetMode(v.mode, false);
 }
 
-/** The box the screen describes, in the world. */
+/** The box the screen describes, in the world: Save mode's, or — in Build mode — the structure held's size at the corner. */
 function _structBox(v = _structRead()) {
     const p = _structPost;
-    return p ? { x0: p.x + v.ox, y0: p.y + v.oy, z0: p.z + v.oz, w: v.w, h: v.h, d: v.d } : null;
+    if (!p) return null;
+    const held = _structMode === 'build' ? window.__wwStructure?.held() : null;
+    const [w, h, d] = held ? held.size : [v.w, v.h, v.d];
+    return { x0: p.x + v.ox, y0: p.y + v.oy, z0: p.z + v.oz, w, h, d };
 }
 
-function _structSay(text, bad = false) {
+/** Say something under the buttons. `auto`: a problem the screen found itself, said again or cleared as things change. */
+function _structSay(text, bad = false, auto = false) {
     const el = document.getElementById('structStatus');
     if (!el) return;
     el.textContent = text;
     el.classList.toggle('bad', !!bad);
+    el.dataset.auto = auto && text ? '1' : '';
 }
 
 const _structSize = (s) => `${s[0]} × ${s[1]} × ${s[2]}`;
@@ -3048,17 +3080,46 @@ function _structAbout(info) {
     return `"${info.name || 'Structure'}"  ·  ${_structSize(info.size)}  ·  ${info.blocks.toLocaleString()} blocks${unknown}`;
 }
 
+/** Save or Build. */
+function _structSetMode(mode, refresh = true) {
+    _structMode = mode === 'build' ? 'build' : 'save';
+    const screen = document.getElementById('StructureScreen');
+    if (screen) screen.dataset.mode = _structMode;
+    document.getElementById('structModeSave')?.classList.toggle('chosen', _structMode === 'save');
+    document.getElementById('structModeBuild')?.classList.toggle('chosen', _structMode === 'build');
+    const note = document.getElementById('structModeNote');
+    if (note) note.textContent = STRUCT_MODE_NOTE[_structMode];
+    if (refresh && _structPost) { _structShown = ''; _structSay(''); _structRefresh(); }
+}
+
 /** Kept with the settings, by world and place, and as where a new post starts. */
 function _structRemember() {
     if (!_structPost || !_settings) return;
     const v = _structRead();
+    const box = _structOutlineBox();
+    if (box) v.pinBox = box;
     const posts = { ...(_settings.structurePosts ?? {}) };
     const key = _structPostKey(_structPost);
     delete posts[key];
     posts[key] = v;
     const keys = Object.keys(posts);
     for (let i = 0; i < keys.length - STRUCT_POSTS_KEPT; i++) delete posts[keys[i]];
-    saveSettings({ ..._settings, structurePosts: posts, structureLast: v });
+    const { pin, pinBox, ...last } = v;
+    saveSettings({ ..._settings, structurePosts: posts, structureLast: last });
+    _structSyncPins(posts);
+}
+
+/** The pinned boxes of this world's posts, outlined in it (world.js: __wwStructure.pins). */
+function _structSyncPins(posts = _settings?.structurePosts) {
+    const S = window.__wwStructure;
+    if (!S?.pins) return;
+    const pre = `${activeWorld?.id ?? 'world'}@`, list = [];
+    for (const [key, v] of Object.entries(posts ?? {})) {
+        if (!key.startsWith(pre) || !v?.pin || !v.pinBox) continue;
+        const post = key.slice(pre.length).split(',').map(Number);
+        if (post.length === 3 && post.every(Number.isInteger)) list.push({ post, box: v.pinBox });
+    }
+    S.pins(list);
 }
 
 /**
@@ -3068,7 +3129,7 @@ function _structRemember() {
  */
 function _structJoin() {
     const S = window.__wwStructure;
-    if (!S || !_structPost || !document.getElementById('structJoin')?.checked || !S.held()) return null;
+    if (!S || !_structPost || _structMode !== 'build' || !document.getElementById('structJoin')?.checked || !S.held()) return null;
     const mine = S.heldConnectors?.() ?? [];
     if (!mine.length) return null;
     const b = _structBox();
@@ -3082,52 +3143,84 @@ function _structJoin() {
     return best;
 }
 
-/** Four times a second while the screen is up: the outline, what is held, what Build would do, how far a build has got. */
+/** The box outlined: the box, or where the structure held will be built. */
+function _structOutlineBox() {
+    const held = window.__wwStructure?.held(), join = _structJoin();
+    return join && held ? { x0: join.at[0], y0: join.at[1], z0: join.at[2], w: held.size[0], h: held.size[1], d: held.size[2] } : _structBox();
+}
+
+const _xyz = (x, y, z) => `<b>${x}</b>, <b>${y}</b>, <b>${z}</b>`;
+
+/** Four times a second while the screen is up: the outline, what is held, what each button would do, how far a build has got. */
 function _structRefresh() {
     const S = window.__wwStructure;
     if (!_structPost || !S) return;
     const held = S.held(), join = _structJoin();
-    // Joined at a connector, the outline is where it will be built.
-    S.show(join ? { x0: join.at[0], y0: join.at[1], z0: join.at[2], w: held.size[0], h: held.size[1], d: held.size[2] } : _structBox());
+    const box = _structOutlineBox();
+    S.show(box);
+    const p = _structPost;
+    const at = document.getElementById('structPostAt');
+    if (at) at.textContent = `Post at ${p.x}, ${p.y}, ${p.z}`;
     const heldEl = document.getElementById('structHeld');
-    if (heldEl) heldEl.textContent = held ? `Holding ${_structAbout(held)}${join ? `  ·  joins at the connector at ${join.on.join(', ')}` : ''}` : 'Holding nothing yet: copy the box, or load a file.';
+    if (heldEl) heldEl.textContent = held ? `Holding ${_structAbout(held)}${join ? `  ·  joins at the connector at ${join.on.join(', ')}` : ''}` : 'Holding nothing yet: load a file, or copy a box in Save mode.';
+    const sizeEl = document.getElementById('structHeldSize');
+    if (sizeEl) sizeEl.textContent = held ? `${_structSize(held.size)}  (X × Y × Z)` : '—';
+    // Where it is in the world, and whether it may be copied or built from here.
+    const problem = box ? S.boxProblem?.(box) ?? '' : '';
+    const where = document.getElementById('structWhere');
+    if (where && box) {
+        where.innerHTML = `In the world: from ${_xyz(box.x0, box.y0, box.z0)} to ${_xyz(box.x0 + box.w - 1, box.y0 + box.h - 1, box.z0 + box.d - 1)}`
+            + `  ·  ${(box.w * box.h * box.d).toLocaleString()} blocks`;
+    }
     const why = S.mayBuild();
-    const build = document.getElementById('structBuildBtn');
-    build?.classList.toggle('off', !held || !!why);
-    if (build) build.title = why || (held ? '' : 'Copy the box, or load a file, first.');
+    const copy = document.getElementById('structCopyBtn'), save = document.getElementById('structSaveBtn'), build = document.getElementById('structBuildBtn');
+    for (const b of [copy, save]) { b?.classList.toggle('off', !!problem); if (b) b.title = problem; }
+    const buildWhy = !held ? 'Load a file, or copy a box in Save mode, first.' : why || problem;
+    build?.classList.toggle('off', !!buildWhy);
+    if (build) build.title = buildWhy;
     const going = S.building();
     if (going) _structSay(`Building… ${Math.round(going.done * 100)}%`);
+    else {
+        const st = document.getElementById('structStatus');
+        const shown = problem || (_structMode === 'build' && held && why ? why : '');
+        if (st && (st.dataset.auto === '1' || !st.textContent)) _structSay(shown, !!shown, true);
+    }
     _structPicture();
 }
 
 /**
- * The structure's picture: the one held, or what is in the box — drawn again
- * when that changes (what is in the box is looked at again every two seconds,
- * and when the box is moved).
+ * The structure's picture: what is in the box (Save mode), or the structure
+ * held (Build mode) — drawn again when that changes (what is in the box is
+ * looked at again every two seconds, and when the box is moved).
  */
 function _structPicture(force = false) {
     const S = window.__wwStructure, P = window.__wwStructPreview;
     if (!_structPost || !S || !P) return;
     const held = S.held();
-    if (_structView === 'held' && !held) _structView = 'box';
-    document.getElementById('structViewHeld')?.classList.toggle('chosen', _structView === 'held');
-    document.getElementById('structViewBox')?.classList.toggle('chosen', _structView === 'box');
-    document.getElementById('structViewHeld')?.classList.toggle('off', !held);
+    const title = document.getElementById('structViewTitle');
+    const note = document.getElementById('structPreviewNote');
+    if (_structMode === 'build' && !held) {
+        if (_structShown !== 'none') { _structShown = 'none'; P.show(null); }
+        if (title) title.textContent = 'The structure to build';
+        if (note) note.textContent = 'Nothing held yet: Load File… on the left, or copy a box in Save mode.';
+        return;
+    }
+    const view = _structMode === 'build' ? 'held' : 'box';
     const now = performance.now();
-    const key = _structView === 'held' ? `held:${held.name}:${held.size}:${held.blocks}` : `box:${JSON.stringify(_structBox())}`;
-    if (!force && key === _structShown && (_structView === 'held' || now - _structBoxAt < 2000)) return;
+    const key = view === 'held' ? `held:${held.name}:${held.size}:${held.blocks}` : `box:${JSON.stringify(_structBox())}`;
+    if (!force && key === _structShown && (view === 'held' || now - _structBoxAt < 2000)) return;
     // (A box being moved is copied at most every 300 ms: the screen's own timer catches the last of it.)
-    if (!force && _structView === 'box' && key !== _structShown && now - _structBoxAt < 300) return;
+    if (!force && view === 'box' && key !== _structShown && now - _structBoxAt < 300) return;
     _structShown = key;
     _structBoxAt = now;
-    const data = S.preview(_structView === 'held' ? 'held' : _structBox());
-    const note = document.getElementById('structPreviewNote');
+    const data = S.preview(view === 'held' ? 'held' : _structBox());
     const shown = P.show(data);
+    if (title) title.textContent = view === 'held' ? `"${held.name || 'Structure'}"  ·  ${_structSize(held.size)}` : `In the box  ·  ${_structSize(data?.size ?? [0, 0, 0])}`;
     if (note) {
         note.textContent = data?.error ? data.error
             : !shown ? ''
-            : shown.quads === 0 ? (_structView === 'held' ? 'It is all air.' : 'The box is empty: only air in it.')
-            : `${_structView === 'held' ? `"${held.name || 'Structure'}"` : 'In the box'}  ·  ${_structSize(data.size)}${shown.cut ? '  ·  too big to show all of it' : ''}`;
+            : shown.quads === 0 ? (view === 'held' ? 'It is all air.' : 'The box is empty: only air in it.')
+            : shown.cut ? 'Too big to show all of it.' : 'Drag to turn it; the wheel brings it closer.';
     }
 }
 
@@ -3136,12 +3229,11 @@ function openStructurePost(x, y, z) {
     if (!screen || !gameStarted || _dead || _menuOpen) return;
     _structPost = { x, y, z };
     const kept = _settings?.structurePosts?.[_structPostKey(_structPost)];
-    _structWrite({ ...STRUCT_DEFAULT, ...(_settings?.structureLast ?? {}), ...(kept ?? {}), ...(kept ? {} : { name: '' }) });
+    _structWrite({ ...STRUCT_DEFAULT, ...(_settings?.structureLast ?? {}), ...(kept ?? {}), ...(kept ? {} : { name: '', pin: false }) });
     _menuOpen = true;               // before the pointer is let go, so that is not a pause
     if (document.pointerLockElement) document.exitPointerLock();
     screen.classList.remove('hidden');
     _structSay('');
-    _structView = window.__wwStructure?.held() ? 'held' : 'box';
     _structShown = '';
     _structRefresh();
     _structTimer = setInterval(_structRefresh, 250);
@@ -3164,15 +3256,15 @@ function structCopy() {
     const v = _structRead();
     const r = window.__wwStructure?.copy(_structBox(v), v.name || 'Structure', [v.ox, v.oy, v.oz]);
     if (!r?.ok) { _structSay(r?.error ?? 'It could not be copied.', true); return null; }
-    _structSay(`Copied ${_structAbout(r.info)}.`);
-    _structView = 'held';
-    _structPicture(true);
+    _structSay(`Copied ${_structAbout(r.info)}. Switch to Build mode to build it.`);
     return r;
 }
 
 /** Copy the box afresh and save it: ask where first (while the click still counts), else hand it over as a download. */
 async function structSave() {
     const v = _structRead();
+    const problem = window.__wwStructure?.boxProblem?.(_structBox(v));
+    if (problem) { _structSay(problem, true); return; }
     const fileName = `${(v.name || 'Structure').replace(/[^A-Za-z0-9 ._-]/g, '').trim() || 'Structure'}.wwstruct`;
     let handle = null;
     if (window.showSaveFilePicker) {
@@ -3203,15 +3295,15 @@ async function structSave() {
 
 async function structLoadFile(file) {
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) { _structSay(`${file.name} is larger than any structure can be.`, true); return; }
+    if (file.size > STRUCT_FILE_MOST) { _structSay(`${file.name} is larger than any structure can be.`, true); return; }
     _structSay(`Reading ${file.name}…`);
     const r = await window.__wwStructure?.load(new Uint8Array(await file.arrayBuffer()));
     if (!r?.ok) { _structSay(`${file.name} cannot be used: ${r?.error ?? ''}`, true); return; }
-    // The box takes the structure's size, and where it was from the post that copied it.
+    // The corner goes where it was from the post that copied it, and the box takes its size.
     const [w, h, d] = r.info.size, [ox, oy, oz] = r.info.offset;
     _structWrite({ ox, oy, oz, w, h, d, name: r.info.name });
-    _structSay(`Loaded ${_structAbout(r.info)}. Build Here puts it in the box.`);
-    _structView = 'held';
+    _structSetMode('build', false);
+    _structSay(`Loaded ${_structAbout(r.info)}. Build Here puts it at the corner.`);
     _structShown = '';
     _structRefresh();
 }
@@ -3228,15 +3320,39 @@ async function structLoad() {
 
 function structBuild() {
     const S = window.__wwStructure, held = S?.held();
-    if (!held) { _structSay('Copy the box, or load a file, first.', true); return; }
+    if (!held) { _structSay('Load a file, or copy a box in Save mode, first.', true); return; }
     const v = _structRead();
     // It is built at the box's corner, as big as it is — or joined at a connector.
     const join = _structJoin();
-    _structWrite({ w: held.size[0], h: held.size[1], d: held.size[2] });
     const box = _structBox();
     const r = S.build(join ? join.at : [box.x0, box.y0, box.z0], v.air);
     if (!r?.ok) { _structSay(r?.error ?? 'It could not be built.', true); return; }
     _structSay(`Building "${held.name || 'Structure'}"${join ? ` at the connector at ${join.on.join(', ')}` : ''}…`);
+}
+
+/** A whole number's arrow: a step (ten with Shift), and held, more and faster. */
+function _structStepper(btn) {
+    const id = btn.dataset.for, up = btn.classList.contains('intUp');
+    let timer = 0, n = 0;
+    const step = (e) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const by = (e?.shiftKey ? 10 : 1) * (up ? 1 : -1);
+        let v = _structInt(el.value, 0) + by;
+        if ((id === 'structW' || id === 'structH' || id === 'structD') && v < 1) v = 1;
+        el.value = String(v);
+        _structRefresh();
+    };
+    const stop = () => { clearTimeout(timer); timer = 0; n = 0; };
+    btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        step(e);
+        const again = () => { n++; step(e); timer = setTimeout(again, n > 12 ? 30 : 75); };
+        timer = setTimeout(again, 380);
+    });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) btn.addEventListener(ev, stop);
+    // A controller's A (gamepad.js presses what the ring is on with a click).
+    btn.addEventListener('click', (e) => { if (e.detail === 0) step(e); });
 }
 
 (function wireStructurePost() {
@@ -3246,24 +3362,30 @@ function structBuild() {
     on('structLoadBtn', structLoad);
     on('structBuildBtn', structBuild);
     on('structCloseBtn', () => closeStructurePost());
-    on('structViewHeld', () => { if (window.__wwStructure?.held()) { _structView = 'held'; _structPicture(true); } });
-    on('structViewBox', () => { _structView = 'box'; _structPicture(true); });
+    on('structModeSave', () => _structSetMode('save'));
+    on('structModeBuild', () => _structSetMode('build'));
     on('structTurnL', () => window.__wwStructPreview?.turn(-0.5));
     on('structTurnR', () => window.__wwStructPreview?.turn(0.5));
     on('structZoomIn', () => window.__wwStructPreview?.zoom(1 / 1.25));
     on('structZoomOut', () => window.__wwStructPreview?.zoom(1.25));
+    document.querySelectorAll('#StructureScreen .intArrows b').forEach(_structStepper);
     document.getElementById('structFileInput')?.addEventListener('change', (e) => {
         const f = e.target.files?.[0];
         e.target.value = '';
         structLoadFile(f);
     });
     for (const id of Object.values(STRUCT_FIELDS)) {
-        document.getElementById(id)?.addEventListener('input', (e) => {
-            const out = document.getElementById(`${id}Val`);
-            if (out) out.textContent = e.target.value;
+        const el = document.getElementById(id);
+        el?.addEventListener('input', () => _structRefresh());
+        // Whole numbers only: what is typed is rounded when the field is left.
+        el?.addEventListener('change', () => {
+            const n = _structInt(el.value, 0);
+            el.value = String((id === 'structW' || id === 'structH' || id === 'structD') ? Math.max(1, n) : n);
             _structRefresh();
         });
     }
+    document.getElementById('structPin')?.addEventListener('change', () => _structRemember());
+    document.getElementById('structJoin')?.addEventListener('change', () => _structRefresh());
     window.addEventListener('ww_structureBuilt', (e) => {
         const d = e.detail ?? {};
         if (!d.mine) return;
@@ -3431,7 +3553,7 @@ function _updateInvCraftBtn() {
         return;
     }
     DOM.invCraftBtn.style.display = '';
-    DOM.invCraftBtn.textContent = mode === 'CREATIVE' ? 'Creative Inventory' : 'Crafting';
+    DOM.invCraftBtn.textContent = mode === 'CREATIVE' ? 'Every Block & Item' : 'Crafting';
 }
 
 // ── Hand crafting (Survival) ─────────────────────────────────────────────────
@@ -3575,6 +3697,16 @@ function _creativeSort(e) {
     }
     return out;
 }
+
+/**
+ * What a game mode is called on screen. The ids kept in worlds stay SURVIVAL,
+ * CREATIVE and SPECTATOR; the names are Survive, Build and Ghost (the user,
+ * 2026-12-08: "to ensure it doesn't sound like Minecraft").
+ */
+// (main.js and players.js are classic scripts with one global scope: this is the only declaration.)
+const MODE_NAMES = { SURVIVAL: 'Survive', CREATIVE: 'Build', SPECTATOR: 'Ghost' };
+function modeName(id) { return MODE_NAMES[id] ?? MODE_NAMES.SURVIVAL; }
+window.__wwModeName = modeName;
 
 function _titleCaseName(s) {
     return String(s).toLowerCase().split('_')

@@ -31,14 +31,23 @@
 export const STRUCT_FORMAT = 'wonderworld.structure';
 export const STRUCT_VERSION = 1;
 export const STRUCT_EXT = '.wwstruct';
-/** The largest a post copies or builds, along x, y and z. */
-export const STRUCT_MOST = Object.freeze({ w: 64, h: 128, d: 64 });
+/**
+ * The largest a structure can be, along x, y and z: the land a render distance
+ * of 16 holds (33 chunks), and the world's height. A post has no limit of its
+ * own (the user, 2026-12-08: "There should be no limit to the int input"):
+ * what it copies or builds must be within the player's render distance
+ * (world.js), which is what holds a box to a size. These are only what a file
+ * may say.
+ */
+export const STRUCT_MOST = Object.freeze({ w: 528, h: 640, d: 528 });
+/** … and blocks in all, at most (two bytes each, unpacked: 32 MB). */
+export const STRUCT_CELLS_MOST = 1 << 24;
 /** A file over this, packed, is not looked at … */
-export const STRUCT_FILE_BYTES = 8 * 1024 * 1024;
+export const STRUCT_FILE_BYTES = 64 * 1024 * 1024;
 /** … nor one that unpacks to more than this. */
-export const STRUCT_JSON_BYTES = 48 * 1024 * 1024;
-/** How far the box may be from its post, each way. */
-export const STRUCT_REACH = 64;
+export const STRUCT_JSON_BYTES = 160 * 1024 * 1024;
+/** How far the box may be from its post, each way (in a file). */
+export const STRUCT_REACH = 1000;
 const PALETTE_MOST = 4096;
 const NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -99,6 +108,7 @@ export function decodeStructure(o) {
     if (!Array.isArray(size) || size.length !== 3 || !int(size[0], 1, STRUCT_MOST.w) || !int(size[1], 1, STRUCT_MOST.h) || !int(size[2], 1, STRUCT_MOST.d)) {
         bad(`Its size is not one a structure can be (at most ${STRUCT_MOST.w} × ${STRUCT_MOST.h} × ${STRUCT_MOST.d}).`);
     }
+    if (size[0] * size[1] * size[2] > STRUCT_CELLS_MOST) bad(`It has more blocks than a structure can (${STRUCT_CELLS_MOST.toLocaleString()}).`);
     let offset = [1, 0, 1];
     if (o.offset !== undefined) {
         if (!Array.isArray(o.offset) || o.offset.length !== 3 || !o.offset.every(v => int(v, -STRUCT_REACH, STRUCT_REACH))) bad('Its offset is not one a post can reach.');

@@ -29,7 +29,7 @@
 import { CHUNK_SIZE, CHUNK_SIZE_Y, WORLD_MIN_Y, WORLD_MAX_Y, CHUNK_VOLUME } from '../engine/ChunkData.js';
 import { Simplex, hashSeed } from './noise.js';
 import { Geography, NO_WATER, LAPSE_START, LAPSE_RATE, COL_SHORE } from './Geography.js';
-import { BiomeSet, blockIdOf } from './Biomes.js';
+import { BiomeSet, blockIdOf, TINT_PAINTED } from './Biomes.js';
 import { CaveCarver } from './Caves.js';
 import { StructurePlacer } from './StructurePlacer.js';
 import { normaliseFlat } from '../engine/FlatWorld.js';
@@ -56,8 +56,10 @@ import { normaliseFlat } from '../engine/FlatWorld.js';
  * by the broad lie of the land, not by each hill), and fewer, gentler
  * mountains (Geography WIDE: ranges further apart, giant hills rather than
  * walls). Worlds of 6 keep theirs.
+ * 8: much deeper oceans (Geography CONTINENT_DEEP: the open sea 70–120 deep,
+ * 160 at its deepest, where it was 30–50). Worlds of 7 keep their seas.
  */
-export const WORLD_GEN = 7;
+export const WORLD_GEN = 8;
 
 // Small plants — grass, ferns, flowers, mushrooms — by the ground they grow
 // on: how much of that ground has one (`cover`), and which (`mix`, by
@@ -225,7 +227,7 @@ const GLACIER_T = -0.12;  // … and packed ice builds up under it below this
 const ICE_T   = 0.14;     // water freezes over below this
 const STEEP   = 1.25;     // rise per block above which soil gives way to the biome's rock
 const BAND_PERIOD = 96;   // blocks before a biome's bands repeat
-const FAR_WATER_ALPHA = 0.72;   // far terrain: water over its bed, as the chunk shader draws it
+const FAR_WATER_SURFACE = 0.875; // far terrain: the water's surface in its block (WATER_SURFACE, as the chunks draw standing water)
 
 /** Used when no geology.json is loaded (the old fallback gamepack). */
 const DEFAULT_GEOLOGY = {
@@ -292,6 +294,7 @@ export class TerrainGenerator {
         this.ids = {
             air: 0, water: id('WATER'), ice: id('ICE'), bedrock: id(G.bedrock),
             stone: id(G.stone), deep: id(G.deepStone.block), snow: id('SNOW'), packedIce: id('PACKED_ICE'),
+            grass: blockRegistry.getByName('GRASS')?.id ?? -1,
             // Where a river steps down: falling water, and a flow over it (none in a pack without them).
             fall: blockRegistry.getByName('WATER_FALL')?.id ?? 0, flow7: blockRegistry.getByName('WATER_7')?.id ?? 0,
         };
@@ -612,6 +615,27 @@ export class TerrainGenerator {
      */
     setFarPalette(palette) { this.farPalette = palette ?? null; }
 
+    /**
+     * The biomes' colours (Biomes.biomeTintTable: 12 floats a biome — grass,
+     * foliage, water, sky), so far terrain's grass, crowns and water take their
+     * country's colours as the chunks do (the chunk shader's tint map).
+     */
+    setBiomeTints(table) { this.farTints = table ?? null; }
+
+    /**
+     * out.r/g/b (a block's colour from far off: its texture's average) in biome
+     * `b`'s colour of kind `k` (0 grass, 1 foliage, 2 water): × that colour /
+     * the colour the kind is painted in — exactly the biome's colour for the
+     * block the kind is measured by, and its own shade of it for the rest, as
+     * the chunk shader's tinted() has it.
+     */
+    _tintFar(out, b, k) {
+        const T = this.farTints;
+        if (!T || b * 12 + 11 >= T.length) return;
+        const o = b * 12 + k * 3, P = k === 0 ? TINT_PAINTED.grass : k === 1 ? TINT_PAINTED.foliage : TINT_PAINTED.water;
+        out.r *= T[o] / P[0]; out.g *= T[o + 1] / P[1]; out.b *= T[o + 2] / P[2];
+    }
+
     _farRgb(id, out, k = 1) {
         const P = this.farPalette;
         let r, g, b;
@@ -622,11 +646,17 @@ export class TerrainGenerator {
 
     /**
      * One column as far terrain draws it, into `out`: `h`, the world Y of its
-     * surface (the water's where there is water), and with `wantColor` its
-     * colour `r, g, b` — the surface block the chunk would have (snow, rock,
-     * sand, patches…), water shaded by depth over its bed, ice, and forests as
-     * a raised canopy in their leaves' colour. Exactly the chunk's geography
-     * (Geography.column), so far terrain meets the chunks where they end.
+     * ground — under water, the bed — and `w`, the world Y of the water's
+     * surface over it (NaN where there is none, or it is frozen: then `h` is the
+     * ice's top); with `wantColor` its colour `r, g, b` — the surface block the
+     * chunk would have (snow, rock, sand, patches…; under water the bed's), ice,
+     * forests as a raised canopy in their leaves' colour — and the water's,
+     * `wr, wg, wb`, in its biome's colour. The water is drawn as a surface of
+     * its own, see-through, over the ground under it (FarTiles; the user,
+     * 2026-12-10: "LOD chunks should render the ground under water instead of
+     * stopping at the surface of water. Water should render transparent
+     * still"). Exactly the chunk's geography (Geography.column), so far terrain
+     * meets the chunks where they end.
      */
     farSample(x, z, wantColor, out, canopy = true) {
         const c = this.geo.column(x, z);
@@ -644,9 +674,9 @@ export class TerrainGenerator {
      * near enough to draw them as shapes (farFeatures, which reads the lattice
      * this leaves behind and so must be called before anything else here).
      */
-    farGrid(x0, z0, step, m, H, rgb, canopy = true) {
+    farGrid(x0, z0, step, m, H, rgb, canopy = true, W = null, wrgb = null) {
         const O = this.geo.region(x0, z0, m, step);
-        const s = this._farS ??= { h: 0, r: 0, g: 0, b: 0 };
+        const s = this._farS ??= { h: 0, w: NaN, r: 0, g: 0, b: 0, wr: 0, wg: 0, wb: 0 };
         for (let i = 0; i < m; i++) {
             for (let j = 0; j < m; j++) {
                 const o = i * m + j;
@@ -654,6 +684,7 @@ export class TerrainGenerator {
                                O.slope[o], O.temp[o], O.flags[o], true, s, canopy);
                 H[o] = s.h;
                 rgb[o * 3] = s.r; rgb[o * 3 + 1] = s.g; rgb[o * 3 + 2] = s.b;
+                if (W) { W[o] = s.w; wrgb[o * 3] = s.wr; wrgb[o * 3 + 1] = s.wg; wrgb[o * 3 + 2] = s.wb; }
             }
         }
         this._farLattice = { O, x0, z0, step, m };
@@ -700,7 +731,10 @@ export class TerrainGenerator {
 
     _farPoint(x, z, top, water, biome, slope, temp, flags, wantColor, out, canopy = true) {
         const wet = water !== NO_WATER;
-        out.h = (wet ? water : top) + 1;
+        // Open water is drawn over its bed; ice is the surface itself.
+        const open = wet && !this._freezes(x, z, top, water, temp);
+        out.h = (wet && !open ? water : top) + 1;
+        out.w = open ? water + FAR_WATER_SURFACE : NaN;
         if (!wantColor && !wet) {
             // The canopy raises the surface, colour or not, so neighbouring
             // tiles agree on the heights their normals are taken from.
@@ -712,20 +746,18 @@ export class TerrainGenerator {
         }
         if (!wantColor) return out;
         if (wet) {
-            if (this._freezes(x, z, top, water, temp)) { this._farRgb(this.ids.ice, out); return out; }
-            // The chunks draw water at 0.72 opacity over a bed the sky still
-            // lights however deep it is, so that is the mix here too.
-            const bed = this._cover(x, z, water, biome, slope, temp, flags);
-            this._farRgb(bed, out);
-            const br = out.r, bg = out.g, bb = out.b;
-            this._farRgb(this.ids.water, out);
-            out.r = br + (out.r - br) * FAR_WATER_ALPHA;
-            out.g = bg + (out.g - bg) * FAR_WATER_ALPHA;
-            out.b = bb + (out.b - bb) * FAR_WATER_ALPHA;
+            if (!open) { this._farRgb(this.ids.ice, out); return out; }
+            // The water, in its country's colour; the ground is its bed.
+            const wc = this._farWc ??= { r: 0, g: 0, b: 0 };
+            this._farRgb(this.ids.water, wc);
+            this._tintFar(wc, biome, 2);
+            out.wr = wc.r; out.wg = wc.g; out.wb = wc.b;
+            this._farRgb(this._cover(x, z, water, biome, slope, temp, flags), out);
             return out;
         }
         const id = this._cover(x, z, water, biome, slope, temp, flags);
         this._farRgb(id, out);
+        if (id === this.ids.grass) this._tintFar(out, biome, 0);
         const cp = this.placer.canopy[biome];
         if (canopy && cp.cover > 0.02 && !this._cv.steep && this.placer.soil.has(id)) {
             // Tree cover: the crowns' colour over the ground's, and the crowns'
@@ -738,6 +770,10 @@ export class TerrainGenerator {
                 out.r = r; out.g = g; out.b = b;
             }
             const f = cp.cover * 0.85;
+            const tg = this._tintG ??= { r: 0, g: 0, b: 0 };
+            tg.r = lr; tg.g = lg; tg.b = lb;
+            this._tintFar(tg, biome, 1);
+            lr = tg.r; lg = tg.g; lb = tg.b;
             out.r += (lr / w - out.r) * f; out.g += (lg / w - out.g) * f; out.b += (lb / w - out.b) * f;
             out.h += cp.height * cp.cover * 0.75;
         }

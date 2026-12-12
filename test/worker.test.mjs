@@ -349,6 +349,54 @@ for (const worldGen of [WORLD_GEN, 3, 2, undefined]) {
         }
         check(`${label}: a changed chunk's surface replaces the generated one, there only`, raised === 16 && others === 0,
               `${raised} points raised, ${others} others changed`);
+
+        // Water: the ground of a far tile is the bed under it, and the water a
+        // see-through sheet of its own over it at the chunks' water level —
+        // the top block of water and 7/8 of it. The map lays the water on the
+        // ground instead (mergeWater), as one surface at its level.
+        let sea = null;
+        for (let r = 0; r < 12000 && !sea; r += 96) for (let k = 0; k < 12 && !sea; k++) {
+            const x = Math.round(Math.cos(k * 0.5236) * r), z = Math.round(Math.sin(k * 0.5236) * r);
+            G.farSample(x, z, true, s, true);
+            if (s.w === s.w && s.w - s.h > 6) sea = { x, z };
+        }
+        check(`${label}: a sea is found for the far water`, !!sea);
+        if (sea) {
+            const cells = 24, m = cells + 1, t = tile(sea.x, sea.z, 1, cells);
+            const w = t.water, wv = w ? w.positions.length / 3 : 0;
+            check(`${label}: … a far tile in it has a water sheet`,
+                  !!w && wv === m * m && w.colors.length === wv * 4 && w.normals.length === wv * 4 &&
+                  w.indices.length > 0 && w.indices.every(i => i < wv) && w.positions.every(Number.isFinite) &&
+                  t.yMax >= Math.max(...w.indices.map(i => w.positions[i * 3 + 1])));
+            const cols = new Map();
+            const at = (wx, wy, wz) => {
+                const cx = wx >> 4, cz = wz >> 4, key = cx + ',' + cz;
+                if (!cols.has(key)) cols.set(key, G.generate(cx, cz));
+                return cols.get(key)[(wx & 15) + (wy - WORLD_MIN_Y) * CHUNK_SIZE + (wz & 15) * CHUNK_SIZE * CHUNK_SIZE_Y];
+            };
+            const water = new Set(reg.serialize().filter(d => d.flags & 2).map(d => d.id));   // LIQUID
+            let wet = 0, bed = 0, level = 0;
+            for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) {
+                const wx = sea.x + i, wz = sea.z + j;
+                let y = WORLD_MIN_Y + CHUNK_SIZE_Y - 1;
+                while (y > WORLD_MIN_Y && at(wx, y, wz) === 0) y--;
+                if (!water.has(at(wx, y, wz))) continue;
+                const top = y;
+                while (y > WORLD_MIN_Y && water.has(at(wx, y, wz))) y--;
+                wet++;
+                const v = i * m + j;
+                if (t.positions[v * 3 + 1] === y + 1) bed++;
+                if (w && Math.abs(w.positions[v * 3 + 1] - (top + 0.875)) < 1e-4) level++;
+            }
+            check(`${label}: … its ground is the bed and its water at the chunks' level`,
+                  wet > m * m / 2 && bed >= wet * 0.95 && level >= wet * 0.95,
+                  `${wet} wet columns: ${bed} on the bed, ${level} at the water's level`);
+            const map = send({ type: 'farTile', taskId: 6, x0: sea.x, z0: sea.z, step: 1, cells, mergeWater: true });
+            let flat = 0;
+            for (let v = 0; v < m * m; v++) if (w && map.positions[v * 3 + 1] === Math.floor(w.positions[v * 3 + 1]) + 1) flat++;
+            check(`${label}: … and the map's tile is the water's surface, with no sheet`, !map.water && flat >= wet * 0.95,
+                  `${flat} points at the water's level`);
+        }
     }
 }
 

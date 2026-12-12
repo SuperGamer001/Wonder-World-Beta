@@ -63,6 +63,15 @@
   },
   "structures": {},
   "weather": {
-    "precipitation": 1.1
+    "precipitation": 1.1,
+    "mist": 0.25,
+    "wind": 0.3
+  },
+  "tint": {
+    "water": [
+      0.42,
+      0.42,
+      0.3
+    ]
   }
 }

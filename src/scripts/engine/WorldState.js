@@ -20,6 +20,17 @@ export class WorldState {
         // could have touched (or everything, if it has fallen a lap behind).
         this.changeLog = new Int32Array(2 * 256);
         this.changeSeq = 0;
+        // The same, for the changes that can change a smooth shape: a block of
+        // one kind of `shapeKind` (SmoothShape.buildKindTable: open — air,
+        // water, a plant — a cube, or natural ground) becoming another kind,
+        // and chunks loading or unloading. Water coming and going changes no
+        // shape (water is open ground to the shapes, as air is), and in a
+        // smooth world it comes and goes every fifth of a second wherever it
+        // runs. Without a table every change counts.
+        this.shapeKind = null;
+        this.shapeVersion = 0;
+        this.shapeLog = new Int32Array(2 * 256);
+        this.shapeSeq = 0;
 
         // The last chunk getChunk() looked up (or its absence). Voxel reads come
         // in runs inside one chunk — collision, raycasts, smooth shapes, mob AI —
@@ -66,8 +77,18 @@ export class WorldState {
     /** The chunk map changed: bump the version and forget the cached lookup. */
     _changed(cx, cz) {
         this._note(cx, cz);
+        this._noteShape(cx, cz);
         this._lastCx = this._lastCz = NaN;
         this._lastChunk = undefined;
+    }
+
+    /** Record a change in chunk (cx, cz) that can change a smooth shape. */
+    _noteShape(cx, cz) {
+        const k = (this.shapeSeq % (this.shapeLog.length >> 1)) * 2;
+        this.shapeLog[k] = cx;
+        this.shapeLog[k + 1] = cz;
+        this.shapeSeq++;
+        this.shapeVersion++;
     }
 
     /** Record a change in chunk (cx, cz). */
@@ -105,14 +126,48 @@ export class WorldState {
         this.edited.add(key);
 
         this._note(cx, cz);
+        const chunk = this.getChunk(cx, cz);
+        const sk = this.shapeKind;
+        if (sk === null || !chunk || sk[chunk.getVoxel(lx, ly, lz)] !== sk[id]) this._noteShape(cx, cz);
         // Whoever else is in this world is told (world.js: Multiplayer).
         this.onSet?.(wx, wy, wz, id);
-        const chunk = this.getChunk(cx, cz);
         if (!chunk) return false;
         chunk.setVoxel(lx, ly, lz, id);
         // What reacts to a block changing where it can be seen to (world.js: water, fire).
         this.onEdit?.(wx, wy, wz, id);
         return true;
+    }
+
+    /**
+     * The water in the ground at (wx, wy, wz) — in a voxel of low ground, which
+     * is still that ground (ChunkData.wet) — or 0.
+     */
+    getWet(wx, wy, wz) {
+        const ly = wy - WORLD_MIN_Y;
+        if (ly < 0 || ly >= CHUNK_SIZE_Y) return 0;
+        const chunk = this.getChunk(wx >> CHUNK_SHIFT, wz >> CHUNK_SHIFT);
+        if (!chunk?.generated || chunk.wet === null) return 0;
+        return chunk.getWet(wx & CHUNK_MASK, ly, wz & CHUNK_MASK);
+    }
+
+    /**
+     * Put water `id` in the ground at (wx, wy, wz) (0: none). Not an edit:
+     * nobody is told and nothing is saved — every game's water works it out
+     * for itself (WaterSimulator), as it does the rest of the water.
+     */
+    setWet(wx, wy, wz, id) {
+        const ly = wy - WORLD_MIN_Y;
+        if (ly < 0 || ly >= CHUNK_SIZE_Y) return false;
+        const chunk = this.getChunk(wx >> CHUNK_SHIFT, wz >> CHUNK_SHIFT);
+        if (!chunk?.generated) return false;
+        chunk.setWet(wx & CHUNK_MASK, ly, wz & CHUNK_MASK, id);
+        return true;
+    }
+
+    /** The water at (wx, wy, wz): its block if that is liquid (by `isLiquid`), else what is in its ground, else 0. */
+    fluidAt(wx, wy, wz, isLiquid) {
+        const id = this.getBlock(wx, wy, wz);
+        return isLiquid(id) ? id : this.getWet(wx, wy, wz);
     }
 
     // ── Coordinate helpers ───────────────────────────────────────────────────────

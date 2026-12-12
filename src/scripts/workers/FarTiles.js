@@ -30,7 +30,15 @@
  *     or unloaded — replaces the generated one, trees and all.
  *
  * Nothing under the surface is here at all: no caves, no overhangs. A column
- * is its top.
+ * is its top — and, under open water, its bed: the water is a surface of its
+ * own (`water` in the reply), flat at the water's level and drawn see-through
+ * over the ground under it, as the chunks draw water (the user, 2026-12-10:
+ * "LOD chunks should render the ground under water instead of stopping at the
+ * surface of water. Water should render transparent still"). A cell has water
+ * where any of its corners does; a dry corner of it takes the level of the
+ * wettest corner beside it, so the water meets the shore where the ground
+ * rises through it. For the map (`mergeWater`) the water is laid on the
+ * ground as before, at its level, its colour over the bed's at FAR_WATER_ALPHA.
  *
  * Normals come from one sample beyond each edge, so neighbouring tiles of the
  * same step shade their shared edge identically. A tile next to a coarser one
@@ -57,8 +65,12 @@ const GROW = { 4: [1, 1.3], 8: [1.3, 1.8] };
 /** Height stored for a column with nothing in it (FarEdits, world.js). */
 export const EDIT_EMPTY = -32768;
 
-const _s = { h: 0, r: 0, g: 0, b: 0 };
+/** The water over its bed, where it is laid on the ground (the map): as the chunk shader draws it. */
+export const FAR_WATER_ALPHA = 0.72;
+
+const _s = { h: 0, w: NaN, r: 0, g: 0, b: 0, wr: 0, wg: 0, wb: 0 };
 let _H = null, _rgb = null;     // lattice scratch, reused across tiles of one size
+let _W = null, _wrgb = null;    // … the water's level (NaN for none) and colour
 
 /**
  * Heights over the (n+2)² lattice around a tile (one point beyond each edge),
@@ -66,21 +78,94 @@ let _H = null, _rgb = null;     // lattice scratch, reused across tiles of one s
  * sample by sample.
  */
 function sampleLattice(gen, x0, z0, step, m, canopy) {
-    if (!_H || _H.length !== m * m) { _H = new Float32Array(m * m); _rgb = new Float32Array(m * m * 3); }
+    if (!_H || _H.length !== m * m) {
+        _H = new Float32Array(m * m); _rgb = new Float32Array(m * m * 3);
+        _W = new Float32Array(m * m); _wrgb = new Float32Array(m * m * 3);
+    }
+    _W.fill(NaN);
     if (gen.farGrid) {
-        gen.farGrid(x0 - step, z0 - step, step, m, _H, _rgb, canopy);
+        gen.farGrid(x0 - step, z0 - step, step, m, _H, _rgb, canopy, _W, _wrgb);
         return;
     }
+    // (The old generators' farSample says nothing of the water apart: it is the surface, coloured over its bed.)
     const n = m - 2;
     for (let i = 0; i < m; i++) {
         for (let j = 0; j < m; j++) {
             const inner = i >= 1 && i <= n && j >= 1 && j <= n;
+            _s.w = NaN;
             gen.farSample(x0 + (i - 1) * step, z0 + (j - 1) * step, inner, _s);
             const o = i * m + j;
             _H[o] = _s.h;
-            if (inner) { _rgb[o * 3] = _s.r; _rgb[o * 3 + 1] = _s.g; _rgb[o * 3 + 2] = _s.b; }
+            _W[o] = _s.w ?? NaN;
+            if (inner) {
+                _rgb[o * 3] = _s.r; _rgb[o * 3 + 1] = _s.g; _rgb[o * 3 + 2] = _s.b;
+                _wrgb[o * 3] = _s.wr; _wrgb[o * 3 + 1] = _s.wg; _wrgb[o * 3 + 2] = _s.wb;
+            }
         }
     }
+}
+
+/** The water laid on the ground (the map): its level for the height, its colour over the bed's. */
+function mergeWater(m) {
+    for (let o = 0; o < m * m; o++) {
+        if (!(_W[o] === _W[o])) continue;
+        _H[o] = Math.floor(_W[o]) + 1;
+        for (let c = 0; c < 3; c++) _rgb[o * 3 + c] += (_wrgb[o * 3 + c] - _rgb[o * 3 + c]) * FAR_WATER_ALPHA;
+        _W[o] = NaN;
+    }
+}
+
+/**
+ * The water's surface over the tile's (n × n) vertices: { positions, colors,
+ * normals, indices } in the ground's layout (normals straight up, each its own
+ * foot), or null where the tile has none. A vertex's level is its own water's,
+ * or for a dry one the highest of the wet ones beside it; a cell is drawn
+ * where any corner is wet.
+ */
+function buildWater(n, m, step, bounds) {
+    const level = new Float32Array(n * n).fill(NaN), from = new Int32Array(n * n).fill(-1);
+    let any = false;
+    for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+            const s = (i + 1) * m + (j + 1), v = i * n + j;
+            if (_W[s] === _W[s]) { level[v] = _W[s]; from[v] = s; any = true; continue; }
+            for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+                const t = s + di * m + dj, w = _W[t];
+                if (w === w && !(w <= level[v])) { level[v] = w; from[v] = t; }
+            }
+        }
+    }
+    if (!any) return null;
+    let cells = 0;
+    const wet = (v) => { const s = from[v]; return s >= 0 && _W[s] === _W[s] && s === ((((v / n) | 0) + 1) * m + (v % n) + 1); };
+    const drawn = new Uint8Array((n - 1) * (n - 1));
+    for (let i = 0; i < n - 1; i++) for (let j = 0; j < n - 1; j++) {
+        const a = i * n + j;
+        if (wet(a) || wet(a + 1) || wet(a + n) || wet(a + n + 1)) { drawn[i * (n - 1) + j] = 1; cells++; }
+    }
+    if (!cells) return null;
+    const positions = new Float32Array(n * n * 3), colors = new Uint8Array(n * n * 4), normals = new Int8Array(n * n * 4);
+    const byte = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+    for (let v = 0; v < n * n; v++) {
+        const i = (v / n) | 0, j = v % n, s = from[v];
+        positions[v * 3] = i * step; positions[v * 3 + 1] = level[v] === level[v] ? level[v] : 0; positions[v * 3 + 2] = j * step;
+        if (s >= 0) {
+            colors[v * 4] = byte(_wrgb[s * 3]); colors[v * 4 + 1] = byte(_wrgb[s * 3 + 1]); colors[v * 4 + 2] = byte(_wrgb[s * 3 + 2]);
+            if (level[v] < bounds.yMin) bounds.yMin = level[v];
+            if (level[v] > bounds.yMax) bounds.yMax = level[v];
+        }
+        colors[v * 4 + 3] = 128;
+        normals[v * 4 + 1] = 127;
+    }
+    const indices = new Uint16Array(cells * 6);
+    let p = 0;
+    for (let i = 0; i < n - 1; i++) for (let j = 0; j < n - 1; j++) {
+        if (!drawn[i * (n - 1) + j]) continue;
+        const a = i * n + j, b = a + 1, c = a + n + 1, d = a + n;
+        indices[p++] = a; indices[p++] = b; indices[p++] = c;
+        indices[p++] = a; indices[p++] = c; indices[p++] = d;
+    }
+    return { positions, colors, normals, indices };
 }
 
 /**
@@ -101,6 +186,7 @@ function applyEdits(gen, edits, gx0, gz0, step, m) {
                 if (h === EDIT_EMPTY) continue;
                 const o = i * m + j;
                 _H[o] = h + 1;
+                _W[o] = NaN;            // what was built is the surface, whatever it is
                 gen.farColor(e.ids[k], _s);
                 _rgb[o * 3] = _s.r; _rgb[o * 3 + 1] = _s.g; _rgb[o * 3 + 2] = _s.b;
             }
@@ -148,12 +234,15 @@ const foot8 = (d) => Math.max(-127, Math.min(127, Math.round(d * 16)));
  *              optionally farGrid / farFeatures / farColor (the current one)
  * @param edits changed chunks' surfaces, see applyEdits — those overlapping
  *              the tile and the ring of samples round it
+ * @param opts  { mergeWater }: lay the water on the ground (the map) instead of
+ *              making a surface of it
  * @returns { positions: Float32Array (x, y, z relative to the tile corner),
  *            colors: Uint8Array (rgb, and the foot's z offset),
  *            normals: Int8Array (xyz, and the foot's x offset),
- *            indices: Uint16Array or Uint32Array, yMin, yMax, features }
+ *            indices: Uint16Array or Uint32Array, yMin, yMax, features,
+ *            water: { positions, colors, normals, indices } (the same layout) or null }
  */
-export function buildFarTile(gen, x0, z0, step, cells = FAR_CELLS, edits = null) {
+export function buildFarTile(gen, x0, z0, step, cells = FAR_CELLS, edits = null, opts = null) {
     const n = cells + 1;            // vertices per side
     const m = n + 2;                // samples per side, with a ring for normals
     const shapes = !!gen.farFeatures && FEATURE_STEPS.includes(step);
@@ -192,6 +281,7 @@ export function buildFarTile(gen, x0, z0, step, cells = FAR_CELLS, edits = null)
         }, 1, skip);
     }
     if (edits?.length && gen.farColor) applyEdits(gen, edits, x0 - step, z0 - step, step, m);
+    if (opts?.mergeWater) mergeWater(m);
 
     const H = _H, rgb = _rgb;
     const nBoxes = boxes.length / 14;
@@ -300,5 +390,7 @@ export function buildFarTile(gen, x0, z0, step, cells = FAR_CELLS, edits = null)
         if (y1 > yMax) yMax = y1;
     }
 
-    return { positions, colors, normals, indices, yMin, yMax, features: nBoxes };
+    const bounds = { yMin, yMax };
+    const water = opts?.mergeWater ? null : buildWater(n, m, step, bounds);
+    return { positions, colors, normals, indices, yMin: bounds.yMin, yMax: bounds.yMax, features: nBoxes, water };
 }

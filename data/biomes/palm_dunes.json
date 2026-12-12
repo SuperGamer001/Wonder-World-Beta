@@ -61,6 +61,20 @@
     }
   },
   "weather": {
-    "precipitation": 1.2
+    "precipitation": 1.2,
+    "haze": 0.2,
+    "wind": 0.3
+  },
+  "tint": {
+    "grass": [
+      0.42,
+      0.6,
+      0.22
+    ],
+    "water": [
+      0.12,
+      0.72,
+      0.7
+    ]
   }
 }

@@ -71,6 +71,26 @@
   },
   "weather": {
     "precipitation": 1.3,
-    "misty": 1
+    "misty": 1,
+    "mist": 0.45,
+    "cloud": 0.3,
+    "wind": 0.2
+  },
+  "tint": {
+    "grass": [
+      0.4,
+      0.46,
+      0.26
+    ],
+    "foliage": [
+      0.16,
+      0.28,
+      0.18
+    ],
+    "water": [
+      0.4,
+      0.28,
+      0.16
+    ]
   }
 }

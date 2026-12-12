@@ -54,6 +54,15 @@
     }
   },
   "weather": {
-    "precipitation": 1
+    "precipitation": 1,
+    "haze": 0.12,
+    "wind": 0.6
+  },
+  "tint": {
+    "water": [
+      0.1,
+      0.32,
+      0.5
+    ]
   }
 }

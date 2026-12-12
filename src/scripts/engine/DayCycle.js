@@ -5,8 +5,9 @@
  *
  * No Three.js and no DOM — tests import this directly.
  *
- * Time is a fraction of a day, `time` in [0, 1), plus a day counter for the
- * moon's phase. Hour 6 is sunrise (the sun on the eastern, +X, horizon), 12 is
+ * Time is a fraction of a day, `time` in [0, 1), plus a day counter — the
+ * world's Days Played (midnights passed since it began; /time add moves it
+ * either way, below zero too) — which the moon's phase goes by. Hour 6 is sunrise (the sun on the eastern, +X, horizon), 12 is
  * noon and 18 is sunset. The sun's path is tilted toward +Z so that at noon it
  * sits close to Sun.js's SUN_DIR — the direction the game was lit from before
  * the sun moved — which keeps midday looking exactly like the fixed-sun game did.
@@ -154,6 +155,20 @@ export class DayCycle {
         this.time = h / 24;
     }
 
+    /**
+     * Move the clock by `h` hours, either way (/time add): past midnight the
+     * days played go up, back past it they come down — below zero too (the
+     * user, 2026-12-08: "If I add or subtract 24+ hours from the world, the
+     * days played counter will be affected (negative days are allowed)").
+     */
+    addHours(h) {
+        if (!Number.isFinite(h)) return;
+        const t = this.time + h / 24, whole = Math.floor(t);
+        this.time = t - whole;
+        if (this.time >= 1) this.time = 0;
+        this.day += whole;
+    }
+
     /** Advance the clock by `dt` real seconds (no-op while the cycle is off). */
     advance(dt) {
         if (!this.running || !(dt > 0)) return;
@@ -170,7 +185,7 @@ export class DayCycle {
     fromJSON(o) {
         if (!o) return;
         if (Number.isFinite(o.time)) { const t = o.time % 1; this.time = t < 0 ? t + 1 : t; }
-        if (Number.isFinite(o.day))  this.day  = Math.max(0, Math.floor(o.day));
+        if (Number.isFinite(o.day))  this.day  = Math.floor(o.day);
     }
 
     /** Fill `out` (a newSkyState()) for the current time. */

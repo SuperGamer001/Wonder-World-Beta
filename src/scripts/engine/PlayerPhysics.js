@@ -498,7 +498,7 @@ export class PlayerPhysics {
         let fallDamage = 0;
         // (Nor from one that ends in water, however thin: a flow too shallow to swim in still breaks a fall.)
         if (!isCreative && this.onGround && !prevOnGround && !this.inWater &&
-            !this.reg.isLiquid(this.world.getBlock(Math.floor(pos.x), Math.floor(pos.y + 0.05), Math.floor(pos.z)))) {
+            !this.reg.isLiquid(this._fluid(Math.floor(pos.x), Math.floor(pos.y + 0.05), Math.floor(pos.z)))) {
             if (this._prevFallVel < FALL_DAMAGE_THRESHOLD) {
                 const excess = Math.abs(this._prevFallVel - FALL_DAMAGE_THRESHOLD);
                 fallDamage   = excess * FALL_DAMAGE_FACTOR * 10;
@@ -664,9 +664,9 @@ export class PlayerPhysics {
     _waterSurface(pos) {
         const bx = Math.floor(pos.x), bz = Math.floor(pos.z), reg = this.reg;
         let by = Math.floor(pos.y + 0.5);
-        if (!reg.isLiquid(this.world.getBlock(bx, by, bz))) return NaN;
+        if (!reg.isLiquid(this._fluid(bx, by, bz))) return NaN;
         for (let k = 0; k < SURFACE_LOOK; k++) {
-            if (!reg.isLiquid(this.world.getBlock(bx, by + 1, bz))) return by + (reg.fluidHeight?.(this.world.getBlock(bx, by, bz)) ?? 1);
+            if (!reg.isLiquid(this._fluid(bx, by + 1, bz))) return by + (reg.fluidHeight?.(this._fluid(bx, by, bz)) ?? 1);
             by++;
         }
         return NaN;
@@ -738,10 +738,17 @@ export class PlayerPhysics {
     /** Is the point in water — under the surface of the block of it there, which a thin flow does not fill? */
     _isLiquidAt(x, y, z) {
         const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
-        const id = this.world.getBlock(bx, by, bz);
+        const id = this._fluid(bx, by, bz);
         if (!this.reg.isLiquid(id)) return false;
         const h = this.reg.fluidHeight?.(id) ?? 1;
-        return h >= 1 || y - by < h || this.reg.isLiquid(this.world.getBlock(bx, by + 1, bz));
+        return h >= 1 || y - by < h || this.reg.isLiquid(this._fluid(bx, by + 1, bz));
+    }
+
+    /** The water at a block: the block, if it is water; else the water in low ground there (smooth worlds, WaterSimulator), or 0. */
+    _fluid(bx, by, bz) {
+        const id = this.world.getBlock(bx, by, bz);
+        if (this.reg.isLiquid(id) || !this.world.getWet) return id;
+        return this.world.getWet(bx, by, bz) || id;
     }
 
     /** Is the player on a ladder: a block that is climbed at their feet or their middle? */

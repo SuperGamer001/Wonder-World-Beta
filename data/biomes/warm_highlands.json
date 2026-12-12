@@ -69,7 +69,9 @@
     ]
   },
   "weather": {
-    "precipitation": 0.7
+    "precipitation": 0.7,
+    "haze": 0.15,
+    "cloud": -0.15
   },
   "structures": {
     "acacia_tree": {
@@ -81,5 +83,17 @@
     "boulder": {
       "frequency": 0.0005
     }
+  },
+  "tint": {
+    "grass": [
+      0.6,
+      0.58,
+      0.26
+    ],
+    "foliage": [
+      0.36,
+      0.42,
+      0.14
+    ]
   }
 }

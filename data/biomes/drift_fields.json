@@ -44,5 +44,15 @@
     "bog_spruce": {
       "frequency": 0.001
     }
+  },
+  "tint": {
+    "grass": [
+      0.54,
+      0.62,
+      0.58
+    ]
+  },
+  "weather": {
+    "wind": 0.5
   }
 }

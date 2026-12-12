@@ -8,6 +8,7 @@ import {
 import { CloudField, CLOUD_PERIOD_A, CLOUD_MIX_A, THICK_GAIN, COVER_SOFT } from '../src/scripts/engine/CloudField.js';
 import {
     WeatherSystem, WEATHER, WEATHER_IDS, COVER, PRECIP, SNOW, FREEZING, LIGHTNING, FOG,
+    HAZE, DUST, ASH, WIND, TINT,
 } from '../src/scripts/engine/Weather.js';
 import { Climate, newClimate } from '../src/scripts/engine/Climate.js';
 import { SUN_DIR } from '../src/scripts/engine/Sun.js';
@@ -386,6 +387,87 @@ function simulate(climate, seconds, seed = 1, field = null) {
     check('current worlds: round the player the climate changes gradually at the edge of a biome', edges > 3 && jumpNear < 0.3 * jumpAt && jumpNear < 0.2,
         `${edges} edges crossed; precipitation's biggest step at one: ${jumpAt.toFixed(2)} under the player, ${jumpNear.toFixed(3)} round them`);
     check('… the biomes round about share it out, and the one underfoot is the one there', sums);
+}
+
+// ── The weather follows the climate continuously ───────────────────────────
+// (the user, 2026-12-08: "smoothly transition according to the biome as you
+// travel"). The target the weather eases toward changes by a little for a little
+// change of climate, across the lines where rain turns to snow, sleet, or dry
+// cloud — and still arrives at the cold, icy or dry form well past them.
+{
+    const W = new WeatherSystem(3);
+    W.set('heavy_rain'); W.set('dynamic');
+    const clim = (temp, precipitation) => ({ ...newClimate(), temp, precipitation });
+    const T = new Float64Array(W.T.length);
+    let worstSnow = 0, worstPrecip = 0, worstCover = 0, prev = null;
+    for (let i = 0; i <= 400; i++) {
+        const t = 0.45 - 0.4 * i / 400;                    // from mild to deep cold
+        W._blendTarget('heavy_rain', clim(t, 1), T);
+        if (prev) { worstSnow = Math.max(worstSnow, Math.abs(T[SNOW] - prev[SNOW])); }
+        prev = Float64Array.from(T);
+    }
+    const coldEnd = Float64Array.from(prev);
+    prev = null;
+    for (let i = 0; i <= 400; i++) {
+        const p = 0.9 - 0.8 * i / 400;                     // from wet country to desert
+        W._blendTarget('heavy_rain', clim(0.6, p), T);
+        if (prev) {
+            worstPrecip = Math.max(worstPrecip, Math.abs(T[PRECIP] - prev[PRECIP]));
+            worstCover = Math.max(worstCover, Math.abs(T[COVER] - prev[COVER]));
+        }
+        prev = Float64Array.from(T);
+    }
+    check('the weather turns to snow by degrees as the climate cools', worstSnow < 0.03, `biggest step ${worstSnow.toFixed(3)} for 0.001 of temperature`);
+    check('… and is snow in the cold', coldEnd[SNOW] > 0.99 && coldEnd[PRECIP] > 0.5, `snow ${coldEnd[SNOW].toFixed(2)}`);
+    check('rain thins out by degrees into a desert', worstPrecip < 0.02 && worstCover < 0.02, `precip ${worstPrecip.toFixed(3)}, cover ${worstCover.toFixed(3)}`);
+    check('… and none falls in the desert', prev[PRECIP] < 0.01, `${prev[PRECIP]}`);
+    // A weather chosen by hand is as chosen, whatever the land.
+    W.set('snow');
+    W.update(1, { hours: 12, climate: clim(0.9, 0.1) });
+    check('a weather chosen by hand is as chosen, in a desert too', W.local === 'snow' && W.T[SNOW] === 1 && W.T[PRECIP] > 0.4);
+}
+
+// ── The air of a country ─────────────────────────────────────────────────────
+// A biome's `weather` may say how its air is (mist, haze, dust, ash, cloud,
+// wind), laid over whatever the weather is; the climate round the player
+// blends it, so it changes by degrees across a border. Not over a weather
+// chosen by hand.
+{
+    const W = new WeatherSystem(5);
+    W.set('clear'); W.set('dynamic');
+    const T = new Float64Array(W.T.length), B = new Float64Array(W.T.length);
+    const clim = (affinity, extra = {}) => ({ ...newClimate(), temp: 0.6, humidity: 0.5, precipitation: 1, affinity, ...extra });
+    const air = (affinity, hours = 9, extra, id = 'clear') => {
+        const c = clim(affinity, extra);
+        W._blendTarget(id, c, T); W._air(c, hours, T);
+        return Float64Array.from(T);
+    };
+    W._blendTarget('clear', clim({}), B);
+    const plain = air({});
+    check('a country with nothing to say leaves the weather as it is', plain.every((v, i) => Math.abs(v - B[i]) < 1e-12));
+    const misty = air({ mist: 0.85 }), noon = air({ mist: 0.85 }, 13);
+    check('misty country is hazier, less so at midday', misty[HAZE] > plain[HAZE] + 0.005 && noon[HAZE] < misty[HAZE] && noon[HAZE] > plain[HAZE],
+          `haze ${plain[HAZE].toFixed(4)} → ${misty[HAZE].toFixed(4)}, at noon ${noon[HAZE].toFixed(4)}`);
+    const jungle = air({}, 9, { temp: 0.95, humidity: 0.95 });
+    check('hot, wet country has a haze of its own', jungle[HAZE] > plain[HAZE]);
+    const cloudy = air({}, 9, {}, 'cloudy'), desert = air({ cloud: -0.6, dust: 0.12 }, 9, {}, 'cloudy');
+    check("a desert's sky is clearer and its air a little dusty", desert[COVER] < cloudy[COVER] * 0.7 && desert[DUST] > 0 && desert[TINT] > 0,
+          `cover ${cloudy[COVER].toFixed(2)} → ${desert[COVER].toFixed(2)}, dust ${desert[DUST].toFixed(3)}`);
+    const ash = air({ ash: 0.45, cloud: 0.3 });
+    check('volcanic country has ash in the air and more cloud', ash[ASH] > 0 && ash[COVER] > plain[COVER]);
+    const windy = air({ wind: 0.5 }), still = air({ wind: -0.4 });
+    check('the wind blows harder on the coast, softer in the jungle', windy[WIND] > plain[WIND] && still[WIND] < plain[WIND]);
+    // By degrees: a country blended half and half is half way.
+    let worst = 0, prev = null;
+    for (let i = 0; i <= 200; i++) {
+        const t = air({ mist: 0.85 * i / 200, cloud: 0.55 * i / 200, wind: -0.2 * i / 200 });
+        if (prev) worst = Math.max(worst, Math.abs(t[HAZE] - prev[HAZE]) * 100, Math.abs(t[COVER] - prev[COVER]), Math.abs(t[WIND] - prev[WIND]));
+        prev = t;
+    }
+    check('… and it changes by degrees as the country does', worst < 0.02, `biggest step ${worst.toFixed(4)}`);
+    W.set('clear');
+    W.update(1, { hours: 9, climate: clim({ mist: 1, dust: 1, cloud: 1 }) });
+    check('a weather chosen by hand is not changed by the country', W.T[HAZE] === WEATHER.clear.target[HAZE] && W.T[DUST] === 0);
 }
 
 if (failures) {

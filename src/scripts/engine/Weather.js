@@ -177,6 +177,41 @@ const DRY_MAP = {
 export const COLD_TEMP     = 0.20;   // below: snow
 export const MARGINAL_TEMP = 0.27;   // below: sleet / freezing rain
 export const DRY_PRECIP    = 0.40;   // biome precipitation below which rain dries up
+// How far either side of each line the weather changes over, as the climate
+// round the player crosses it (the user, 2026-12-08: "The game's atmosphere
+// and affects on weather needs to smoothly transition according to the biome
+// as you travel"). The target the weather eases toward is a blend of the
+// generic type and its colder, drier or icier form, by how far past each line
+// the climate is — not one or the other — so walking from a wet wood into a
+// desert thins the rain out and leaves dry cloud, and climbing into the cold
+// turns rain to sleet and then to snow, a little at a time.
+export const COLD_BAND     = 0.05;
+export const MARGINAL_BAND = 0.04;
+export const DRY_BAND      = 0.12;
+
+const smooth01 = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+
+// ── The air of a country ─────────────────────────────────────────────────────
+// The user, 2026-12-10, asking again that "the game's atmosphere and affects
+// on weather needs to smoothly transition according to the biome as you
+// travel". Whatever the weather, every country has an air of its own, laid
+// over the weather's target (_air): a jungle's humid haze and heavier sky, a
+// cloud forest's standing mist, the heat haze and fine dust of a desert and a
+// clearer sky over it, the ash in the air of volcanic fields, the wind of
+// the coasts, the steppe and the peaks. A biome says it in its "weather" —
+//   mist   0–1  a mist that stands in the air (1: about AIR_MIST_VIS blocks' visibility); thinner at midday
+//   haze   0–1  a haze (1: about AIR_HAZE_VIS blocks)
+//   dust, ash  0–1  of it in the air (as much as the Dusty and Ashy weathers have, at 1)
+//   cloud  −1–1  the sky clearer (−) or cloudier (+) than the weather has it
+//   wind   −1–2  the wind that much weaker or stronger
+// — and Climate.near blends them by how much of each biome is round the
+// player, eased (Atmosphere: CLIMATE_EASE), so the air changes as gradually
+// as the country does. A hot, wet climate brings a humid haze of its own even
+// where its biome says nothing. A weather chosen by hand is shown as chosen,
+// with none of this.
+export const AIR_MIST_VIS = 220;
+export const AIR_HAZE_VIS = 600;
+const AIR_MIDDAY_THIN = 0.45;       // how much thinner a mist is at midday (it lifts as the day warms)
 
 /** Deterministic PRNG (mulberry32), so a seeded WeatherSystem is reproducible. */
 function rng(seed) {
@@ -283,7 +318,67 @@ export class WeatherSystem {
         return Object.keys(w)[0];
     }
 
-    /** The generic type as it is at this climate. */
+    /**
+     * The target for generic type `id` at this climate, blended across the
+     * lines where it turns to snow, sleet or freezing rain, or dries up
+     * (`*_BAND` either side of each): continuous in the climate, so as the
+     * climate round the player eases from one country to the next, so does the
+     * weather. Precipitation is scaled by how wet the country is.
+     */
+    _blendTarget(id, climate, T) {
+        const base = WEATHER[id === 'supercell' && this.tornado > 0 ? 'tornado' : id].target;
+        T.set(base);
+        const temp = climate.temp, wet = climate.precipitation;
+        // Icy at the margin (sleet or freezing rain, by this weather's roll), only for rain.
+        const icyId = (id === 'rain' || id === 'heavy_rain' || id === 'rain_lightning') ? (this.roll < 0.5 ? 'sleet' : 'freezing_rain') : null;
+        const icy = icyId ? smooth01(MARGINAL_TEMP + MARGINAL_BAND, MARGINAL_TEMP - MARGINAL_BAND, temp) : 0;
+        if (icy > 0) mixInto(T, WEATHER[icyId].target, icy);
+        // Dry: the dry form, as far below the line as the country is (not where it is cold: snow wins there).
+        const dryId = DRY_MAP[id];
+        const cold = COLD_MAP[id] ? smooth01(COLD_TEMP + COLD_BAND, COLD_TEMP - COLD_BAND, temp) : 0;
+        const dry = dryId ? smooth01(DRY_PRECIP + DRY_BAND, DRY_PRECIP - DRY_BAND, wet) * (1 - cold) : 0;
+        if (dry > 0) mixInto(T, WEATHER[dryId].target, dry);
+        if (cold > 0) {
+            mixInto(T, WEATHER[COLD_MAP[id]].target, cold);
+            // Thundersnow: a thunderstorm that turned to snow keeps some lightning.
+            T[LIGHTNING] = Math.max(T[LIGHTNING], base[LIGHTNING] * 0.3 * cold + T[LIGHTNING] * (1 - cold));
+        }
+        T[PRECIP] *= Math.min(1, Math.max(0, wet));
+        return T;
+    }
+
+    /** The air of the country round the player (see *The air of a country*), laid over target T. */
+    _air(climate, hours, T) {
+        const a = climate.affinity ?? {};
+        const num = (v) => (Number.isFinite(v) ? v : 0);
+        // A humid haze where it is hot and wet, whatever the biome says.
+        const humid = 0.35 * smooth01(0.62, 0.9, num(climate.humidity)) * smooth01(0.55, 0.85, num(climate.temp));
+        const midday = Math.exp(-(((hours - 13) / 3.5) ** 2));
+        const mist = Math.max(0, num(a.mist)) * (1 - AIR_MIDDAY_THIN * midday);
+        const haze = Math.max(0, num(a.haze)) + humid;
+        T[HAZE] += mist * 3 / AIR_MIST_VIS + haze * 3 / AIR_HAZE_VIS;
+        // Dust and ash in the air, and the light they tint.
+        const dust = Math.max(0, num(a.dust)) * WEATHER.dusty.target[DUST], ash = Math.max(0, num(a.ash)) * WEATHER.ashy.target[ASH];
+        if (dust > T[DUST]) T[DUST] = dust;
+        if (ash > T[ASH]) T[ASH] = ash;
+        const tint = 0.7 * Math.max(dust, ash);
+        if (tint > T[TINT]) {
+            const k = tint > 0 ? (T[TINT] > 0 ? T[TINT] / tint : 0) : 0;   // what of the weather's own tint is kept
+            const sd = dust / Math.max(1e-6, dust + ash);
+            for (let c = 0; c < 3; c++) {
+                const air = DUST_TINT[c] * sd + ASH_TINT[c] * (1 - sd);
+                T[TINT_R + c] = T[TINT_R + c] * k + air * (1 - k);
+            }
+            T[TINT] = tint;
+        }
+        // A clearer or cloudier sky: toward clear, or toward overcast, by so much of the way.
+        const cloud = Math.max(-1, Math.min(1, num(a.cloud)));
+        if (cloud > 0) T[COVER] += (Math.max(T[COVER], 1) - T[COVER]) * 0.45 * cloud;
+        else if (cloud < 0) T[COVER] *= 1 + 0.75 * cloud;
+        T[WIND] *= Math.max(0.2, 1 + Math.max(-1, Math.min(2, num(a.wind))));
+    }
+
+    /** The generic type as it is at this climate (the one whose look is most of it: its name). */
     localise(id, climate) {
         if (this.forced || !climate) return id;
         if (climate.temp < COLD_TEMP) return COLD_MAP[id] ?? id;
@@ -330,14 +425,8 @@ export class WeatherSystem {
 
         this.local = this.localise(this.current, ctx.climate);
         const T = this.T;
-        T.set(WEATHER[this.local].target);
-        if (!this.forced && ctx.climate) {
-            T[PRECIP] *= Math.min(1, Math.max(0, ctx.climate.precipitation));
-            // Thundersnow: a thunderstorm that turned to snow keeps some lightning.
-            if (this.local !== this.current && ctx.climate.temp < COLD_TEMP) {
-                T[LIGHTNING] = Math.max(T[LIGHTNING], WEATHER[this.current].target[LIGHTNING] * 0.3);
-            }
-        }
+        if (this.forced || !ctx.climate) T.set(WEATHER[this.local].target);
+        else { this._blendTarget(this.current, ctx.climate, T); this._air(ctx.climate, hours, T); }
 
         // Ease every parameter toward its target.
         const fast = this._fast > 0;
@@ -429,6 +518,11 @@ export class WeatherSystem {
         if (Array.isArray(o.P) && o.P.length === NP && o.P.every(Number.isFinite)) this.P.set(o.P);
         this.local = this.current;
     }
+}
+
+/** `T` toward `to` by `k` (0 … 1), every parameter. */
+function mixInto(T, to, k) {
+    for (let i = 0; i < NP; i++) T[i] += (to[i] - T[i]) * k;
 }
 
 /** Snow/rain/pellet shares of the current precipitation (sums to 1). */

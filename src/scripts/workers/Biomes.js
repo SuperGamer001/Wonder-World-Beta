@@ -53,7 +53,7 @@ const FALLBACK = {
     JUNGLE_LOG: 'WOOD', ACACIA_LOG: 'WOOD', DARK_OAK_LOG: 'WOOD', WILLOW_LOG: 'WOOD', CHERRY_LOG: 'BIRCH_LOG',
     DARK_OAK_LEAVES: 'LEAVES', WILLOW_LEAVES: 'LEAVES', CHERRY_LEAVES: 'BIRCH_LEAVES',
     SALT: 'WHITE_TERRACOTTA', SCORIA: 'ANDESITE', VOLCANIC_ASH: 'GRAVEL',
-    OLIVE_LEAVES: 'ACACIA_LEAVES', AUTUMN_RED_LEAVES: 'LEAVES', AUTUMN_GOLD_LEAVES: 'BIRCH_LEAVES', FERN_FRONDS: 'JUNGLE_LEAVES',
+    OLIVE_LEAVES: 'ACACIA_LEAVES', FERN_FRONDS: 'JUNGLE_LEAVES',
     // worldGen 5's.
     PEAT: 'MUD', LOESS: 'SAND', CHALK: 'DIORITE', BLACK_SAND: 'GRAVEL', SHELL_SAND: 'SAND', RED_EARTH: 'RED_SAND',
     TRAVERTINE: 'LIMESTONE', SULFUR_CRUST: 'YELLOW_TERRACOTTA', SILT: 'MUD', LICHEN_STONE: 'STONE', PALM_FRONDS: 'JUNGLE_LEAVES',
@@ -143,6 +143,123 @@ function inferCategory(b) {
     if (n.includes('RIVER')) return 'river';
     if (n.includes('BEACH') || n.includes('SHORE')) return 'beach';
     return 'land';
+}
+
+// ── Colours by biome ─────────────────────────────────────────────────────────
+// The user, 2026-12-08: "Grass, Water, Leaves, and Sky should all have color
+// modifications according to biomes … grass, water, and leaves should
+// naturally blend several blocks smoothly between 2 or more biomes, where sky
+// gradient should fade based on the camera's distance between the two
+// biomes"; and on 2026-12-10, that grass, water and most leaves "need to have
+// a white texture that is tinted to match the color exactly … (This would
+// allow grass, water, sky, and leaves to be colored purple, red, orange, blue,
+// green, etc.) There also needs to be more variation to the colors".
+//
+// So a biome's colours are colours, not nudges: `grass` is the colour its
+// grass is (on average, the grass block's top), `foliage` its oak leaves',
+// `water` its water's, and `sky` the colour of its clear sky overhead at noon
+// (`horizon`, the sky low down, may be given too; else it follows the sky).
+// The chunk shader turns those textures white — each texel's brightness
+// against its layer's own average — and paints them in the biome's colour
+// (world.js: *Biome colours*), so any colour comes out exactly. The other
+// kinds of leaves and plants keep their own shade of it: a spruce's needles
+// are the biome's foliage as much bluer and darker as spruce is than oak.
+//
+// A biome says its colours in its JSON, any of them:
+//   "tint": { "grass": [r, g, b], "foliage": [r, g, b], "water": [r, g, b],
+//             "sky": [r, g, b], "horizon": [r, g, b] }
+// (each 0–1.5, display values as the textures are). What it leaves out comes
+// from its climate — its representative temperature and humidity — through a
+// table of colours at nine climates (CLIMATE_COLOURS), from straw-gold grass
+// and dusty skies in hot dry country, through the temperate greens the
+// textures are painted in, to the deep greens of a jungle and the blue-greens
+// and pale skies of the cold.
+export const TINT_KINDS = ['grass', 'foliage', 'water', 'sky'];
+// What the textures are painted in (their average): a biome of exactly these
+// colours looks as the textures do. GRASS's top, LEAVES (oak), WATER; the noon
+// zenith and horizon of DayCycle's palette.
+export const TINT_PAINTED = {
+    grass:   [0.382, 0.543, 0.229],
+    foliage: [0.215, 0.384, 0.155],
+    water:   [0.234, 0.501, 0.669],
+    sky:     [0.270, 0.510, 0.900],
+    horizon: [0.620, 0.790, 0.940],
+};
+// The colours of a biome at nine climates: temperature 0, ½, 1 (rows), each at
+// humidity 0, ½, 1. A biome's own climate lands between them.
+const CLIMATE_COLOURS = {
+    grass: [
+        [[0.52, 0.51, 0.36], [0.38, 0.50, 0.34], [0.28, 0.50, 0.40]],      // cold: olive-brown, sage, blue-green
+        [[0.58, 0.56, 0.27], TINT_PAINTED.grass, [0.24, 0.57, 0.19]],     // temperate
+        [[0.77, 0.63, 0.30], [0.56, 0.60, 0.20], [0.18, 0.63, 0.13]],      // hot: straw, olive-gold, jungle green
+    ],
+    foliage: [
+        [[0.34, 0.36, 0.24], [0.19, 0.33, 0.24], [0.13, 0.32, 0.27]],
+        [[0.37, 0.40, 0.16], TINT_PAINTED.foliage, [0.14, 0.40, 0.12]],
+        [[0.50, 0.43, 0.17], [0.33, 0.43, 0.12], [0.10, 0.45, 0.09]],
+    ],
+    water: [
+        [[0.33, 0.46, 0.58], [0.24, 0.43, 0.62], [0.20, 0.40, 0.56]],      // grey-blue, steel, slate
+        [[0.25, 0.52, 0.62], TINT_PAINTED.water, [0.21, 0.48, 0.52]],
+        [[0.20, 0.62, 0.66], [0.15, 0.62, 0.70], [0.24, 0.52, 0.40]],      // turquoise, tropical, jungle-green
+    ],
+    sky: [
+        [[0.38, 0.57, 0.86], [0.31, 0.53, 0.88], [0.42, 0.55, 0.78]],      // crisp, cold blue, grey
+        [[0.31, 0.55, 0.92], TINT_PAINTED.sky, [0.33, 0.52, 0.84]],
+        [[0.50, 0.60, 0.80], [0.33, 0.57, 0.90], [0.42, 0.59, 0.80]],      // pale dusty, bright, hazy
+    ],
+};
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const tintOk = (v) => Array.isArray(v) && v.length === 3 && v.every(x => Number.isFinite(x) && x >= 0 && x <= 1.5);
+
+/** A colour from a 3 × 3 table by climate (bilinear). */
+function byClimate(table, t, h) {
+    const ft = clamp01(t) * 2, fh = clamp01(h) * 2;
+    const i = Math.min(1, Math.floor(ft)), j = Math.min(1, Math.floor(fh)), u = ft - i, v = fh - j;
+    const out = [0, 0, 0];
+    for (let c = 0; c < 3; c++) {
+        const a = table[i][j][c] * (1 - v) + table[i][j + 1][c] * v;
+        const b = table[i + 1][j][c] * (1 - v) + table[i + 1][j + 1][c] * v;
+        out[c] = a * (1 - u) + b * u;
+    }
+    return out;
+}
+
+/**
+ * A biome's colours, { grass, foliage, water, sky, horizon }: [r, g, b] each.
+ * `def`: a biome, raw or normalised.
+ */
+export function biomeTint(def) {
+    const t = def?.temperature ?? 0.5, h = def?.humidity ?? 0.5;
+    const out = {
+        grass:   byClimate(CLIMATE_COLOURS.grass, t, h),
+        foliage: byClimate(CLIMATE_COLOURS.foliage, t, h),
+        water:   byClimate(CLIMATE_COLOURS.water, t, h),
+        sky:     byClimate(CLIMATE_COLOURS.sky, t, h),
+        horizon: null,
+    };
+    const own = def?.tint ?? def?.legacy?.tint;
+    if (own && typeof own === 'object') for (const k of [...TINT_KINDS, 'horizon']) if (tintOk(own[k])) out[k] = own[k].slice();
+    // The sky low down follows the sky overhead (gently: a horizon stays light) unless it is said.
+    if (!out.horizon) out.horizon = TINT_PAINTED.horizon.map((p, c) => p * (1 + (out.sky[c] / TINT_PAINTED.sky[c] - 1) * 0.55));
+    return out;
+}
+
+/**
+ * The colours of a list of biomes (a BiomeSet's), packed for the workers and
+ * the shader: 12 floats a biome — grass, foliage, water, sky. `raw`: the
+ * biome definitions as loaded, by name, for the `tint` a normalised one may
+ * not carry (the frozen generators' lists).
+ */
+export function biomeTintTable(list, raw = null) {
+    const byName = new Map((raw ?? []).map(d => [d?.name, d]));
+    const T = new Float32Array(list.length * 12);
+    list.forEach((b, i) => {
+        const r = byName.get(b?.name);
+        const tint = biomeTint({ temperature: b?.temperature ?? r?.temperature, humidity: b?.humidity ?? r?.humidity, tint: r?.tint ?? b?.tint ?? b?.legacy?.tint });
+        TINT_KINDS.forEach((k, j) => T.set(tint[k], i * 12 + j * 3));
+    });
+    return T;
 }
 
 export function normaliseBiome(b, index) {

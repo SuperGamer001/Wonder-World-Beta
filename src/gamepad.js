@@ -244,7 +244,7 @@
         ['#TitleScreen',            null],
     ];
     const FOCUSABLE = '.settingsRow, .menuButton, .tile, .nameplate, .worldCard, .skinSlot, .segBtn, .settingsTab, .settingsToggle, .settingsSlider, .manualChapter, .charTab, .charTile, .charSwatch, ' +
-        'select.settingsSelect:not(.seg), .invGridSlot, .recipeListItem, .worldFormInput';
+        'select.settingsSelect:not(.seg), .invGridSlot, .recipeListItem, .worldFormInput, .structMode, .intArrows b';
 
     const shown = (el) => !!el && !el.classList.contains('hidden') && el.getClientRects().length > 0;
 
@@ -362,7 +362,7 @@
             return nudge(c, step);
         }
         if (el.matches('.settingsSlider')) {
-            // A slider of blocks (the structure post's) moves a block at a time; others a 25th of the way.
+            // A slider marked fine moves a step at a time; others a 25th of the way.
             const n = el.dataset.fine ? 1 : Math.max(1, Math.round((Number(el.max) - Number(el.min)) / (Number(el.step) || 1) / 25));
             if (step > 0) el.stepUp(n); else el.stepDown(n);
             fire(el, 'input'); fire(el, 'change');

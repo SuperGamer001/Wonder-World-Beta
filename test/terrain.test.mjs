@@ -138,6 +138,18 @@ check('the old generators put nothing above the 448 levels the world had', _abov
     const got = h.digest('hex');
     check('worldGen 6 reproduces its worlds exactly', got === '33dd56d420f8a4defafff19a23a91983da3edad5', got);
 }
+// … and of worldGen 7, the bigger biomes and gentler mountains: the same 49
+// chunks, 2026-12-08, when worldGen 8 made the oceans much deeper.
+{
+    const gen = new TerrainGenerator(4242, reg, biomes, terrain, null, 7);
+    const h = createHash('sha1');
+    for (let cz = -3; cz <= 3; cz++) for (let cx = -3; cx <= 3; cx++) {
+        const v = gen.generate(cx * 3, cz * 3);
+        h.update(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    }
+    const got = h.digest('hex');
+    check('worldGen 7 reproduces its worlds exactly', got === '9111227b9dbbd17662d548e8f3d6d9adb3003682', got);
+}
 // Rivers only ever go down (worldGen 6, the drainage network; the user,
 // 2026-12-06: "Lakes in current worlds keep moving up and down through the
 // same stream over and over again"). Over a stretch of land with a lake, a

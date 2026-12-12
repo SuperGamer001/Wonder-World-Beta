@@ -28,6 +28,8 @@
  *                             { k: 'mode', mode } | { k: 'tp', x, y, z } |
  *                             { k: 'give', item, n } | { k: 'heal' } | { k: 'kill' }
  *   hours() / setHours(h)     the time of day, 0 … 24
+ *   addHours(h)               move the clock h hours either way: the days played go with it
+ *   days()                    the world's days played (midnights passed; below zero allowed)
  *   weathers() → [id];  setWeather(id)      ('dynamic' is always one of them: the weather
  *                             the land would have); weatherCycle() → whether it goes on
  *                             changing by itself afterwards
@@ -51,7 +53,12 @@
 
 export const CHAT_MAX = 200;        // characters in a line of chat
 
-const MODES = { survival: 'SURVIVAL', s: 'SURVIVAL', creative: 'CREATIVE', c: 'CREATIVE', spectator: 'SPECTATOR', sp: 'SPECTATOR' };
+// The modes are called Survive, Build and Ghost (the ids kept in worlds stay
+// SURVIVAL, CREATIVE and SPECTATOR). The old names are still understood, and
+// nowhere offered.
+const MODES = { survive: 'SURVIVAL', s: 'SURVIVAL', build: 'CREATIVE', b: 'CREATIVE', ghost: 'SPECTATOR', g: 'SPECTATOR',
+    survival: 'SURVIVAL', creative: 'CREATIVE', c: 'CREATIVE', spectator: 'SPECTATOR', sp: 'SPECTATOR' };
+const MODE_NAMES = { SURVIVAL: 'Survive', CREATIVE: 'Build', SPECTATOR: 'Ghost' };
 const DIFFICULTIES = { peaceful: 'PEACEFUL', p: 'PEACEFUL', easy: 'EASY', e: 'EASY', normal: 'NORMAL', n: 'NORMAL', hard: 'HARD', h: 'HARD' };
 const ON_OFF = { on: true, off: false, true: true, false: false, yes: true, no: false, 1: true, 0: false };
 const onOff = (v) => ON_OFF[String(v).toLowerCase()];
@@ -63,7 +70,7 @@ const onOff = (v) => ON_OFF[String(v).toLowerCase()];
  */
 const WORLD_SETTINGS = {
     name:          { key: 'name', usage: '<name>', read: (v) => String(v).replace(/[\u0000-\u001f]/g, '').trim().slice(0, 40) || undefined, show: (v) => `"${v}"` },
-    gamemode:      { key: 'gameMode', usage: '<survival|creative|spectator>', read: (v) => MODES[String(v).toLowerCase()], show: (v) => String(v).toLowerCase() },
+    gamemode:      { key: 'gameMode', usage: '<survive|build|ghost>', read: (v) => MODES[String(v).toLowerCase()], show: (v) => (MODE_NAMES[v] ?? String(v)).toLowerCase() },
     difficulty:    { key: 'difficulty', usage: '<peaceful|easy|normal|hard>', read: (v) => DIFFICULTIES[String(v).toLowerCase()], show: (v) => String(v).toLowerCase() },
     daylightcycle: { key: 'daylightCycle', usage: '<on|off>', read: onOff, show: (v) => (v ? 'on' : 'off') },
     weathercycle:  { key: 'weatherCycle', usage: '<on|off>', read: onOff, show: (v) => (v ? 'on' : 'off') },
@@ -217,10 +224,10 @@ export class CommandRunner {
             deop:      c('/deop <player>', 'Take it away again.', true, this._deop),
             kick:      c('/kick <player>', 'Send a player away. They are not let back in while the world stays open.', true, this._kick),
             pvp:       c('/pvp <on|off>', 'Whether players can hurt each other.', true, this._pvp),
-            time:      c('/time set <day|noon|sunset|night|midnight|0-24>  ·  /time add <hours>', 'Change the time of day.', true, this._time),
+            time:      c('/time set <day|noon|sunset|night|midnight|0-24>  ·  /time add <hours>', 'Change the time of day (adding past midnight changes the days played; /time alone says both).', true, this._time),
             weather:   c('/weather <type>', 'Change the weather now. With the Weather Cycle on it goes on changing by itself afterwards ("dynamic": whatever the land would have now).', true, this._weather),
             settings:  c('/settings  ·  /settings <setting>  ·  /settings <setting> <value>', 'See or change the world\'s settings: ' + Object.entries(WORLD_SETTINGS).map(([n, d]) => `${n} ${d.usage}`).join(', ') + '.', true, this._settings),
-            gamemode:  c('/gamemode <survival|creative|spectator> [player]', 'Change how a player plays.', true, this._gamemode),
+            gamemode:  c('/gamemode <survive|build|ghost> [player]', 'Change how a player plays.', true, this._gamemode),
             tp:        c('/tp <player>  ·  /tp <x> <y> <z>  ·  /tp <who> <player>  ·  /tp <who> <x> <y> <z>', 'Move a player. "~" is where they are now: ~ ~10 ~ is ten blocks up.', true, this._tp),
             give:      c('/give <item> [count] [player]', 'Hand a player some of an item.', true, this._give),
             heal:      c('/heal [player]', 'Make a player well, fed and rested.', true, this._heal),
@@ -478,11 +485,18 @@ export class CommandRunner {
             h = Object.hasOwn(TIMES, String(value).toLowerCase()) ? TIMES[String(value).toLowerCase()] : Number(value);
             if (value === undefined || !(h >= 0 && h <= 24)) return false;
         } else if (what === 'add') {
+            // Past midnight, either way, the days played go with it (and may go below zero).
             const d = Number(value);
-            if (value === undefined || !Number.isFinite(d) || Math.abs(d) > 1000) return false;
-            h = (((this.api.hours() + d) % 24) + 24) % 24;
+            if (value === undefined || !Number.isFinite(d) || Math.abs(d) > 100000) return false;
+            const was = this.api.days?.() ?? 0;
+            if (this.api.addHours) this.api.addHours(d);
+            else this.api.setHours((((this.api.hours() + d) % 24) + 24) % 24);
+            const now = this.api.days?.() ?? was;
+            const moved = now !== was ? `, day ${now}` : '';
+            return void this.api.announce(`${actor.name} moved the time ${d < 0 ? 'back' : 'on'} ${Math.abs(d)} hour${Math.abs(d) === 1 ? '' : 's'}, to ${clock(this.api.hours())}${moved}.`);
         } else if (what === undefined) {
-            return void this.api.reply(actor, `It is ${clock(this.api.hours())}.`);
+            const days = this.api.days?.();
+            return void this.api.reply(actor, `It is ${clock(this.api.hours())}${Number.isFinite(days) ? `. Days played: ${days}` : ''}.`);
         } else return false;
         this.api.setHours(h % 24);
         this.api.announce(`${actor.name} set the time to ${clock(h)}.`);
@@ -525,7 +539,7 @@ export class CommandRunner {
         const p = this._target(actor, name);
         if (!p) return;
         this.api.act(p.id, { k: 'mode', mode: m });
-        const label = m[0] + m.slice(1).toLowerCase();
+        const label = MODE_NAMES[m];
         this.api.announce(p.id === actor.id ? `${actor.name} is now in ${label} mode.` : `${actor.name} put ${p.name} in ${label} mode.`);
     }
 

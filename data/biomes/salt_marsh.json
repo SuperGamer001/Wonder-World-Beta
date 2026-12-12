@@ -52,5 +52,21 @@
       }
     ]
   },
-  "structures": {}
+  "structures": {},
+  "tint": {
+    "grass": [
+      0.46,
+      0.54,
+      0.36
+    ],
+    "water": [
+      0.32,
+      0.44,
+      0.4
+    ]
+  },
+  "weather": {
+    "mist": 0.3,
+    "wind": 0.4
+  }
 }

@@ -60,5 +60,16 @@
     "boulder": {
       "frequency": 0.0006
     }
+  },
+  "tint": {
+    "water": [
+      0.18,
+      0.5,
+      0.64
+    ]
+  },
+  "weather": {
+    "haze": 0.1,
+    "wind": 0.5
   }
 }

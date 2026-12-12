@@ -31,7 +31,15 @@
  *     full cube runs on into it; a thick end with nothing beyond it, and a
  *     piece of wood alone, is cut flat (its rings: the block's top texture).
  *   • Twigs (r < WOOD_R) are drawn as they were (BlockModels tubes): the wood
- *     reaches out to each and meets its tube at the face between them.
+ *     reaches out to each and meets its tube at the face between them. A
+ *     twig is thinner than the grid can draw (a r 2 twig is 0.14 from its
+ *     middle where it leaves a r 3 limb, and the grid's points are 0.18 from
+ *     a block's middle line), so the piece that reaches out to it is drawn as
+ *     a tube of its own as well (_stubs): from inside the thick wood, bending
+ *     to leave it square at the face, as thick there as the twig's own tube.
+ *     (Without it a birch's trunk ended in a dome a little below its top
+ *     twigs, with nothing between: the user, 2026-12-08, "choppiness and not
+ *     connecting".)
  *
  * The surface is where a distance field round the skeleton is zero (negative
  * inside), found on a grid GRID to a block, set half a step off the blocks
@@ -103,6 +111,18 @@ const NEWTON_STEPS = 2;
 const CONE = 0, CYL = 1, FRUSTUM = 2;
 // What GreedyMesher._read gives outside the world and where no chunk is.
 const SENTINEL = 0xFFFF;
+// A twig's join (_emitStubs): rings along it, how much thicker it is where it leaves the wood, and
+// the axes across a face (BlockModels' ROUND_E1 / E2: a ring's corners on them, so the twig's own
+// tube, which lays its corners the same way, meets it corner to corner).
+const STUB_SEGS = 4, STUB_FLARE = 1.35;
+// Bark at a joint (_barkPiece): a round piece the surface faces along more than this (the cosine) gives
+// way to one within BARK_SLACK of as near that runs more across it, each block nearer counting BARK_NEAR.
+const BARK_ALONG = 0.6, BARK_SLACK = 0.12, BARK_NEAR = 3, BARK_FILL_SLACK = 0.6;
+// P_OPEN of a piece that fills between other wood (_asFill).
+const FILL = 8;
+// The squares wood can fill (_pieces): two axes each, in BRANCH_DIRS' order of axes.
+const SQUARE_U = [[1, 0, 0], [1, 0, 0], [0, 1, 0]], SQUARE_V = [[0, 1, 0], [0, 0, 1], [0, 0, 1]];
+const STUB_E1 = [[0, 1, 0], [0, 0, 1], [1, 0, 0]], STUB_E2 = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
 // A piece, packed in a Float64Array (PS numbers each).
 const PS = 40;
 const P_AX = 0, P_AY = 1, P_AZ = 2,          // the block it is reckoned from (chunk-local, whole numbers)
@@ -196,6 +216,7 @@ export class WoodMesher {
         this._wa = new Float64Array(4); this._wb = new Float64Array(4);
         this._angles = new Grow(Float64Array, 4096);
         this._ext = []; this._pairList = []; this._rel = []; this._cellsUsed = [];
+        this._stubs = [];
         this.yLo = 0; this.yHi = -1;
     }
 
@@ -207,6 +228,7 @@ export class WoodMesher {
      */
     emit(sink, mark, wLo, wHi) {
         this.yLo = N_Y; this.yHi = -1;
+        this._stubs.length = 0;
         if (wHi < wLo) return;
         const nNodes = this._gather(wLo, wHi);
         if (nNodes === 0) return;
@@ -214,6 +236,7 @@ export class WoodMesher {
         const nP = this._pieces(nNodes);
         if (nP === 0) return;
         this._surface(sink, mark, nP);
+        this._emitStubs(sink, mark);
     }
 
     // ── The skeleton ────────────────────────────────────────────────────────
@@ -228,6 +251,69 @@ export class WoodMesher {
         this._nsq.fit(i + 1)[i] = sq;
         this._nfl.fit(i + 1)[i] = 0;
         return i;
+    }
+
+    // ── Where a twig leaves the wood ───────────────────────────────────────
+
+    /** Note a twig joined to the wood of block (bx, by, bz) toward BRANCH_DIRS[d]: from (sx, sy, sz) in it, f thick at the face; the wood there is r thick. */
+    _stub(bx, by, bz, sx, sy, sz, d, f, r, id) {
+        if (bx < 0 || bx >= N_XZ || bz < 0 || bz >= N_XZ) return;     // the chunk whose block it is draws it
+        this._stubs.push(bx, by, bz, sx, sy, sz, d, f, Math.max(f, Math.min(f * STUB_FLARE, 0.85 * r)), id);
+    }
+
+    /**
+     * Each twig's join: a tube from inside the wood to the face between it and
+     * the twig — a quadratic curve that leaves the face square to it, its ring
+     * there the twig tube's own (BlockModels emitTube: as many sides, the
+     * corners on the two axes across the face), widening a little toward the
+     * wood it grows out of. Its inner end is inside that wood, open.
+     */
+    _emitStubs(sink, mark) {
+        const S = this._stubs, m = this.m;
+        for (let s = 0; s < S.length; s += 10) {
+            const bx = S[s], by = S[s + 1], bz = S[s + 2], d = S[s + 6], f = S[s + 7], f0 = S[s + 8], id = S[s + 9];
+            const D = BRANCH_DIRS[d], ax = d >> 1, plus = (d & 1) === 0;
+            const layer = m._layerSide[id], glow = m._glow[id];
+            if (layer === undefined) continue;
+            const p0x = bx + S[s + 3], p0y = by + S[s + 4], p0z = bz + S[s + 5];
+            const p3x = bx + 0.5 + D[0] * 0.5, p3y = by + 0.5 + D[1] * 0.5, p3z = bz + 0.5 + D[2] * 0.5;
+            const along = (p3x - p0x) * D[0] + (p3y - p0y) * D[1] + (p3z - p0z) * D[2];
+            const h = Math.max(0.06, along * 0.5);
+            const cx = p3x - D[0] * h, cy = p3y - D[1] * h, cz = p3z - D[2] * h;
+            const E1 = plus ? STUB_E1[ax] : STUB_E2[ax], E2 = plus ? STUB_E2[ax] : STUB_E1[ax];
+            const n = f * 16 < 2.5 ? 4 : 8, turns = Math.max(1, Math.round(2 * Math.PI * f));
+            mark(sink, by >> SECTION_SHIFT);
+            if (by < this.yLo) this.yLo = by;
+            if (by + 1 > this.yHi) this.yHi = Math.min(N_Y - 1, by + 1);
+            const base = (sink.pos.n / 3) | 0;
+            for (let j = 0; j <= STUB_SEGS; j++) {
+                const u = j / STUB_SEGS, a = (1 - u) * (1 - u), b = 2 * u * (1 - u), c = u * u;
+                const qx = a * p0x + b * cx + c * p3x, qy = a * p0y + b * cy + c * p3y, qz = a * p0z + b * cz + c * p3z;
+                // Its way there (the curve's slope), and the face's axes made square to it.
+                let tx = 2 * (1 - u) * (cx - p0x) + 2 * u * (p3x - cx), ty = 2 * (1 - u) * (cy - p0y) + 2 * u * (p3y - cy), tz = 2 * (1 - u) * (cz - p0z) + 2 * u * (p3z - cz);
+                const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+                const k1 = E1[0] * tx + E1[1] * ty + E1[2] * tz;
+                let e1x = E1[0] - k1 * tx, e1y = E1[1] - k1 * ty, e1z = E1[2] - k1 * tz;
+                const el = Math.hypot(e1x, e1y, e1z) || 1; e1x /= el; e1y /= el; e1z /= el;
+                const e2x = ty * e1z - tz * e1y, e2y = tz * e1x - tx * e1z, e2z = tx * e1y - ty * e1x;
+                const rho = f + (f0 - f) * (1 - u) * (1 - u);
+                const v = ax === 1 ? qy : ax === 0 ? qx + m._ox : qz + m._oz;
+                for (let k = 0; k <= n; k++) {
+                    const th = (k / n) * Math.PI * 2, co = Math.cos(th), si = Math.sin(th);
+                    const rx = co * e1x + si * e2x, ry = co * e1y + si * e2y, rz = co * e1z + si * e2z;
+                    sink.pos.push3(qx + rx * rho, qy + ry * rho, qz + rz * rho);
+                    sink.col.push3(0, 0, 0);
+                    sink.lay.push1(layer);
+                    sink.nrm.push4(Math.round(rx * 127), Math.round(ry * 127), Math.round(rz * 127), glow);
+                    sink.uv.push2((k / n) * turns, v - Math.floor(v / 16) * 16);
+                }
+            }
+            const w = n + 1;
+            for (let j = 0; j < STUB_SEGS; j++) for (let k = 0; k < n; k++) {
+                const a = base + j * w + k, b = a + 1, c = a + w + 1, e = a + w;
+                sink.idx.push3(a, b, c); sink.idx.push3(a, c, e);
+            }
+        }
     }
 
     _cell(x, y, z, k) {
@@ -439,6 +525,9 @@ export class WoodMesher {
         return k;
     }
 
+    /** Mark piece k as wood that fills between other wood (a square's middle): it gives no bark of its own (_barkPiece). */
+    _asFill(k) { this._p.a[PS * k + P_OPEN] = FILL; }
+
     _find(k) {
         const uf = this._uf.a;
         while (uf[k] !== k) { uf[k] = uf[uf[k]]; k = uf[k]; }
@@ -482,6 +571,50 @@ export class WoodMesher {
             edgeP[e] = this._piece(CONE, a, o[3 * a], o[3 * a + 1], o[3 * a + 2], dx + o[3 * b], dy + o[3 * b + 1], dz + o[3 * b + 2],
                 nr[a], nr[b], ((dx + 2) * 4 + (dy + 1)) * 4 + (dz + 2), -1);
         }
+        // Wood on all four corners of a square (a limb laid up beside its trunk, two trunks side by side,
+        // a bough over a bough): the four joins round it leave a hole in its middle, and the surface
+        // drew a ring of wood with a hole through it — a loop at every such fork. Two pieces across
+        // the middle, from side to side each way, fill it: the wood there is one mass.
+        for (let i = 0; i < nN; i++) {
+            if (sq[i] !== 0) continue;
+            const x = nb[3 * i], y = nb[3 * i + 1], z = nb[3 * i + 2];
+            for (let pl = 0; pl < 3; pl++) {
+                const U = SQUARE_U[pl], V = SQUARE_V[pl];
+                const b = this._nodeAt(x + U[0], y + U[1], z + U[2]);
+                const c = this._nodeAt(x + U[0] + V[0], y + U[1] + V[1], z + U[2] + V[2]);
+                const d = this._nodeAt(x + V[0], y + V[1], z + V[2]);
+                // Three corners wood and the fourth a twig (a twig closing a limb back onto its trunk),
+                // found from the corner across from the twig, whichever way round: a piece across the
+                // middle, from the one wood to the other, and one from that corner toward the twig,
+                // ending short of it — the twig's own tube is drawn on to its middle. The hole that
+                // made the limb a handle is gone.
+                for (let qd = 0; qd < 4; qd++) {
+                    const su = (qd & 1) !== 0 ? -1 : 1, sv = (qd & 2) !== 0 ? -1 : 1;
+                    const ux = su * U[0], uy = su * U[1], uz = su * U[2], vx = sv * V[0], vy = sv * V[1], vz = sv * V[2];
+                    const b3 = this._nodeAt(x + ux, y + uy, z + uz), d3 = this._nodeAt(x + vx, y + vy, z + vz);
+                    if (b3 < 0 || d3 < 0 || sq[b3] !== 0 || sq[d3] !== 0) continue;
+                    const tx = x + ux + vx, ty = y + uy + vy, tz = z + uz + vz;
+                    if (this._nodeAt(tx, ty, tz) >= 0) continue;
+                    const t = m._read(tx, ty, tz), rt = t === SENTINEL ? 0 : m._branchR[t];
+                    if (rt === 0 || rt >= WOOD_R) continue;
+                    const r = Math.max(R_LEAST, Math.min(nr[b3], nr[d3]));
+                    const bx = ux + o[3 * b3], by = uy + o[3 * b3 + 1], bz = uz + o[3 * b3 + 2];
+                    const dx = vx + o[3 * d3], dy = vy + o[3 * d3 + 1], dz = vz + o[3 * d3 + 2];
+                    this._asFill(this._piece(CONE, i, bx, by, bz, dx, dy, dz, r, r, 1520 + 8 * pl + 2 * qd, -1));
+                    const ex = 0.5 + 0.62 * (ux + vx), ey = 0.5 + 0.62 * (uy + vy), ez = 0.5 + 0.62 * (uz + vz);
+                    this._asFill(this._piece(CONE, i, o[3 * i], o[3 * i + 1], o[3 * i + 2], ex, ey, ez, Math.max(R_LEAST, Math.min(nr[i], r)), R_LEAST, 1521 + 8 * pl + 2 * qd, -1));
+                }
+                if (b < 0 || c < 0 || d < 0 || sq[b] !== 0 || sq[c] !== 0 || sq[d] !== 0) continue;
+                const r = Math.min(nr[i], nr[b], nr[c], nr[d]);
+                // Each corner's middle, from i's block.
+                const ix = o[3 * i], iy = o[3 * i + 1], iz = o[3 * i + 2];
+                const bx = U[0] + o[3 * b], by = U[1] + o[3 * b + 1], bz = U[2] + o[3 * b + 2];
+                const cx = U[0] + V[0] + o[3 * c], cy = U[1] + V[1] + o[3 * c + 1], cz = U[2] + V[2] + o[3 * c + 2];
+                const dx = V[0] + o[3 * d], dy = V[1] + o[3 * d + 1], dz = V[2] + o[3 * d + 2];
+                this._asFill(this._piece(CONE, i, (ix + bx) / 2, (iy + by) / 2, (iz + bz) / 2, (dx + cx) / 2, (dy + cy) / 2, (dz + cz) / 2, r, r, 1500 + 2 * pl, -1));
+                this._asFill(this._piece(CONE, i, (ix + dx) / 2, (iy + dy) / 2, (iz + dz) / 2, (bx + cx) / 2, (by + cy) / 2, (bz + cz) / 2, r, r, 1501 + 2 * pl, -1));
+            }
+        }
         // Big logs: a piece a level, cut flat top and bottom, from the middle of the face under it to
         // the middle of the face over it — between two levels of one log, half way between their
         // middles and thicknesses, so the log is one; into one branch over or under it, that
@@ -521,6 +654,7 @@ export class WoodMesher {
                         if (rt >= WOOD_R) continue;      // thick wood past the margin
                         const f = branchFace(rt, r16) / 16;
                         ext.push(this._piece(CONE, i, ox, oy, oz, 0.5 + D[0] * 0.5, 0.5 + D[1] * 0.5, 0.5 + D[2] * 0.5, f, f, 1100 + d, -1));
+                        this._stub(x, y, z, ox, oy, oz, d, f, r, nid[i]);
                         joins++; lastD = d;
                     } else if (m._join[id2] === 1) {
                         if (d === 3 && (fl[i] & 8) !== 0) continue;     // lying on it
@@ -551,8 +685,14 @@ export class WoodMesher {
                         let d;
                         if (s[i + 1] - s[i] === 1) { const e = adj[s[i]]; d = ea[e] === i ? (ed[e] ^ 1) : ed[e]; }
                         else d = lastD ^ 1;
+                        // Sawn where wood is cut: a stump's top, a log lying on the ground, an end square
+                        // to the ground. A bough that ends sideways in the air grew so, and is rounded: a
+                        // sawn plate on the side of every oak, where a short bough left its trunk, was part
+                        // of what the user saw as "choppiness" (2026-12-08).
+                        const sawn = d === 2 || d === 3 || (fl[i] & 8) !== 0;
                         const D = BRANCH_DIRS[d];
-                        ext.push(this._piece(CYL, i, ox, oy, oz, 0.5 + D[0] * 0.5, 0.5 + D[1] * 0.5, 0.5 + D[2] * 0.5, r, r, 1310 + d, i));
+                        if (sawn) ext.push(this._piece(CYL, i, ox, oy, oz, 0.5 + D[0] * 0.5, 0.5 + D[1] * 0.5, 0.5 + D[2] * 0.5, r, r, 1310 + d, i));
+                        else ext.push(this._piece(CONE, i, ox, oy, oz, ox, oy, oz, r, r, 1300, i));
                     }
                 }
                 this._pair(i, ext, edgeP);
@@ -578,6 +718,7 @@ export class WoodMesher {
                         const f = branchFace(rt, m._branchR[cell] || 7) / 16;
                         ext.push(this._piece(CONE, i, cx - x + 0.5, 0.5, cz - z + 0.5,
                             cx - x + 0.5 + D[0] * 0.5, 0.5 + D[1] * 0.5, cz - z + 0.5 + D[2] * 0.5, f, f, 1100 + ((cx - x) * 5 + (cz - z)) * 6 + d, -1));
+                        this._stub(cx, y, cz, 0.5, 0.5, 0.5, d, f, 0.4, cell);
                     }
                 }
                 if (ground && !below) {
@@ -1076,9 +1217,46 @@ export class WoodMesher {
         }
         const gl = Math.hypot(g[0], g[1], g[2]) || 1;
         const nx = g[0] / gl, ny = g[1] / gl, nz = g[2] / gl;
+        p = this._barkPiece(cx, cy, cz, qx, qy, qz, nx, ny, nz, p);
         const idx = this._emitVertex(cx + qx, cy + qy, cz + qz, nx, ny, nz, p, cx, cy, cz, qx, qy, qz);
         this._vSlots.a[sl + 1 + comp] = idx;
         return idx;
+    }
+
+    /**
+     * Which piece a vertex takes its bark from. The nearest, unless that is a round
+     * piece the surface faces along — the stub of a twig or a bough pointing out of
+     * the wood, seen end on, whose bark wrapped round it was a whorl on the side of
+     * its trunk — when another round piece nearly as near runs across the surface
+     * there: the bark of the wood the surface is the side of. A cut end (a cylinder,
+     * a level of a big log) keeps its rings.
+     */
+    _barkPiece(cx, cy, cz, qx, qy, qz, nx, ny, nz, p) {
+        if (p < 0) return p;
+        const P = this._p.a, op = PS * p;
+        if (P[op + P_KIND] !== CONE) return p;
+        const fill = P[op + P_OPEN] === FILL;
+        const fx = Math.floor(qx), fy = Math.floor(qy), fz = Math.floor(qz);
+        cx += fx; qx -= fx; cy += fy; qy -= fy; cz += fz; qz -= fz;
+        const c = this._cellIndex(cx, cy, cz);
+        if (c < 0) return p;
+        const L = this._lists.a, lo = this._lo.a[c], n = this._len.a[c];
+        const at = (o) => this._dist(o, (cx - P[o + P_AX]) + qx, (cy - P[o + P_AY]) + qy, (cz - P[o + P_AZ]) + qz);
+        const across = (o) => P[o + P_L2] > 1e-6 ? Math.abs(nx * P[o + P_DX] + ny * P[o + P_DY] + nz * P[o + P_DZ]) : 0.5;
+        const dp = at(op);
+        // (Wood that fills between other wood takes the bark of the nearest wood round it.)
+        let best = fill ? -1 : p, score = fill ? Infinity : across(op);
+        if (score < BARK_ALONG) return p;
+        const slack = fill ? BARK_FILL_SLACK : BARK_SLACK;
+        for (let k = 0; k < n; k++) {
+            const q = L[lo + k], o = PS * q;
+            if (q === p || P[o + P_KIND] !== CONE || P[o + P_L2] <= 1e-6 || P[o + P_OPEN] === FILL) continue;
+            const d = at(o) - dp;
+            if (d > slack) continue;
+            const s = across(o) + BARK_NEAR * Math.max(0, d);
+            if (best < 0 || s < score - 1e-9 || (s < score + 1e-9 && P[o + P_KEY] < P[PS * best + P_KEY])) { score = s; best = q; }
+        }
+        return best < 0 ? p : best;
     }
 
     /**

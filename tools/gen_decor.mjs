@@ -540,7 +540,7 @@ MATERIALS.forEach(([p, full, from, tex, o], k) => {
 //
 //   1100–1104  the logs of the woods that had none (oak, spruce and birch keep 6, 62, 64)
 //   1110–1112  the leaves of the trees that are new (the rest keep 7, 63 … 67)
-//   1113–1116  leaves of trees grown of another's wood: olive, autumn red and gold, fern fronds
+//   1113–1116  leaves of trees grown of another's wood: olive, fern fronds (1114–1115, autumn red and gold, taken out 2026-12-10: ids kept empty)
 //   1120 + 8 · wood + (r − 1)   that wood's branches, r 1 … 6 (room for two more)
 //   1190 + wood  that wood's block of wood (from its trunk; the log item puts it down)
 // The woods' order is fixed: add a wood at the end.
@@ -603,14 +603,13 @@ TREES.forEach((t, w) => {
     }
 });
 // 1113–1119: leaves of trees grown of another's wood (StructurePlacer, the
-// biomes of worldGen 4): the olive's, on acacia's grey wood; red and gold
-// autumn leaves (an autumn forest was a biome for a day: no biome grows them
-// now, they are kept for the seasons to come and for building); and a tree
+// biomes of worldGen 4): the olive's, on acacia's grey wood; and a tree
 // fern's fronds, on dark oak's wood. 1117 (worldGen 5): a palm's, on jungle wood.
+// (1114 and 1115 were red and gold autumn leaves, which no biome grew: taken
+// out on 2026-12-10 — "We don't need those" — and their ids left empty; world.js
+// turns any in saved land into oak and birch leaves, RETIRED.)
 for (const [id, name, tex, color, tufts] of [
     [1113, 'OLIVE_LEAVES', 'Olive_Leaves', [0.52, 0.6, 0.42], 'puff'],
-    [1114, 'AUTUMN_RED_LEAVES', 'Autumn_Red_Leaves', [0.74, 0.27, 0.12], 'puff'],
-    [1115, 'AUTUMN_GOLD_LEAVES', 'Autumn_Gold_Leaves', [0.86, 0.62, 0.16], 'puff'],
     [1116, 'FERN_FRONDS', 'Fern_Fronds', [0.3, 0.58, 0.2], 'needle'],
     [1117, 'PALM_FRONDS', 'Palm_Fronds', [0.32, 0.6, 0.22], 'hang'],
 ]) {

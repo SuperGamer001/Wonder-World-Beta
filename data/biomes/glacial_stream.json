@@ -39,5 +39,15 @@
       }
     ]
   },
-  "structures": {}
+  "structures": {},
+  "tint": {
+    "water": [
+      0.4,
+      0.66,
+      0.72
+    ]
+  },
+  "weather": {
+    "mist": 0.1
+  }
 }

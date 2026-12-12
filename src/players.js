@@ -696,7 +696,6 @@ function _watchForJoiners() {
 // ── Joining a game (world list): where it is, then which ──────────────────────
 
 const ONLINE_ROOMS_MS = 8000;        // how often the list of public games is asked for while it is on screen
-const MODE_NAMES = { SURVIVAL: 'Survival', CREATIVE: 'Creative', SPECTATOR: 'Spectator' };
 let _lanGamesTimer = 0, _onlineRoomsTimer = 0, _onlineRoomsAsk = 0, _joinView = 'choose';
 
 function openLanJoin() {
@@ -782,7 +781,7 @@ async function refreshOnlineRooms() {
         name.textContent = String(r.name ?? '').slice(0, 32);
         const about = document.createElement('span');
         about.className = 'roomAbout';
-        about.textContent = `${String(r.host ?? '').slice(0, 16) || 'someone'} · ${MODE_NAMES[r.mode] ?? 'Survival'}${r.flat ? ' · flat' : ''} · ${r.players | 0}/${r.max | 0}`;
+        about.textContent = `${String(r.host ?? '').slice(0, 16) || 'someone'} · ${modeName(r.mode)}${r.flat ? ' · flat' : ''} · ${r.players | 0}/${r.max | 0}`;
         b.append(name, about);
         b.addEventListener('click', () => joinOnline(r.code, true));
         list.appendChild(b);

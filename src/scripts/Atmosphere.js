@@ -28,6 +28,7 @@ import {
     TINT_R, TINT_G, TINT_B, TINT, precipShares,
 } from './engine/Weather.js';
 import { Climate, newClimate } from './engine/Climate.js';
+import { biomeTint, TINT_PAINTED } from './workers/Biomes.js';
 import { CloudField } from './engine/CloudField.js';
 import { CHUNK_SHIFT, CHUNK_MASK, WORLD_MIN_Y } from './engine/ChunkData.js';
 import { makeAtmosUniforms, CLOUD_BASE, CLOUD_TOP, CLOUD_TOWER } from './AtmosGLSL.js';
@@ -126,6 +127,13 @@ export class Atmosphere {
     startWorld(o) {
         this.world = o.world;
         this.climateModel = new Climate(o.seed ?? 0, o.biomes ?? [], o.worldGen ?? 1, o.flat ?? null);
+        // Each biome's tint of the sky (Biomes.biomeTint), by name: the climate's blend says how much of each.
+        // (A biome's sky is the colour of its clear sky at noon, overhead and low down: as multipliers
+        // on the day's palette, so dawn, dusk and night are its own too.)
+        this._skyTints = new Map((o.biomes ?? []).map(b => {
+            const t = biomeTint(b);
+            return [b.name, [...t.sky.map((v, c) => v / TINT_PAINTED.sky[c]), ...t.horizon.map((v, c) => v / TINT_PAINTED.horizon[c])]];
+        }));
         this.day = new DayCycle();
         this.weather = new WeatherSystem((o.seed ?? 1) | 0);
         if (o.saved) {
@@ -248,6 +256,10 @@ export class Atmosphere {
     /** World Settings → Weather Cycle. */
     setWeatherCycle(on) { this.weather.setCycle(on); }
     setHours(h) { this.day.setHours(h); }
+    /** Move the clock by `h` hours (/time add): the days played go with it. */
+    addHours(h) { this.day.addHours(h); }
+    /** Days played: midnights passed since the world began (negative if the clock was put back past its first). */
+    get daysPlayed() { return this.day.day; }
 
     /**
      * `seconds` pass at once (players asleep: world.js _cut): the clock, the
@@ -306,6 +318,7 @@ export class Atmosphere {
 
         if (!paused) this.day.advance(dt);
         const st = this.day.sample(this.state);
+        this._tintSky(st);
 
         // Climate round the player, twice a second (Climate.near: the country
         // about them, blended), eased toward in between, so the weather and
@@ -378,6 +391,34 @@ export class Atmosphere {
             exposure: (f.skyLight ?? 1),
             covered: roof !== null && roof > f.py + 2.2,
         });
+    }
+
+    /**
+     * The sky's colours as the country round the camera has them (the user,
+     * 2026-12-08: the "sky gradient should fade based on the camera's distance
+     * between the two biomes"): the day's palette times the blend of the
+     * biomes' sky tints — the climate round the player (Climate.near: a bell 48
+     * blocks wide), eased (CLIMATE_EASE), so crossing from one country into
+     * another the sky changes with it, gradually. In place: sample() fills the
+     * palette afresh each frame.
+     */
+    _tintSky(st) {
+        const blend = this.climateModel && this.climate?.blend;
+        if (!blend || !this._skyTints) return;
+        const m = this._skyMul ??= new Float64Array(6);
+        m.fill(0);
+        let w = 0;
+        for (const name in blend) {
+            const t = this._skyTints.get(name), k = blend[name];
+            if (!t || !(k > 0)) continue;
+            for (let i = 0; i < 6; i++) m[i] += t[i] * k;
+            w += k;
+        }
+        if (!(w > 0)) return;
+        for (let c = 0; c < 3; c++) {
+            const z = m[c] / w, h = m[3 + c] / w;
+            st.zenith[c] *= z; st.horizon[c] *= h; st.flat[c] *= (z + h) / 2;
+        }
     }
 
     /** Sky, fog, light and cloud colours for this frame. All raw display values. */

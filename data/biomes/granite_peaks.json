@@ -62,5 +62,15 @@
       "minSize": 3,
       "maxSize": 9
     }
-  ]
+  ],
+  "tint": {
+    "grass": [
+      0.46,
+      0.52,
+      0.38
+    ]
+  },
+  "weather": {
+    "wind": 0.8
+  }
 }

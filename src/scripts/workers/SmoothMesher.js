@@ -662,6 +662,7 @@ export class SmoothMesher {
             const lx = list[i], ly = list[i + 1], lz = list[i + 2];
             const over = this._read(lx, ly + 1, lz);
             if (kind[over] !== KIND_EMPTY || flow[over] !== 0) continue;   // covered, or under water itself
+            if (m._wetAt(lx, ly, lz) !== 0) continue;                       // water in the ground of its own: drawn with the rest of the water
             // The levels its top reaches down to: its own, and on steep ground those under it.
             let low = 0;
             for (let c = 0; c < 4; c++) { const v = field.corner(lx + CORNER_U[c], ly, lz + CORNER_V[c], true); if (v < low) low = v; }
@@ -690,9 +691,9 @@ export class SmoothMesher {
         let wet = 0, dry = 0, layer = -1;
         for (let k = 0; k < 8; k++) {
             const x = lx + AROUND_DX[k], z = lz + AROUND_DZ[k];
-            const id = this._read(x, L, z);
+            const id = m._wr(x, L, z);
             if (flow[id] === FLUID_SOURCE || flow[id] === 7) {
-                const up = this._read(x, L + 1, z);
+                const up = m._wr(x, L + 1, z);
                 if (airLike[up] === 1 || cutout[up] === 1) {
                     wet |= 1 << k;
                     if (layer < 0) layer = m._layerTop[id];

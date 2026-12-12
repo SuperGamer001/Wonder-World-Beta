@@ -85,8 +85,9 @@ export class FarTerrain {
     /**
      * @param scene
      * @param pool          the world's WorkerPool (its workers have a generator)
-     * @param makeMaterial  (uniforms) => ShaderMaterial for the tiles; given
-     *                      this module's uniforms (the mask) to spread in
+     * @param makeMaterial  (uniforms, water) => ShaderMaterial for the tiles'
+     *                      ground, or (water true) their water; given this
+     *                      module's uniforms (the mask) to spread in
      */
     constructor(scene, pool, makeMaterial) {
         this.scene = scene;
@@ -107,6 +108,11 @@ export class FarTerrain {
             uFarSink:       { value: SINK },
         };
         this.material = makeMaterial(this.uniforms);
+        // The water over the ground: blended, and never sunk at the chunks'
+        // edge (it is level, at the chunks' own water level, and the shader
+        // drops what lies over a chunk on screen), so it shares the mask but
+        // not the sink.
+        this.waterMaterial = makeMaterial({ ...this.uniforms, uFarSink: { value: 0 } }, true);
 
         this._tiles = new Map();      // key → { mesh, used, stale, t }
         this._inflight = new Map();   // key → the tile being built
@@ -285,9 +291,28 @@ export class FarTerrain {
         mesh.renderOrder = 1;        // after the chunks, so they hide most of it before it is shaded
         mesh.visible = old ? old.mesh.visible : false;
         mesh.name = 'far:' + t.key;
+        // Its water, a child: shown and hidden with the tile. Blended after
+        // the cloud backdrop (−1e8) and before every chunk's water (−1 and
+        // up), so far to near.
+        let wtris = 0;
+        if (res.water) {
+            const w = res.water, wg = new THREE.BufferGeometry();
+            wg.setAttribute('position', new THREE.BufferAttribute(w.positions, 3).onUpload(release));
+            wg.setAttribute('fcol',     new THREE.BufferAttribute(w.colors, 4, true).onUpload(release));
+            wg.setAttribute('nrm',      new THREE.BufferAttribute(w.normals, 4, true).onUpload(release));
+            wg.setIndex(new THREE.BufferAttribute(w.indices, 1).onUpload(release));
+            wg.boundingSphere = g.boundingSphere.clone();
+            const wm = new THREE.Mesh(wg, this.waterMaterial);
+            wm.matrixAutoUpdate = false;
+            wm.updateMatrix();
+            wm.renderOrder = -1e6;
+            wm.name = 'farWater:' + t.key;
+            mesh.add(wm);
+            wtris = w.indices.length / 3;
+        }
         this.group.add(mesh);
-        if (old) { this.group.remove(old.mesh); old.mesh.geometry.dispose(); }
-        this._tiles.set(t.key, { mesh, used: this._frame, stale, t, tris, features: res.features ?? 0 });
+        if (old) this._dispose(old.mesh);
+        this._tiles.set(t.key, { mesh, used: this._frame, stale, t, tris: tris + wtris, features: res.features ?? 0 });
         this._arrived = true;
         this.built++;
     }
@@ -321,9 +346,15 @@ export class FarTerrain {
     _drop(key) {
         const t = this._tiles.get(key);
         if (!t) return;
-        this.group.remove(t.mesh);
-        t.mesh.geometry.dispose();
+        this._dispose(t.mesh);
         this._tiles.delete(key);
+    }
+
+    /** Take a tile's mesh off screen and give back its geometry, and its water's. */
+    _dispose(mesh) {
+        this.group.remove(mesh);
+        mesh.geometry.dispose();
+        for (const c of mesh.children) c.geometry.dispose();
     }
 
     _clear() {
@@ -360,7 +391,9 @@ export class FarTerrain {
         g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
         const m = new THREE.Mesh(g, this.material);
         m.userData.warmupGeometry = true;
-        return [m];
+        const w = new THREE.Mesh(g, this.waterMaterial);
+        w.userData.warmupGeometry = true;
+        return [m, w];
     }
 
     /**
@@ -390,5 +423,6 @@ export class FarTerrain {
         this.scene.remove(this.group);
         this.mask.dispose();
         this.material.dispose();
+        this.waterMaterial.dispose();
     }
 }

@@ -87,6 +87,9 @@ const SURF_BIT = 1 << 16;
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 // A stream down a smooth hillside (_sheet): how deep the water is drawn over a step's fall, at least.
 const SHEET_FALL_DEPTH = 0.25;
+// Water in low ground (WaterSimulator, the user 2026-12-10): its sides stand this far inside the
+// ground's block, so the ground's own sides, on the same plane, cover them where the ground is.
+const WET_INSET = 0.004;
 // _emitModels with no trunk wood in the chunk: nothing is a log.
 const NO_LOGS = new Uint8Array(65536);
 // Big logs: the four ways along a level, and the most cells a square of trunk wood has (5 × 5).
@@ -407,11 +410,13 @@ export class GreedyMesher {
         // The chunk being meshed and the eight round it, (dx + 1) + (dz + 1) · 3
         // (_read): models and flowing water look a block past the chunk's edge.
         this._around = new Array(9).fill(null);
+        // The water in low ground of the same nine chunks (voxel index → water block), or null (_wetAt).
+        this._wet = new Array(9).fill(null); this._wetAny = false;
         // One quad of flowing water: positions, uvs (_fluidQuad).
         this._fp = new Float32Array(12);
         this._fu = new Float32Array(8);
         // _sheet's: each column's water (top and bottom level, depth); a block's corners and side.
-        this._shTop = new Float64Array(4); this._shBot = new Float64Array(4); this._shDep = new Float64Array(4);
+        this._shTop = new Float64Array(4); this._shBot = new Float64Array(4); this._shDep = new Float64Array(4); this._shGnd = new Float64Array(4);
         this._shH = new Float64Array(4); this._shB = new Float64Array(4); this._shS = new Float64Array(4); this._sheetG = 0;
         // Big logs (_logLevel, _logSquare): each cell's square on its level and as a log, worked
         // out once a job; a piece of wood being looked through.
@@ -612,6 +617,12 @@ export class GreedyMesher {
         around[7] = neighbors?.['0,1'] ?? null;  around[1] = neighbors?.['0,-1'] ?? null;
         around[8] = dg?.['1,1'] ?? null;         around[6] = dg?.['-1,1'] ?? null;
         around[2] = dg?.['1,-1'] ?? null;        around[0] = dg?.['-1,-1'] ?? null;
+        const wm = extra?.wet ?? null, wet = this._wet;
+        this._wetAny = false;
+        for (let i = 0; i < 9; i++) {
+            wet[i] = wm?.[`${(i % 3) - 1},${((i / 3) | 0) - 1}`] ?? null;
+            if (wet[i] !== null) this._wetAny = true;
+        }
         // Where the chunk is in the world (leaves' sprigs are turned by a hash of the place).
         this._ox = (extra?.cx | 0) * N_XZ; this._oz = (extra?.cz | 0) * N_XZ;
         this._lvCache.clear(); this._sqCache.clear();
@@ -777,6 +788,21 @@ export class GreedyMesher {
         const a = this._around[(dx + 1) + (dz + 1) * 3];
         if (a === null) return SOLID_SENTINEL;
         return a[(lx - dx * N_XZ) + ly * SY + (lz - dz * N_XZ) * SZ];
+    }
+
+    /** The water in the low ground at chunk-local (lx, ly, lz), up to a chunk past it (WaterSimulator: water in ground lower than 60% of its block), or 0. */
+    _wetAt(lx, ly, lz) {
+        if (!this._wetAny || ly < 0 || ly >= N_Y) return 0;
+        const dx = lx < 0 ? -1 : lx >= N_XZ ? 1 : 0, dz = lz < 0 ? -1 : lz >= N_XZ ? 1 : 0;
+        const m = this._wet[(dx + 1) + (dz + 1) * 3];
+        return m === null ? 0 : (m.get((lx - dx * N_XZ) + ly * SY + (lz - dz * N_XZ) * SZ) ?? 0);
+    }
+
+    /** _read, but where low ground holds water, that water: what the water at a place is. */
+    _wr(lx, ly, lz) {
+        const id = this._read(lx, ly, lz);
+        if (!this._wetAny || this._flow[id] !== 0) return id;
+        return this._wetAt(lx, ly, lz) || id;
     }
 
     // ── Big logs ────────────────────────────────────────────────────────────────
@@ -1159,9 +1185,9 @@ export class GreedyMesher {
         let sum = 0, n = 0;
         for (let k = 0; k < 4; k++) {
             const x = X - (k & 1), z = Z - (k >> 1);
-            const id = this._read(x, ly, z), f = flow[id];
+            const id = this._wr(x, ly, z), f = flow[id];
             if (f !== 0) {
-                if (flow[this._read(x, ly + 1, z)] !== 0) return 1;           // more water over it: full
+                if (flow[this._wr(x, ly + 1, z)] !== 0) return 1;             // more water over it: full
                 if (f >= FLUID_FALL) return f === FLUID_SOURCE ? WATER_SURFACE : 1;
                 sum += f / 8; n++;
             } else if (dam[id] === 0) n++;          // open: the water thins out toward it
@@ -1206,7 +1232,10 @@ export class GreedyMesher {
         let mesh = false;
         for (let k = 0; k < 4; k++) {
             const id = this._read(X - (k & 1), ly - 1, Z - (k >> 1));
-            if (smooth.isMesh(id)) mesh = true;
+            if (smooth.isMesh(id)) {
+                if (this._wetAt(X - (k & 1), ly - 1, Z - (k >> 1)) !== 0) return 0;   // water in the ground under it holds it up
+                mesh = true;
+            }
             else if (this._solid[id] === 1) return 0;       // a block that is a cube holds the corner up
         }
         if (!mesh) return 0;
@@ -1236,20 +1265,24 @@ export class GreedyMesher {
      * with the ground under it: _groundDrop).
      */
     _sheet(X, ly, Z, smooth) {
-        const flow = this._flow, top = this._shTop, bot = this._shBot, dep = this._shDep;
+        const flow = this._flow, top = this._shTop, bot = this._shBot, dep = this._shDep, gnd = this._shGnd;
         let step = false, lo = Infinity, hi = -Infinity, cols = 0;
         for (let k = 0; k < 4; k++) {
             const x = X - (k & 1), z = Z - (k >> 1);
             // The column's water near this level — the same water whichever of its blocks asks.
-            const y0 = flow[this._read(x, ly, z)] !== 0 ? ly : flow[this._read(x, ly + 1, z)] !== 0 ? ly + 1 : flow[this._read(x, ly - 1, z)] !== 0 ? ly - 1 : NaN;
+            const y0 = flow[this._wr(x, ly, z)] !== 0 ? ly : flow[this._wr(x, ly + 1, z)] !== 0 ? ly + 1 : flow[this._wr(x, ly - 1, z)] !== 0 ? ly - 1 : NaN;
             if (y0 !== y0) { top[k] = -1e9; continue; }
             let a = y0, b = y0;
-            while (a < y0 + 3 && flow[this._read(x, a + 1, z)] !== 0) a++;
-            while (b > y0 - 3 && flow[this._read(x, b - 1, z)] !== 0) b--;
-            const ft = flow[this._read(x, a, z)];
+            while (a < y0 + 3 && flow[this._wr(x, a + 1, z)] !== 0) a++;
+            while (b > y0 - 3 && flow[this._wr(x, b - 1, z)] !== 0) b--;
+            const ft = flow[this._wr(x, a, z)];
             if (ft >= FLUID_FALL || a - b > 1) return NaN;               // standing water on top, a waterfall
+            // The ground under the column's water: under its lowest block — or, water in low
+            // ground, that block's own ground (the fall down a ramp is in the ramp).
+            const inG = this._wetAt(x, b, z) !== 0;
+            gnd[k] = inG ? b : b - 1;
             if (a !== b) {
-                if (flow[this._read(x, b, z)] !== FLUID_FALL || !smooth.isMesh(this._read(x, b - 1, z))) return NaN;
+                if (flow[this._wr(x, b, z)] !== FLUID_FALL || (!inG && !smooth.isMesh(this._read(x, b - 1, z)))) return NaN;
                 step = true;
             }
             top[k] = a; bot[k] = b; dep[k] = a !== b ? Math.max(ft / 8, SHEET_FALL_DEPTH) : ft / 8;
@@ -1265,7 +1298,7 @@ export class GreedyMesher {
                 if (this._dam[this._read(X - (k & 1), hi, Z - (k >> 1))] === 0) n++;
                 continue;
             }
-            const y = bot[k] - 1, gy = this._groundUnder(smooth, X, y, Z);
+            const gy = this._groundUnder(smooth, X, gnd[k], Z);
             if (gy > g) g = gy;
             sum += dep[k]; n++;
         }
@@ -1293,26 +1326,26 @@ export class GreedyMesher {
         const sinks = (h, X, ly, Z) => (h >= WATER_SURFACE - 1e-6 ? 0 : this._groundDrop(smooth, X, ly, Z));
         // Smooth worlds: a side against ground on its own level shows above that ground's surface.
         const groundAt = (X, ly, Z) => (smooth?.corner ? clamp01(smooth.corner(X, ly, Z)) : 1);
-        for (let lz = 0; lz < N_XZ; lz++) {
-            for (let ly = yMin; ly <= yMax; ly++) {
-                const row = ly * SY + lz * SZ;
-                for (let lx = 0; lx < N_XZ; lx++) {
-                    const id = voxels[row + lx], f = flow[id];
-                    if (f === 0 || f === FLUID_SOURCE) continue;
+        // One block of flowing water — or, `wet`, the water in a block of low ground (WaterSimulator):
+        // drawn the same, but with no bottom (the ground is under it), its surface never let down to
+        // the ground under its block (it is in that ground), and its sides a little inside the block.
+        const cell = (lx, ly, lz, id, f, wet) => {
+                    const e = wet ? WET_INSET : 0;
                     const layer = this._layerTop[id];
-                    const up = this._read(lx, ly + 1, lz);
+                    const up = this._wr(lx, ly + 1, lz);
                     const under = flow[up] !== 0;        // more water over it: full to the top
                     // The surface at the four corners: A (x, z)  B (x, z+1)  C (x+1, z+1)  D (x+1, z).
                     let hA = under ? 1 : this._fluidCorner(lx, ly, lz),         hB = under ? 1 : this._fluidCorner(lx, ly, lz + 1);
                     let hC = under ? 1 : this._fluidCorner(lx + 1, ly, lz + 1), hD = under ? 1 : this._fluidCorner(lx + 1, ly, lz);
                     // Where the ground under it falls away, it lies on the ground: its bottom (bA …) and its surface come down.
-                    let bA = under ? 0 : -sinks(hA, lx, ly, lz),         bB = under ? 0 : -sinks(hB, lx, ly, lz + 1);
-                    let bC = under ? 0 : -sinks(hC, lx + 1, ly, lz + 1), bD = under ? 0 : -sinks(hD, lx + 1, ly, lz);
+                    const flat = under || wet;
+                    let bA = flat ? 0 : -sinks(hA, lx, ly, lz),         bB = flat ? 0 : -sinks(hB, lx, ly, lz + 1);
+                    let bC = flat ? 0 : -sinks(hC, lx + 1, ly, lz + 1), bD = flat ? 0 : -sinks(hD, lx + 1, ly, lz);
                     hA += bA; hB += bB; hC += bC; hD += bD;
                     // A stream down a hillside: its corners on one sheet at every level (_sheet).
                     // What is drawn of a side stays in its block where there is water over or under it.
                     let sheet = false;
-                    const over = under, below = flow[this._read(lx, ly - 1, lz)] !== 0;
+                    const over = under, below = flow[this._wr(lx, ly - 1, lz)] !== 0;
                     const sh = this._shH, sb = this._shB;
                     sh[0] = hA; sh[1] = hB; sh[2] = hC; sh[3] = hD; sb[0] = bA; sb[1] = bB; sb[2] = bC; sb[3] = bD;
                     if (smooth?.corner) {
@@ -1345,8 +1378,8 @@ export class GreedyMesher {
                         }
                         this._fluidQuad(sink, 1, ly + 1, layer, nx, ny, nz);
                     }
-                    const dn = this._read(lx, ly - 1, lz);
-                    if (flow[dn] === 0 && occ[dn] !== 1) {
+                    const dn = this._wr(lx, ly - 1, lz);
+                    if (!wet && flow[dn] === 0 && occ[dn] !== 1) {
                         set(0, lx, ly, lz, 0, 0);         set(1, lx, ly, lz + 1, 1, 0);
                         set(2, lx + 1, ly, lz + 1, 1, 1); set(3, lx + 1, ly, lz, 0, 1);
                         this._fluidQuad(sink, 1, ly, layer, 0, 127, 0);
@@ -1366,7 +1399,7 @@ export class GreedyMesher {
                             if (!smooth.isMesh(n)) return null;
                             // Ground with water over it: that water lies on it, down to here (a step's
                             // fall, against the ramp the flow above came down): inside the sheet.
-                            if (flow[this._read(xa === xb ? (xa === lx ? lx - 1 : lx + 1) : lx, ly + 1, za === zb ? (za === lz ? lz - 1 : lz + 1) : lz)] !== 0) return null;
+                            if (flow[this._wr(xa === xb ? (xa === lx ? lx - 1 : lx + 1) : lx, ly + 1, za === zb ? (za === lz ? lz - 1 : lz + 1) : lz)] !== 0) return null;
                             const ga = Math.max(s[0], groundAt(xa, ly, za)), gb = Math.max(s[1], groundAt(xb, ly, zb));
                             if (ga >= s[2] - 0.01 && gb >= s[3] - 0.01) return null;
                             s[0] = Math.min(ga, s[2]); s[1] = Math.min(gb, s[3]);
@@ -1374,38 +1407,65 @@ export class GreedyMesher {
                         }
                         if (occ[n] !== 1) return [ba, bb];
                         if (!smooth || !smooth.isMesh(n)) return null;
+                        // Water level with standing water (a 7 open to the sky: a channel, a pit
+                        // filled from a lake) has its surface carried on over the ground beside it
+                        // wherever that ground is under it (SmoothMesher._emitShores): no side
+                        // there, which would stand up inside the water as a wall.
+                        if (f === 7 && (this._airLike[up] === 1 || this._cutout[up] === 1)) {
+                            const nx = xa === xb ? (xa === lx ? lx - 1 : lx + 1) : lx, nz = za === zb ? (za === lz ? lz - 1 : lz + 1) : lz;
+                            const nUp = this._wr(nx, ly + 1, nz);
+                            if (this._airLike[nUp] === 1 && flow[nUp] === 0) return null;
+                        }
                         const ga = Math.max(ba, groundAt(xa, ly, za)), gb = Math.max(bb, groundAt(xb, ly, zb));
                         return ga < ha - 0.01 || gb < hb - 0.01 ? [Math.min(ga, ha), Math.min(gb, hb)] : null;
                     };
-                    let s = side(this._read(lx - 1, ly, lz), lx, lz, lx, lz + 1, hA, hB, bA, bB);
+                    let s = side(this._wr(lx - 1, ly, lz), lx, lz, lx, lz + 1, hA, hB, bA, bB);
                     if (s) {
-                        const ta = s.length > 2 ? s[2] : hA, tb = s.length > 2 ? s[3] : hB;
-                        set(0, lx, ly + s[0], lz, 0, s[0]);  set(1, lx, ly + ta, lz, 0, ta);
-                        set(2, lx, ly + tb, lz + 1, 1, tb); set(3, lx, ly + s[1], lz + 1, 1, s[1]);
+                        const ta = s.length > 2 ? s[2] : hA, tb = s.length > 2 ? s[3] : hB, x = lx + e;
+                        set(0, x, ly + s[0], lz, 0, s[0]);  set(1, x, ly + ta, lz, 0, ta);
+                        set(2, x, ly + tb, lz + 1, 1, tb); set(3, x, ly + s[1], lz + 1, 1, s[1]);
                         this._fluidQuad(sink, 0, lx, layer, 127, 0, 0);
                     }
-                    s = side(this._read(lx + 1, ly, lz), lx + 1, lz, lx + 1, lz + 1, hD, hC, bD, bC);
+                    s = side(this._wr(lx + 1, ly, lz), lx + 1, lz, lx + 1, lz + 1, hD, hC, bD, bC);
                     if (s) {
-                        const ta = s.length > 2 ? s[2] : hD, tb = s.length > 2 ? s[3] : hC;
-                        set(0, lx + 1, ly + s[0], lz, 0, s[0]);  set(1, lx + 1, ly + ta, lz, 0, ta);
-                        set(2, lx + 1, ly + tb, lz + 1, 1, tb); set(3, lx + 1, ly + s[1], lz + 1, 1, s[1]);
+                        const ta = s.length > 2 ? s[2] : hD, tb = s.length > 2 ? s[3] : hC, x = lx + 1 - e;
+                        set(0, x, ly + s[0], lz, 0, s[0]);  set(1, x, ly + ta, lz, 0, ta);
+                        set(2, x, ly + tb, lz + 1, 1, tb); set(3, x, ly + s[1], lz + 1, 1, s[1]);
                         this._fluidQuad(sink, 0, lx + 1, layer, 127, 0, 0);
                     }
-                    s = side(this._read(lx, ly, lz - 1), lx, lz, lx + 1, lz, hA, hD, bA, bD);
+                    s = side(this._wr(lx, ly, lz - 1), lx, lz, lx + 1, lz, hA, hD, bA, bD);
                     if (s) {
-                        const ta = s.length > 2 ? s[2] : hA, tb = s.length > 2 ? s[3] : hD;
-                        set(0, lx, ly + s[0], lz, 0, s[0]);      set(1, lx + 1, ly + s[1], lz, 1, s[1]);
-                        set(2, lx + 1, ly + tb, lz, 1, tb); set(3, lx, ly + ta, lz, 0, ta);
+                        const ta = s.length > 2 ? s[2] : hA, tb = s.length > 2 ? s[3] : hD, z = lz + e;
+                        set(0, lx, ly + s[0], z, 0, s[0]);      set(1, lx + 1, ly + s[1], z, 1, s[1]);
+                        set(2, lx + 1, ly + tb, z, 1, tb); set(3, lx, ly + ta, z, 0, ta);
                         this._fluidQuad(sink, 2, lz, layer, 0, 0, 127);
                     }
-                    s = side(this._read(lx, ly, lz + 1), lx, lz + 1, lx + 1, lz + 1, hB, hC, bB, bC);
+                    s = side(this._wr(lx, ly, lz + 1), lx, lz + 1, lx + 1, lz + 1, hB, hC, bB, bC);
                     if (s) {
-                        const ta = s.length > 2 ? s[2] : hB, tb = s.length > 2 ? s[3] : hC;
-                        set(0, lx, ly + s[0], lz + 1, 0, s[0]);      set(1, lx + 1, ly + s[1], lz + 1, 1, s[1]);
-                        set(2, lx + 1, ly + tb, lz + 1, 1, tb); set(3, lx, ly + ta, lz + 1, 0, ta);
+                        const ta = s.length > 2 ? s[2] : hB, tb = s.length > 2 ? s[3] : hC, z = lz + 1 - e;
+                        set(0, lx, ly + s[0], z, 0, s[0]);      set(1, lx + 1, ly + s[1], z, 1, s[1]);
+                        set(2, lx + 1, ly + tb, z, 1, tb); set(3, lx, ly + ta, z, 0, ta);
                         this._fluidQuad(sink, 2, lz + 1, layer, 0, 0, 127);
                     }
+        };
+        for (let lz = 0; lz < N_XZ; lz++) {
+            for (let ly = yMin; ly <= yMax; ly++) {
+                const row = ly * SY + lz * SZ;
+                for (let lx = 0; lx < N_XZ; lx++) {
+                    const id = voxels[row + lx], f = flow[id];
+                    if (f === 0 || f === FLUID_SOURCE) continue;
+                    cell(lx, ly, lz, id, f, false);
                 }
+            }
+        }
+        const wm = this._wet[4];
+        if (wm !== null) {
+            for (const [i, w] of wm) {
+                const f = flow[w];
+                if (f === 0 || f === FLUID_SOURCE) continue;
+                const lx = i % N_XZ, lz = Math.floor(i / SZ), ly = ((i - lx - lz * SZ) / SY) | 0;
+                if (ly < yMin || ly > yMax) continue;
+                cell(lx, ly, lz, w, f, true);
             }
         }
     }

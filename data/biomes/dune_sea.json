@@ -44,6 +44,27 @@
   "structures": {},
   "weather": {
     "precipitation": 0.12,
-    "dusty": 2
+    "dusty": 2,
+    "haze": 0.4,
+    "dust": 0.2,
+    "cloud": -0.65,
+    "wind": 0.3
+  },
+  "tint": {
+    "grass": [
+      0.78,
+      0.68,
+      0.4
+    ],
+    "sky": [
+      0.54,
+      0.62,
+      0.8
+    ],
+    "horizon": [
+      0.94,
+      0.88,
+      0.76
+    ]
   }
 }

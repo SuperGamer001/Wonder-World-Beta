@@ -60,6 +60,14 @@
     }
   },
   "weather": {
-    "precipitation": 0.8
+    "precipitation": 0.8,
+    "wind": 0.35
+  },
+  "tint": {
+    "grass": [
+      0.56,
+      0.62,
+      0.28
+    ]
   }
 }

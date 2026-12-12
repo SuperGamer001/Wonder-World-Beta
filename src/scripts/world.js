@@ -16,7 +16,7 @@
 
 import * as THREE from 'three';
 
-import { buildRegistryFromGamePack, FLUID_SOURCE, FLUID_FALL } from './engine/BlockRegistry.js';
+import { buildRegistryFromGamePack, FLUID_SOURCE, FLUID_FALL, WATER_SURFACE } from './engine/BlockRegistry.js';
 import { facingOf, OPPOSITE, FACING_DIR, LEFT_OF } from './engine/BlockShapes.js';
 import { treeBlocks, TREE_INTO_AIR }         from './workers/StructurePlacer.js';
 import { REACH }                             from './engine/net/OnlineProtocol.js';
@@ -29,12 +29,12 @@ import { ChunkData, CHUNK_SIZE, CHUNK_SIZE_Y, WORLD_MIN_Y, CHUNK_SHIFT } from '.
 import { PlayerPhysics, PLAYER_HALF_W, PLAYER_HEIGHT } from './engine/PlayerPhysics.js';
 import { Inventory }                         from './engine/Inventory.js';
 import { raycast }                           from './engine/Raycast.js';
-import { WaterSimulator }                    from './engine/WaterSimulator.js';
+import { WaterSimulator, IN_GROUND_FILL }    from './engine/WaterSimulator.js';
 import { EntityManager }                     from './engine/EntityManager.js';
 import { CraftingSystem }                    from './engine/CraftingSystem.js';
-import { SmoothTerrain, gentleRadius, SMOOTH_DEEP } from './engine/SmoothShape.js';
+import { SmoothTerrain, gentleRadius, SMOOTH_DEEP, KIND_MESH, KIND_EMPTY } from './engine/SmoothShape.js';
 import { Geography }                         from './workers/Geography.js';
-import { BiomeSet, biomesOf }                from './workers/Biomes.js';
+import { BiomeSet, biomesOf, TINT_PAINTED }  from './workers/Biomes.js';
 import { Geography as GeographyV2 }          from './workers/legacy/v2/Geography.js';
 import { BiomeSet as BiomeSetV2 }            from './workers/legacy/v2/Biomes.js';
 import { normaliseFlat }                     from './engine/FlatWorld.js';
@@ -49,10 +49,10 @@ import { UnderwaterView }                    from './Underwater.js';
 import { PostFX }                            from './PostFX.js';
 import { FarTerrain, MASK as FAR_MASK }      from './FarTerrain.js';
 import { SectionVisibility, sectionOf, SECTIONS, SECTION_SIZE } from './engine/Visibility.js';
-import { EDIT_EMPTY }                        from './workers/FarTiles.js';
+import { EDIT_EMPTY, FAR_WATER_ALPHA }       from './workers/FarTiles.js';
 import { BLOCK_TEX_LAYERS, BLOCK_FACE_MAP, blockTextureLayers } from './engine/BlockTextures.js';
 import { assetUrl } from './engine/Assets.js';
-import { makeStructure, packStructure, unpackStructure, solidCount, toBase64, fromBase64, StructureError, STRUCT_MOST, STRUCT_REACH } from './engine/StructureFile.js';
+import { makeStructure, packStructure, unpackStructure, solidCount, toBase64, fromBase64, StructureError, STRUCT_MOST, STRUCT_CELLS_MOST, STRUCT_REACH } from './engine/StructureFile.js';
 import './GamePacks.js';        // window.__wwPacks, for main.js (not a module)
 import { sound, blockSoundFamily }           from './Sound.js';
 import { GameSounds }                        from './GameSounds.js';
@@ -332,6 +332,10 @@ uniform vec4 uChunk[2];
 // Offsets into a chunk's uChunk array.
 const U_REL = 0, U_TILE = 3, U_LIGHT_Y0 = 4, U_LIGHT_H = 5, U_BLOCK_Y0 = 6, U_BLOCK_H = 7;
 const TILE_CHUNKS = 64;   // chunks along a side of the tile tilePos() repeats over
+// Biome colours (*Biome colours*): the map round the player — TINT_N texels a side,
+// TINT_STEP blocks apart (TINT_N · TINT_STEP = 1024, the tile tilePos() repeats
+// over), filled TINT_CELL texels a cell.
+const TINT_N = 256, TINT_STEP = 4, TINT_CELL = 16;
 
 /** A uChunk value: no offset, a sky-light volume one level high, no block light. */
 function _chunkUniform() {
@@ -401,6 +405,8 @@ uniform vec4  uSelect;           // the block under the crosshair: xyz its low c
 uniform vec4  uSelectY;          // … how far it may reach under and over its voxel (x, y), and whether faces turned up (z) and down (w) in it are its own (1) or another's (0)
 uniform float uSurfaces;         // Graphics → Surfaces: 0 simple (the original look), 1 detailed (texture relief, softer sky light, water that reflects)
 uniform float uWaterLayer;       // the water's texture layer, for CHUNK_TRANSP_FRAG
+uniform sampler2DArray uBiomeTint; // biome colours round the player: grass, foliage, water (world.js: *Biome colours*)
+uniform sampler2D uTintClass;    // per texture layer: rgb its scale, a its kind (1 grass, 2 foliage, 3 water; +10: only its green) or 0
 uniform float uFogNear;
 uniform float uFogFar;
 uniform float uBrightness;
@@ -438,6 +444,31 @@ vec3 surfaceNormal() {
 vec3 tilePos() {
     float tz = floor(uChunkTile / ${TILE_CHUNKS.toFixed(1)});
     return vec3(vLocal.x + (uChunkTile - tz * ${TILE_CHUNKS.toFixed(1)}) * ${CHUNK_SIZE.toFixed(1)}, vLocal.y, vLocal.z + tz * ${CHUNK_SIZE.toFixed(1)});
+}
+
+// Biome colours (world.js: *Biome colours*): the colours of the biomes round
+// this place — layer 0 grass, 1 foliage, 2 water — from a map
+// ${TINT_N * TINT_STEP} blocks across, which repeats as tilePos() does. The map is
+// blurred and read between its texels, so one country's colours fade into the
+// next's over a score of blocks.
+vec3 biomeColour(float k) {
+    return texture(uBiomeTint, vec3(tilePos().xz * ${(1 / (TINT_N * TINT_STEP)).toFixed(8)}, k)).rgb;
+}
+// A texel of a texture that takes the colour of its country (grass, water,
+// leaves, plants): turned white — its brightness against its layer's own
+// average — and painted in the biome's colour, so any colour comes out
+// exactly; each layer keeps its own shade of it (uTintClass: its scale). A
+// layer that is only partly green (a grass block's side, a flower) has only
+// its green painted, as much as it is green: the dirt under the fringe and the
+// petals stay as they are.
+vec3 tinted(vec3 c, float layer) {
+    vec4 tc = texelFetch(uTintClass, ivec2(int(layer), 0), 0);
+    if (tc.a < 0.5) return c;
+    bool part = tc.a > 9.5;
+    float w = part ? smoothstep(0.012, 0.09, c.g - max(c.r, c.b)) : 1.0;
+    if (w <= 0.0) return c;
+    vec3 painted = dot(c, vec3(0.2126, 0.7152, 0.0722)) * tc.rgb * biomeColour(tc.a - (part ? 11.0 : 1.0));
+    return mix(c, painted, w);
 }
 
 // Sky light level (engine/Sun.js), 0..15: read from the air half a block in
@@ -633,6 +664,19 @@ vec3 applyColorMode(vec3 c) {
 vec3 grade(vec3 c) {
     return cloudVeil(applyColorMode(applyFog(c) * uBrightness), vWorldPos - cameraPosition);
 }
+
+// The sky reflected along R (R.y >= 0): the horizon's colour low down, the
+// zenith's overhead, and the clouds where R meets their underside. Under a
+// roof or in a cave there is no sky to reflect: L, the light there, dimmed.
+vec3 reflectedSky(vec3 R, vec3 L) {
+    vec3 sky = mix(fogColorFor(R), uSkyZenith, smoothstep(0.02, 0.65, R.y));
+    if (uCloudThresh < 1.5 && vWorldPos.y < uCloudBase && R.y > 0.02) {
+        float cn = cloudNoise(vWorldPos.xz + R.xz * ((uCloudBase - vWorldPos.y) / R.y));
+        float cov = cloudCover(cn) * smoothstep(0.02, 0.2, R.y);
+        sky = mix(sky, L * (0.95 - 0.45 * cloudThick(cn)), cov);
+    }
+    return mix(L * 0.3, sky, gExposed);
+}
 `;
 
 // How far the ground next door reaches onto this one, in blocks — and how far
@@ -682,7 +726,7 @@ vec3 ground(vec3 c, vec3 bl, vec2 gx, vec2 gy) {
         if (e > 0.0) {
             float n = smoothstep(0.3, 0.7, textureLod(uCloudMap, p.xz * 0.125, 0.0).r);
             float k = smoothstep(0.42, 0.58, e * 1.25 + (n - 0.5) - 0.1);
-            if (k > 0.0) c = mix(c, textureGrad(uTex, vec3(vUV, bl.x), gx, gy).rgb, k);
+            if (k > 0.0) c = mix(c, tinted(textureGrad(uTex, vec3(vUV, bl.x), gx, gy).rgb, bl.x), k);
         }
     }
     float v = textureLod(uCloudMap, (p.xz + p.y * vec2(0.375, 0.625)) * ${(1 / 64).toFixed(6)}, 0.0).r;
@@ -728,7 +772,7 @@ void main() {
         float layer = floor(vLayer + 0.5);
         vec4 t = texture(uTex, vec3(vUV, layer));
         if (t.a < 0.5) discard;
-        c = t.rgb;
+        c = tinted(t.rgb, layer);
         vec3 bl = floor(vColor * 255.0 + 0.5);
         if (bl.z > 0.5) c = ground(c, bl, gx, gy);
         if (uSurfaces > 0.5 && vNormal.w <= 0.004)
@@ -773,19 +817,6 @@ vec3 ripples(vec2 q) {
         o.z += e * max(0.0, cos(11.0 * x)) * 0.5;
     }
     return o;
-}
-
-// The sky reflected along R (R.y >= 0): the horizon's colour low down, the
-// zenith's overhead, and the clouds where R meets their underside. Under a
-// roof or in a cave there is no sky to reflect: L, the light there, dimmed.
-vec3 reflectedSky(vec3 R, vec3 L) {
-    vec3 sky = mix(fogColorFor(R), uSkyZenith, smoothstep(0.02, 0.65, R.y));
-    if (uCloudThresh < 1.5 && vWorldPos.y < uCloudBase && R.y > 0.02) {
-        float cn = cloudNoise(vWorldPos.xz + R.xz * ((uCloudBase - vWorldPos.y) / R.y));
-        float cov = cloudCover(cn) * smoothstep(0.02, 0.2, R.y);
-        sky = mix(sky, L * (0.95 - 0.45 * cloudThick(cn)), cov);
-    }
-    return mix(L * 0.3, sky, gExposed);
 }
 
 // The glint of the sun or moon (uSunDir, uDirect) off a surface of normal wn,
@@ -847,9 +878,10 @@ vec4 water(vec3 n, vec4 t, float layer) {
     vec3 p = tilePos();
     vec3 L = lighting(n);
     // Its colour without the painted grain, which would repeat every block:
-    // the texture's average, mostly, deepened.
-    vec3 body = mix(t.rgb, textureLod(uTex, vec3(0.5, 0.5, layer), 8.0).rgb, 0.7);
-    body = mix(body, vec3(${WATER_DEEP.map(v => v.toFixed(3)).join(', ')}), 0.5) * L;
+    // the texture's average, mostly, in the biome's colour, deepened (to the
+    // deep colour of that colour of water).
+    vec3 body = tinted(mix(t.rgb, textureLod(uTex, vec3(0.5, 0.5, layer), 8.0).rgb, 0.7), layer);
+    body = mix(body, biomeColour(2.0) * vec3(${WATER_DEEP.map((v, i) => (v / TINT_PAINTED.water[i]).toFixed(4)).join(', ')}), 0.5) * L;
     float windy = min(length(uWind.xy) / 8.0, 1.0);
     float rough = 1.0 + 0.7 * windy + 1.6 * uWet * gExposed;
 
@@ -921,6 +953,7 @@ void main() {
         }
         vec3 tc = t.rgb;
         float ta = t.a * 0.72;
+        if (abs(layer - uWaterLayer) < 0.5) tc = tinted(tc, layer);
         if (n.y > 0.3 && abs(layer - uWaterLayer) < 0.5) {
             // The rings of what swims on it, a lighter line spreading on the water.
             vec3 rp = ripples((vLocal + uChunkRel).xz);
@@ -986,18 +1019,52 @@ void main() {
 }
 `;
 
-const FAR_FRAG = CHUNK_COMMON + FAR_MASK_GLSL + `
 // lighting() without the light volume: open sky, no sun shadow this far out.
+const FAR_LIGHT_GLSL = `
 vec3 farLighting(vec3 n) {
     float facing = max(dot(n, uSunDir), 0.0);
     float direct = facing > 0.0 ? facing * cloudShade() : 0.0;
     return (${SUN_AMBIENT.toFixed(4)} * skyHemi(n) * uAmbient + ${(1 - SUN_AMBIENT).toFixed(4)} * direct * uDirect) / ${SUN_TOP.toFixed(6)}
          + vec3(0.8, 0.85, 1.0) * uFlash;
 }
+`;
+
+const FAR_FRAG = CHUNK_COMMON + FAR_MASK_GLSL + FAR_LIGHT_GLSL + `
 void main() {
     if (farMeshed(vWorldPos.xz) > 0.5) discard;
     vec3 n = surfaceNormal();
     fragColor = displayOut(vec4(grade(weatherSurface(vColor * farLighting(n), n)), 1.0));
+}
+`;
+
+// The water of far terrain: a level sheet over the ground under it (the bed:
+// FarTiles.buildWater), blended over it as the chunks' water is — 0.72 on
+// Simple; on Detailed deepened, reflecting the sky and the clouds by Fresnel
+// (more see-through looked straight down into, nearly opaque looked across)
+// and glinting, but without waves: far off a sea looks calm. Its colour is
+// the water's in that country (the worker tints it).
+const FAR_WATER_FRAG = CHUNK_COMMON + FAR_MASK_GLSL + FAR_LIGHT_GLSL + `
+// (One way out of main(), one grade(): each is a long piece of code — the
+// fog, the cloud veil's eight taps — and written out twice, once a branch,
+// the shader once lost the graphics context while it was being compiled.)
+vec4 farWater(vec3 L) {
+    vec3 n = vec3(0.0, 1.0, 0.0);
+    if (uSurfaces < 0.5) return vec4(vColor * L, ${FAR_WATER_ALPHA.toFixed(2)});
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec3 body = mix(vColor, vColor * vec3(${WATER_DEEP.map((v, i) => (v / TINT_PAINTED.water[i]).toFixed(4)).join(', ')}), 0.5) * L;
+    float F = 0.02 + 0.98 * pow(1.0 - clamp(V.y, 0.0, 1.0), 5.0);
+    vec3 R = reflect(-V, n);
+    R.y = abs(R.y);
+    vec3 col = mix(body, reflectedSky(R, L), F * 0.9);
+    float a = mix(0.7, 0.96, F);
+    float nh = max(dot(n, normalize(V + uSunDir)), 0.0);
+    float s = uSunDir.y > 0.0 ? min((pow(nh, 900.0) * 26.0 + pow(nh, 180.0) * 0.25) * cloudShade(), 6.0) : 0.0;
+    return vec4(col + uDirect * s, max(a, min(s * dot(uDirect, vec3(0.2126, 0.7152, 0.0722)), 1.0)));
+}
+void main() {
+    if (farMeshed(vWorldPos.xz) > 0.5) discard;
+    vec4 w = farWater(farLighting(vec3(0.0, 1.0, 0.0)));
+    fragColor = displayOut(vec4(grade(w.rgb), w.a));
 }
 `;
 
@@ -1215,12 +1282,13 @@ function _farPalette(reg) {
     return P;
 }
 
-/** The far-terrain material (FarTerrain.js), on the shared chunk uniforms. */
-function _makeFarMaterial(farUniforms) {
+/** The far-terrain materials (FarTerrain.js), on the shared chunk uniforms: the ground, or its water. */
+function _makeFarMaterial(farUniforms, water = false) {
     return new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
         uniforms: { ...chunkUniforms, ...farUniforms },
-        vertexShader: FAR_VERT, fragmentShader: FAR_FRAG,
+        vertexShader: FAR_VERT, fragmentShader: water ? FAR_WATER_FRAG : FAR_FRAG,
+        transparent: water, depthWrite: !water,
     });
 }
 
@@ -1257,6 +1325,9 @@ function _createChunkMaterials(texArray) {
         // Graphics → Surfaces (see lightingB, relief and water in the chunk shaders).
         uSurfaces:     { value: _gfx.surfaces === 'simple' ? 0 : 1 },
         uWaterLayer:   { value: _faceMap[_blockReg.getByName('WATER')?.id ?? 5]?.top ?? 5 },
+        // Biome colours (*Biome colours*): the map round the player, and which layers take them.
+        uBiomeTint:    { value: _tintTexture() },
+        uTintClass:    { value: _tintClassTexture() },
         // Rings on the water from whatever swims on it (_ripple), camera-relative.
         uRipples:      { value: Array.from({ length: RIPPLE_N }, () => new THREE.Vector4()) },
         // Texture layer that sways in the wind (leaves).
@@ -1546,6 +1617,18 @@ document.addEventListener('WorldJS_startWorldLoad', async (e) => {
 
     _water    = new WaterSimulator(worldState, _blockReg);
     _water.onChange = _waterChanged;
+    // Smooth worlds: natural ground with nothing over it that fills less than
+    // IN_GROUND_FILL of its block is an open block to body and fed water — the
+    // water is in it, the ground stays (the user, 2026-12-10). The simulator
+    // asks only of natural ground; the shapes are the ones drawn.
+    if (_smooth) {
+        const kindOf = _smooth.kind;
+        _water.inGround = (x, y, z) => kindOf[worldState.getBlock(x, y + 1, z)] === KIND_EMPTY && _smooth.fillAt(x, y, z) < IN_GROUND_FILL;
+        // … and it crosses between such ground and the block beside it only where the ground comes down under the water's surface along that side.
+        _water.sideOpen = (x, y, z, d) => _smooth.sideLow(x, y, z, d) < WATER_SURFACE;
+        // Water changing does not change the shapes: SmoothTerrain keeps them through it.
+        worldState.shapeKind = kindOf;
+    }
     // What water takes away is left lying — in the world's own game: every game works the water out, and one flower is one flower.
     _water.onWash = (x, y, z, id) => { if (!_guest) _dropItems(_blockReg.get(id), { x: x + 0.5, y: y + 0.4, z: z + 0.5 }); };
     _shapes   = _blockReg.shapes;
@@ -1906,6 +1989,9 @@ document.addEventListener('WorldJS_quitWorld', () => {
     _saveMobs();
     _structParts.clear();
     _structOutline = null;            // the scene goes with the world
+    _dropPins();
+    _structPins = [];
+    _tintReset();
     for (const done of [..._chestWaits.values()]) done(null);
     _chatShow({ kind: 'clear' });                 // what was said in this world stays in it
     _otherPos.length = 0;
@@ -2086,6 +2172,7 @@ function _worldTick(e) {
     _tickWater(dt);
     _tickBlocks(dt);
     _tickStructures();
+    _drawPins(performance.now());
     _burn(dt);
     _particles?.update(dt);
     _explosions?.update(dt, me.position);
@@ -3223,7 +3310,9 @@ window.__wwGrow = (x, y, z) => { const e = _ticking.get(`${x},${y},${z}`); if (e
 
 /** A block changed, here, by anyone's doing (WorldState.onEdit). */
 function _onBlockEdit(x, y, z, id) {
-    _water?.touch(x, y, z);
+    // Ground put down or dug out reshapes the ground round it, and with it where water can be in the ground.
+    if (_smooth && !_blockReg.isLiquid(id)) _water?.touchNear(x, y, z);
+    else _water?.touch(x, y, z);
     _noteConnector(x, y, z, id);
     const kind = id ? _blockReg.get(id).tick : null;
     const k = `${x},${y},${z}`;
@@ -3239,13 +3328,20 @@ function _onBlockEdit(x, y, z, id) {
 // Swapped in each chunk's palette as it comes (ChunkData.remapIds), before it
 // is drawn: the save keeps what it kept, and every game of the world swaps alike.
 const OLD_LOGS = [['WOOD', 'OAK_WOOD'], ['SPRUCE_LOG', 'SPRUCE_WOOD'], ['BIRCH_LOG', 'BIRCH_WOOD']];
+// Blocks taken out of the game, by the id they had, and what is there in
+// their place in every world (unless a pack has a block of that id): the
+// autumn leaves (the user, 2026-12-10: "We don't need those").
+const RETIRED = [[1114, 'LEAVES'], [1115, 'BIRCH_LEAVES']];
 let _oldLogs = null;
 function _oldLogMap() {
-    if (_worldGen >= 3) return null;
     const map = new Map();
-    for (const [from, to] of OLD_LOGS) {
+    if (_worldGen < 3) for (const [from, to] of OLD_LOGS) {
         const a = _blockReg.getByName(from), b = _blockReg.getByName(to);
         if (a && b) map.set(a.id, b.id);
+    }
+    for (const [id, to] of RETIRED) {
+        const b = _blockReg.getByName(to);
+        if (b && _blockReg.get(id).id !== id) map.set(id, b.id);
     }
     return map.size ? map : null;
 }
@@ -3310,6 +3406,185 @@ function _worldSetFrom(from, d) {
     }
 }
 
+// ── Biome colours ───────────────────────────────────────────────────────────
+// The user, 2026-12-08: "Grass, Water, Leaves, and Sky should all have color
+// modifications according to biomes. (Meaning, grass, water, and leaves should
+// naturally blend several blocks smoothly between 2 or more biomes …)".
+//
+// A map of the biomes' colours round the player (Biomes.biomeTint): TINT_N ×
+// TINT_N texels, TINT_STEP blocks apart, three layers (grass, foliage, water),
+// RGBA bytes, the colour itself. It is TINT_N · TINT_STEP = 1024 blocks across and
+// repeats, as the chunk shader's tilePos() does, so a place in the world is
+// always the same texel: as the player goes, the cells they have left behind
+// are filled with the ones coming into reach. A cell is TINT_CELL texels (64
+// blocks), made by a worker from the generator's own lattice of biomes, blurred
+// (worldWorker: biomeTint) — nothing has to be loaded for it, and it is the
+// same in every game. The chunk shader paints in it the texture layers
+// marked in _tintClassTexture (grass, plants, leaves, water), turned white
+// (tinted()); far terrain is tinted in its worker; the sky goes by the climate
+// round the camera (Atmosphere). The user, 2026-12-10, asked for this: "a white
+// texture that is tinted to match the color exactly".
+const TINT_SLOTS = TINT_N / TINT_CELL;          // cells a side (16)
+const TINT_UPLOAD_MS = 150;                     // at most so often is the map sent to the GPU again
+let _tintData = null, _tintTex = null, _tintClassTex = null;
+const _tintHeld = new Map();                    // slot (i·16 + j) → "I,J": the world cell it holds (or is coming)
+let _tintCell = null, _tintDirty = false, _tintUploadAt = 0, _tintGen = 0;
+
+function _tintTexture() {
+    if (!_tintTex) {
+        _tintData = new Uint8Array(TINT_N * TINT_N * 4 * 3);
+        _tintPlain(0, _tintData.length / 4);
+        _tintTex = new THREE.DataArrayTexture(_tintData, TINT_N, TINT_N, 3);
+        _tintTex.format = THREE.RGBAFormat;
+        _tintTex.type = THREE.UnsignedByteType;
+        _tintTex.minFilter = _tintTex.magFilter = THREE.LinearFilter;
+        _tintTex.wrapS = _tintTex.wrapT = THREE.RepeatWrapping;
+        _tintTex.generateMipmaps = false;
+        _tintTex.needsUpdate = true;
+    }
+    return _tintTex;
+}
+
+/**
+ * Which texture layers take their country's colour, and how (a texel a layer:
+ * rgb its scale, a its kind). Kinds: 1 grass (the grass block's top and side,
+ * grass, ferns and every plant), 2 foliage (leaves, their sprigs, fronds,
+ * saplings), 3 water. A block may say for itself: "biomeTint": "grass",
+ * "foliage" or "none".
+ *
+ * Each such layer is measured from the texture array (its texels' colours, as
+ * a GamePack's may have repainted them): a layer with hardly any green in it
+ * (cherry blossom) takes no colour; one mostly green (a grass
+ * top, leaves) is painted all over, and one only partly (a grass block's side,
+ * a flower) only where it is green (+10 on its kind). Its scale is its mean
+ * colour over those texels / (its mean brightness × the colour its kind is
+ * painted in, TINT_PAINTED): the shader's brightness × scale × the biome's
+ * colour is then, on average, exactly the biome's colour for the layer the
+ * kind is measured by (GRASS's top, oak leaves, water), and for every other
+ * layer of the kind its own shade of it — a spruce bluer, a fern darker. With
+ * the biome at the painted colour, a layer is its own average colour again.
+ */
+function _tintClassTexture() {
+    const data = new Float32Array(256 * 4);
+    const kinds = new Uint8Array(256);
+    const mark = (layer, k) => { if (Number.isInteger(layer) && layer >= 0 && layer < 256 && !kinds[layer]) kinds[layer] = k; };
+    for (const d of _blockReg?.serialize() ?? []) {
+        const f = _faceMap[d.id];
+        if (!f) continue;
+        const own = d.biomeTint;
+        let k = own === 'grass' ? 1 : own === 'foliage' ? 2 : 0;
+        if (own === undefined) {
+            if (d.leaves || /_LEAVES$|_FRONDS$|^LEAVES$/.test(d.name) || /SAPLING/.test(d.name)) k = 2;
+            else if (d.name === 'GRASS' || ((d.model === 'cross' || d.model === 'pot') && !/MUSHROOM|DEAD_BUSH/.test(d.name))) k = 1;
+        }
+        if (k) {
+            // The grass block's bottom is dirt's own layer: not that.
+            if (d.name === 'GRASS') { mark(f.top, 1); mark(f.side, 1); }
+            else if (d.model === 'pot') mark(f.top, k);           // a plant in a pot: the plant's picture
+            else { mark(f.top, k); mark(f.side, k); mark(f.bottom, k); }
+        }
+        if (Number.isInteger(f.tuft)) mark(f.tuft, 2);
+    }
+    mark(_faceMap[_blockReg?.getByName('WATER')?.id ?? 5]?.top, 3);
+    const tex = _blockTexArray?.image, S = tex?.width ?? 0, px = tex?.data;
+    const painted = [null, TINT_PAINTED.grass, TINT_PAINTED.foliage, TINT_PAINTED.water];
+    for (let layer = 0; layer < 256; layer++) {
+        const k = kinds[layer];
+        if (!k) continue;
+        let rgb = null, part = false;
+        if (px && layer < (tex.depth ?? 0)) {
+            // The opaque texels, and of them the green ones.
+            let n = 0, ng = 0;
+            const all = [0, 0, 0, 0], green = [0, 0, 0, 0];
+            for (let p = layer * S * S * 4, end = p + S * S * 4; p < end; p += 4) {
+                if (px[p + 3] < 128) continue;
+                const r = px[p], g = px[p + 1], b = px[p + 2], l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                n++; all[0] += r; all[1] += g; all[2] += b; all[3] += l;
+                if (g - Math.max(r, b) > 3) { ng++; green[0] += r; green[1] += g; green[2] += b; green[3] += l; }
+            }
+            const frac = n ? ng / n : 0;
+            if (k !== 3 && frac < 0.05) continue;            // nothing green to paint
+            part = k !== 3 && frac < 0.9;
+            const src = k === 3 || !part ? all : green, m = k === 3 || !part ? n : ng;
+            if (m > 0 && src[3] > 0) rgb = [src[0] / src[3], src[1] / src[3], src[2] / src[3]];
+        }
+        // (No texels to measure: as the textures are painted, half bright.)
+        rgb ??= painted[k].map(v => v / 0.45);
+        const o = layer * 4;
+        data[o] = rgb[0] / painted[k][0]; data[o + 1] = rgb[1] / painted[k][1]; data[o + 2] = rgb[2] / painted[k][2];
+        data[o + 3] = k + (part ? 10 : 0);
+    }
+    if (!_tintClassTex) {
+        _tintClassTex = new THREE.DataTexture(data, 256, 1, THREE.RGBAFormat, THREE.FloatType);
+        _tintClassTex.minFilter = _tintClassTex.magFilter = THREE.NearestFilter;
+        _tintClassTex.generateMipmaps = false;
+    } else _tintClassTex.image.data.set(data);
+    _tintClassTex.needsUpdate = true;
+    return _tintClassTex;
+}
+
+/** Once a frame: ask for the cells that have come into reach, and send what has come to the GPU. */
+function _tintTick() {
+    if (!_tintTex || !workerPool || !worldState) return;
+    const now = performance.now();
+    if (_tintDirty && now - _tintUploadAt > TINT_UPLOAD_MS) { _tintTex.needsUpdate = true; _tintDirty = false; _tintUploadAt = now; }
+    const cellBlocks = TINT_CELL * TINT_STEP;
+    const pI = Math.floor(me.position.x / cellBlocks), pJ = Math.floor(me.position.z / cellBlocks);
+    const at = `${pI},${pJ}`;
+    if (at === _tintCell) return;
+    _tintCell = at;
+    const half = TINT_SLOTS / 2, gen = _tintGen;
+    const jobs = [];
+    for (let i = 0; i < TINT_SLOTS; i++) for (let j = 0; j < TINT_SLOTS; j++) {
+        // The world cell this slot should hold: the one of its row within half the map of the player.
+        const I = pI - half + ((((i - (pI - half)) % TINT_SLOTS) + TINT_SLOTS) % TINT_SLOTS);
+        const J = pJ - half + ((((j - (pJ - half)) % TINT_SLOTS) + TINT_SLOTS) % TINT_SLOTS);
+        const want = `${I},${J}`, slot = i * TINT_SLOTS + j;
+        if (_tintHeld.get(slot) === want) continue;
+        _tintHeld.set(slot, want);
+        jobs.push({ I, J, i, j, want, slot, d: Math.hypot(I + 0.5 - pI - (me.position.x / cellBlocks - pI), J + 0.5 - pJ - (me.position.z / cellBlocks - pJ)) });
+    }
+    jobs.sort((a, b) => a.d - b.d);
+    for (const q of jobs) {
+        const x0 = q.I * cellBlocks, z0 = q.J * cellBlocks;
+        // Near ones before the land is made (they are wanted as soon as it is drawn); the rest behind it.
+        const pri = q.d < 6 ? 1.5 : 2.6;
+        workerPool.dispatch({ type: 'biomeTint', x0, z0, cells: TINT_CELL, step: TINT_STEP }, (r) => {
+            if (gen !== _tintGen || _tintHeld.get(q.slot) !== q.want || r?.type !== 'biomeTinted') return;
+            _tintPut(q.i, q.j, r.data);
+        }, [], pri);
+    }
+}
+
+/** A cell's texels (worldWorker: biomeTint), into its slot of the map — or the painted colours where there are none. */
+function _tintPut(i, j, data) {
+    const C = TINT_CELL, layerSize = TINT_N * TINT_N * 4;
+    for (let k = 0; k < 3; k++) for (let r = 0; r < C; r++) {
+        const dst = k * layerSize + ((j * C + r) * TINT_N + i * C) * 4;
+        if (data) _tintData.set(data.subarray((k * C * C + r * C) * 4, (k * C * C + r * C + C) * 4), dst);
+        else _tintPlain(dst / 4, dst / 4 + C);
+    }
+    _tintDirty = true;
+}
+
+/** Texels [from, to) of the map (counted over its three layers) as the textures are painted: no biome's colour. */
+function _tintPlain(from, to) {
+    const per = TINT_N * TINT_N, kinds = [TINT_PAINTED.grass, TINT_PAINTED.foliage, TINT_PAINTED.water];
+    for (let t = from; t < to; t++) {
+        const c = kinds[Math.min(2, (t / per) | 0)], o = t * 4;
+        _tintData[o] = Math.round(c[0] * 255); _tintData[o + 1] = Math.round(c[1] * 255); _tintData[o + 2] = Math.round(c[2] * 255); _tintData[o + 3] = 255;
+    }
+}
+
+/** The world is left: the map is plain again, and what is on its way is not wanted. */
+function _tintReset() {
+    _tintGen++;
+    _tintHeld.clear();
+    _tintCell = null;
+    _tintDirty = false;
+    if (_tintData) { _tintPlain(0, _tintData.length / 4); if (_tintTex) _tintTex.needsUpdate = true; }
+}
+
 // ── Structures (the structure post) ───────────────────────────────────────
 // A structure post (block STRUCTURE_POST, interactType 'structure') copies a
 // box of the world into a structure — the names of its blocks, in runs
@@ -3328,10 +3603,17 @@ function _worldSetFrom(from, d) {
 //   it touched are drawn again when it is done.
 // - Not copied: what is in a chest (a chest is built empty, and one built over
 //   is emptied). Not turned: a structure is built the way it was copied.
+// - A box has no size of its own: it is copied or built only if all of it is
+//   within the player's render distance (the user, 2026-12-08: "only just
+//   don't allow a structure to generate or save if it's not within the
+//   player's normal render distance"), and loaded.
+// - A post's box can be pinned (__wwStructure.pins): its outline stays in the
+//   world after the screen is put away, to build and mend a structure by.
 
 const STRUCT_BUDGET_MS = 5;          // building: so long a frame at most
 const STRUCT_PART = 40000;           // base64 characters a message, sending one to the others
-const STRUCT_PARTS_MOST = 64;        // … at most this many (2.5 MB, more than any structure packs to)
+const STRUCT_PARTS_MOST = 512;       // … at most this many (20 MB: a structure that packs to more is built only here)
+const STRUCT_PREVIEW_MOST = 1 << 21; // a box of more blocks than this is not pictured (it is copied and built all the same)
 const STRUCT_SENDER_REACH = 192;     // a structure from another game is built only this near its player
 let _struct = null;                  // the structure held: copied, or loaded from a file
 const _structJobs = [];              // being built: { s, ids, x0, y0, z0, i, air, touched, changed, unknown, mine }
@@ -3349,14 +3631,29 @@ function _structLoaded(x0, z0, w, d) {
     return true;
 }
 
-/** A box's numbers, whole and in reach of the world: { x0, y0, z0, w, h, d }, or the reason it is not one. */
-function _structBox(b) {
+/**
+ * A box's numbers, whole and in the world: { x0, y0, z0, w, h, d }, or the
+ * reason it is not one. `near`: and all of it within the player's render
+ * distance (what a post copies or builds; not what another game builds).
+ */
+function _structBox(b, near = true) {
     const v = [b?.x0, b?.y0, b?.z0, b?.w, b?.h, b?.d].map(Number);
     if (!v.every(Number.isInteger)) return 'The box is not whole blocks.';
     const [x0, y0, z0, w, h, d] = v;
-    if (w < 1 || h < 1 || d < 1 || w > STRUCT_MOST.w || h > STRUCT_MOST.h || d > STRUCT_MOST.d) return `A structure is at most ${STRUCT_MOST.w} × ${STRUCT_MOST.h} × ${STRUCT_MOST.d} blocks.`;
-    if (y0 < WORLD_MIN_Y || y0 + h - 1 > _structTop()) return 'The box goes out of the world, above or below.';
+    if (w < 1 || h < 1 || d < 1) return 'The box must be at least one block each way.';
+    if (w > STRUCT_MOST.w || h > STRUCT_MOST.h || d > STRUCT_MOST.d || w * h * d > STRUCT_CELLS_MOST) return `The box is bigger than a structure can be (${STRUCT_CELLS_MOST.toLocaleString()} blocks at most).`;
+    if (y0 < WORLD_MIN_Y || y0 + h - 1 > _structTop()) return `The box goes out of the world, above or below (from ${WORLD_MIN_Y} to ${_structTop()}).`;
+    if (near && !_structNear(x0, z0, w, d)) return `Part of the box is beyond your render distance (${_renderDist} chunks): come closer to it, or make it smaller.`;
     return { x0, y0, z0, w, h, d };
+}
+
+/** Is every chunk the box touches within the render distance of the player's chunk? */
+function _structNear(x0, z0, w, d) {
+    const p = me?.position;
+    if (!p) return false;
+    const pcx = Math.floor(p.x) >> CHUNK_SHIFT, pcz = Math.floor(p.z) >> CHUNK_SHIFT, rd = _renderDist;
+    return Math.abs((x0 >> CHUNK_SHIFT) - pcx) <= rd && Math.abs(((x0 + w - 1) >> CHUNK_SHIFT) - pcx) <= rd
+        && Math.abs((z0 >> CHUNK_SHIFT) - pcz) <= rd && Math.abs(((z0 + d - 1) >> CHUNK_SHIFT) - pcz) <= rd;
 }
 
 /** What can be said of a structure: its name and size, how many blocks, and any block this game does not know. */
@@ -3402,14 +3699,19 @@ function _structGrab(box) {
 
 /**
  * A structure for the post's screen to show (StructurePreview.js): its size,
- * its cells, and for each of its palette's names the colour of its top and of
- * its sides (the textures' averages, as far terrain has them) and what kind of
- * block it is — 0 air or unknown, 1 a cube, 2 see-through, 3 a shape that is
- * not a cube (drawn smaller), 4 water.
+ * its cells, and for each of its palette's names the texture layers of its
+ * top, sides and bottom (`layers`, −1: none), the colour of its top and of
+ * its sides (the textures' averages, for a block with no texture) and what kind
+ * of block it is — 0 air or unknown, 1 a cube, 2 a cube cut out (leaves,
+ * glass), 3 a shape that is not a cube (`shapes`: its boxes, by cell), 4
+ * see-through (water, ice), 5 a plant (crossed cards), 6 and 7 a lower and an
+ * upper slab; and the block textures themselves (`textures`: the game's own
+ * array, its pixels as they were uploaded).
  */
 function _structPreview(s) {
     if (!s) return null;
     const n = s.palette.length, top = new Float32Array(n * 3), side = new Float32Array(n * 3), kind = new Uint8Array(n);
+    const layers = new Int16Array(n * 3).fill(-1), water = new Uint8Array(n);
     const colour = (id, face, out, k) => {
         const d = _blockReg.get(id), layer = _faceMap[id]?.[face] ?? -1;
         let c = (face === 'top' ? d?.topColor : d?.sideColor) ?? d?.color ?? [0.6, 0.6, 0.6];
@@ -3421,14 +3723,39 @@ function _structPreview(s) {
         if (!def) continue;
         colour(def.id, 'top', top, k);
         colour(def.id, 'side', side, k);
-        kind[k] = def.liquid ? 4 : def.model ? 3 : def.transparent ? 2 : 1;
+        kind[k] = def.liquid || def.render === 'translucent' ? 4 : def.model === 'cross' ? 5
+            : def.model === 'slab' ? (def.shape?.half === 'top' ? 7 : 6) : def.model ? 3 : def.transparent ? 2 : 1;
+        if (def.liquid) water[k] = 1;
+        const f = _faceMap[def.id];
+        const L = (v) => (Number.isInteger(v) && v >= 0 && v < NO_LAYER ? v : -1);
+        layers[k * 3] = L(f?.top); layers[k * 3 + 1] = L(f?.side ?? f?.top); layers[k * 3 + 2] = L(f?.bottom ?? f?.top);
     }
-    return { name: s.name, size: [...s.size], cells: s.cells, top, side, kind };
+    const img = _blockTexArray?.image;
+    const textures = img?.data ? { data: img.data, size: img.width, count: img.depth } : null;
+    // The shapes that are not cubes, as what the crosshair meets of them — a stair's steps, a
+    // fence's post and arms (joined as the structure's own blocks join them), a chair — in
+    // blocks, from the cell: shapes.get(cell) = [x0, y0, z0, x1, y1, z1, …].
+    const shapes = new Map(), set = _blockReg.shapes;
+    if (set) {
+        const [w, h, d] = s.size, ids = s.palette.map(nm => (nm === 'AIR' ? 0 : _blockReg.getByName(nm)?.id ?? 0));
+        const fake = { getBlock: (x, y, z) => (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d ? 0 : ids[s.cells[x + z * w + y * w * d]]) };
+        for (let i = 0; i < s.cells.length && shapes.size < 60000; i++) {
+            const v = s.cells[i];
+            if (kind[v] !== 3) continue;
+            const sh = set.of(ids[v]);
+            if (!sh) continue;
+            const x = i % w, z = ((i / w) | 0) % d, y = (i / (w * d)) | 0;
+            let b = null;
+            try { b = set._boxes('pick', sh, fake, x, y, z) ?? set._boxes('hit', sh, fake, x, y, z); } catch { b = null; }
+            if (b && b.length >= 6) shapes.set(i, b);
+        }
+    }
+    return { name: s.name, size: [...s.size], cells: s.cells, top, side, kind, layers, water, textures, shapes };
 }
 
 /** May this player build a structure here? Why not, if not. */
 function _structMayBuild() {
-    if (_gameMode !== 'CREATIVE') return 'Building a structure needs Creative mode.';
+    if (_gameMode !== 'CREATIVE') return 'Building a structure needs Build mode.';
     if (_sessionUp() && !_mp.alone && !_mp.isHost && !_opKeys.has(_mp.key)) return 'With others in the world, only the host and operators can build a structure.';
     return '';
 }
@@ -3442,6 +3769,7 @@ function _structBuild(at, air) {
     const [w, h, d] = _struct.size;
     const b = _structBox({ x0: at?.[0], y0: at?.[1], z0: at?.[2], w, h, d });
     if (typeof b === 'string') return { error: b };
+    if (!_structLoaded(b.x0, b.z0, b.w, b.d)) return { error: 'Part of where it goes is not loaded yet: come closer to it.' };
     _structQueue(_struct, b.x0, b.y0, b.z0, !!air, true);
     if (_sessionUp() && !_mp.alone) {
         // To the others, in one piece (cut into parts for the way).
@@ -3487,7 +3815,7 @@ function _structPart(mp, from, d) {
     unpackStructure(bytes).then((s) => {
         if (!worldState || !_blockReg) return;
         const [w, h, dd] = s.size;
-        const b = _structBox({ x0: e.at[0], y0: e.at[1], z0: e.at[2], w, h, d: dd });
+        const b = _structBox({ x0: e.at[0], y0: e.at[1], z0: e.at[2], w, h, d: dd }, false);
         const o = _others?.map.get(from);
         if (typeof b === 'string' || !o || Math.hypot(b.x0 + w / 2 - o.x, b.z0 + dd / 2 - o.z) > STRUCT_SENDER_REACH) return;
         _structQueue(s, b.x0, b.y0, b.z0, e.air, false);
@@ -3541,7 +3869,7 @@ function _tickStructures(all = false) {
 /** The box shown while a post's screen is open (null: none). Seen through the ground, so a box under it is seen too. */
 function _structShow(box) {
     if (!scene) return;
-    const b = box && _structBox(box);
+    const b = box && _structBox(box, false);
     if (!b || typeof b === 'string') { if (_structOutline) _structOutline.visible = false; return; }
     if (!_structOutline) {
         _structOutline = new THREE.LineSegments(
@@ -3554,6 +3882,62 @@ function _structShow(box) {
     _structOutline.visible = true;
     _structOutline.scale.set(b.w + 0.04, b.h + 0.04, b.d + 0.04);
     _structOutline.position.set(b.x0 + b.w / 2, b.y0 + b.h / 2, b.z0 + b.d / 2);
+}
+
+// ── Pinned boxes: outlines that stay ─────────────────────────────────────────
+// The user, 2026-12-08: "a feature that allows players to see the bounding box
+// lines even when not using the block. This allows users to build and edit
+// structures properly." A post's box, pinned on its screen, is outlined in the
+// world for as long as the post stands: bright where nothing is in front of
+// it, faint through what is (main.js keeps which, with the player's settings).
+
+let _structPins = [];                // [{ post: [x, y, z], box }]
+const _pinLines = [];                // a pair of LineSegments a pin, made as needed
+let _pinGeo = null, _pinMatNear = null, _pinMatFar = null, _pinAt = 0, _postId = -1;
+
+function _structSetPins(list) {
+    _structPins = (Array.isArray(list) ? list : []).filter(p => Array.isArray(p?.post) && p.post.length === 3 && typeof _structBox(p.box, false) !== 'string').slice(0, 64);
+    _pinAt = 0;
+}
+
+/** A few times a second: the pinned boxes whose post stands here, outlined. */
+function _drawPins(now) {
+    if (now - _pinAt < 250 || !scene || !worldState) return;
+    _pinAt = now;
+    if (_postId < 0) _postId = _blockReg?.getByName('STRUCTURE_POST')?.id ?? 0;
+    let n = 0;
+    for (const pin of _structPins) {
+        const [px, py, pz] = pin.post;
+        if (!worldState.getChunk(px >> CHUNK_SHIFT, pz >> CHUNK_SHIFT) || worldState.getBlock(px, py, pz) !== _postId) continue;
+        const b = _structBox(pin.box, false);
+        if (typeof b === 'string') continue;
+        if (!_pinGeo) {
+            _pinGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+            _pinMatNear = new THREE.LineBasicMaterial({ color: 0x7fd6ff, fog: false, transparent: true, opacity: 0.95 });
+            _pinMatFar = new THREE.LineBasicMaterial({ color: 0x7fd6ff, fog: false, transparent: true, opacity: 0.28, depthTest: false, depthWrite: false });
+        }
+        if (n >= _pinLines.length) {
+            const near = new THREE.LineSegments(_pinGeo, _pinMatNear), far = new THREE.LineSegments(_pinGeo, _pinMatFar);
+            for (const l of [near, far]) { l.frustumCulled = false; scene.add(l); }
+            far.renderOrder = 1e6 - 1;
+            _pinLines.push([near, far]);
+        }
+        for (const l of _pinLines[n]) {
+            l.visible = true;
+            l.scale.set(b.w + 0.02, b.h + 0.02, b.d + 0.02);
+            l.position.set(b.x0 + b.w / 2, b.y0 + b.h / 2, b.z0 + b.d / 2);
+        }
+        n++;
+    }
+    for (let i = n; i < _pinLines.length; i++) for (const l of _pinLines[i]) l.visible = false;
+}
+
+function _dropPins() {
+    for (const pair of _pinLines) for (const l of pair) l.parent?.remove(l);
+    _pinLines.length = 0;
+    _pinGeo?.dispose(); _pinMatNear?.dispose(); _pinMatFar?.dispose();
+    _pinGeo = _pinMatNear = _pinMatFar = null;
+    _postId = -1;
 }
 
 window.__wwStructure = {
@@ -3576,6 +3960,12 @@ window.__wwStructure = {
     building: () => (_structJobs.length ? { done: _structJobs[0].i / _structJobs[0].s.cells.length, queued: _structJobs.length } : null),
     /** Show a box (or none). */
     show: (box) => _structShow(box),
+    /** The boxes outlined all the time: [{ post: [x, y, z], box }, …] (each while its post stands). */
+    pins: (list) => _structSetPins(list),
+    /** Why a box cannot be copied or built from where the player is ('' when it can). */
+    boxProblem: (box) => { const b = _structBox(box); return typeof b === 'string' ? b : ''; },
+    /** The player's render distance, in chunks. */
+    reach: () => _renderDist,
     /** Where the structure held has its connectors, from its low corner: [[x, y, z], …] (64 at most). */
     heldConnectors: () => _structConnectors(_struct),
     /** The connectors in the world within r blocks of (x, y, z), nearest first: [[x, y, z], …]. */
@@ -3585,6 +3975,8 @@ window.__wwStructure = {
     /** For the screen's picture: the structure held ('held'), or what is in a box now. */
     preview: (what) => {
         if (what === 'held') return _structPreview(_struct);
+        const b = _structBox(what, false);
+        if (typeof b !== 'string' && b.w * b.h * b.d > STRUCT_PREVIEW_MOST) return { error: `Too big to picture here (${(b.w * b.h * b.d).toLocaleString()} blocks): the outline in the world shows it.` };
         const g = _structGrab(what);
         return g.error ? { error: g.error } : _structPreview(makeStructure('Box', [g.w, g.h, g.d], [0, 0, 0], g.palette, g.cells));
     },
@@ -4107,7 +4499,7 @@ function _restRegen(dt) {
 document.addEventListener('WorldJS_mapTile', (e) => {
     const { x0, z0, step } = e.data ?? {};
     if (!workerPool || ![x0, z0, step].every(Number.isFinite) || step < 1 || step > 64) return;
-    workerPool.dispatch({ type: 'farTile', x0, z0, step, cells: 64 }, (r) => {
+    workerPool.dispatch({ type: 'farTile', x0, z0, step, cells: 64, mergeWater: true }, (r) => {
         if (r?.type !== 'farTileBuilt') return;
         window.dispatchEvent(new CustomEvent('ww_mapTile', { detail: { x0, z0, step, positions: r.positions, colors: r.colors } }));
     }, [], 1.5);
@@ -6086,13 +6478,17 @@ function _cameraWaterSurface() {
 }
 
 /** Is the player's head (the eyes) under the water? (Sounds go dull.) */
+/** The water at (x, y, z): its block if it is water, or the water in the low ground there (WaterSimulator), or 0. */
+const _isLiquidId = (id) => _blockReg.isLiquid(id);
+function _fluid(x, y, z) { return worldState.fluidAt(x, y, z, _isLiquidId); }
+
 function _eyeUnderWater() {
     if (!worldState) return false;
     const p = me.position, eye = p.y + CAMERA_HEIGHT;
     const x = Math.floor(p.x), z = Math.floor(p.z), by = Math.floor(eye);
-    const id = worldState.getBlock(x, by, z);
+    const id = _fluid(x, by, z);
     if (!_blockReg.isLiquid(id)) return false;
-    if (_blockReg.isLiquid(worldState.getBlock(x, by + 1, z))) return true;
+    if (_blockReg.isLiquid(_fluid(x, by + 1, z))) return true;
     return eye - by < (_blockReg.fluidHeight(id) ?? 1);
 }
 
@@ -6132,18 +6528,18 @@ function _bubbleColour(x, y, z) {
 function _pointInWater(x, y, z) {
     if (!worldState) return false;
     const bx = Math.floor(x), by = Math.floor(y), bz = Math.floor(z);
-    const id = worldState.getBlock(bx, by, bz);
+    const id = _fluid(bx, by, bz);
     if (!_blockReg.isLiquid(id)) return false;
-    return y - by < (_blockReg.fluidHeight(id) ?? 1) || _blockReg.isLiquid(worldState.getBlock(bx, by + 1, bz));
+    return y - by < (_blockReg.fluidHeight(id) ?? 1) || _blockReg.isLiquid(_fluid(bx, by + 1, bz));
 }
 
 /** The top of the water over (x, y, z) within `reach` blocks, or NaN. */
 function _surfaceOver(x, y, z, reach = 3) {
     const bx = Math.floor(x), bz = Math.floor(z);
     let by = Math.floor(y);
-    if (!_blockReg.isLiquid(worldState.getBlock(bx, by, bz))) return NaN;
+    if (!_blockReg.isLiquid(_fluid(bx, by, bz))) return NaN;
     for (let k = 0; k < reach; k++) {
-        if (!_blockReg.isLiquid(worldState.getBlock(bx, by + 1, bz))) return by + (_blockReg.fluidHeight(worldState.getBlock(bx, by, bz)) ?? 1);
+        if (!_blockReg.isLiquid(_fluid(bx, by + 1, bz))) return by + (_blockReg.fluidHeight(_fluid(bx, by, bz)) ?? 1);
         by++;
     }
     return NaN;
@@ -6232,6 +6628,7 @@ function _updateUnderwater(dt) {
 }
 
 function _render() {
+    _tintTick();
     // Its shaders are still being made ready (the loading screen is up): drawn now, it would wait on each.
     // (For 20 s at most: never a world left undrawn by a load that went wrong on the way.)
     if (_warming && performance.now() - _warming < 20000) return;
@@ -6997,6 +7394,8 @@ function _commandRunner() {
         act: (pid, a) => { if (pid === _myId()) _chatAct(a); else if (_sessionUp()) _sayTo(_mp, pid, { t: 'act', a }); },
         hours: () => _atmos?.day.hours ?? 12,
         setHours: (h) => { _atmos?.setHours(h); _mpAtmosT = 0; },
+        addHours: (h) => { _atmos?.addHours(h); _mpAtmosT = 0; },
+        days: () => _atmos?.daysPlayed ?? 0,
         weathers: () => ['dynamic', ...WEATHER_IDS],
         setWeather: (id) => { _atmos?.setWeather(id); _mpAtmosT = 0; },
         weatherCycle: () => _atmos?.weather.cycle !== false,

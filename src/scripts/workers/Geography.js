@@ -138,6 +138,17 @@ const CONTINENT = new Spline(
     [-1.0, -0.55, -0.32, -0.16, -0.07, -0.02,  0.02, 0.10, 0.25, 0.45, 1.0],
     [  14,    24,    36,    48,    55,  61.5,  65.2,   68,   73,   80,  90],
 );
+// … and in worlds of worldGen 8 on, the sea floor goes much further down
+// (the user, 2026-12-08: "Oceans should go much deeper"): the coast and the
+// shelf as they were, then a slope of about one block in six down to an open
+// sea 70–120 deep and, at its deepest, 160 under the surface. From C −0.07
+// up the knots are CONTINENT's, so the curve and its slopes over the land —
+// and the land itself — are exactly what they were.
+const CONTINENT_DEEP = new Spline(
+    [-1.0, -0.55, -0.32, -0.16, -0.07, -0.02,  0.02, 0.10, 0.25, 0.45, 1.0],
+    [ -96,   -58,   -12,    30,    55,  61.5,  65.2,   68,   73,   80,  90],
+);
+const DEEP_FROM = 4, DEEP_FULL = 14;   // … under water this deep and deeper (_raw)
 const CONT_BIAS = 0.07;   // shifts the land/sea balance (land ≈ 60%)
 
 // ── Lakes ──────────────────────────────────────────────────────────────────
@@ -324,6 +335,9 @@ export class Geography {
         this.tall = !(biomes?.worldGen < 5);
         // … and in worlds of worldGen 7 on, fewer and gentler (WIDE), and the biomes bigger (BIOME_SCALE).
         this.wide = !(biomes?.worldGen < 7);
+        // … and in worlds of worldGen 8 on, the oceans much deeper (CONTINENT_DEEP).
+        this.deep = !(biomes?.worldGen < 8);
+        this._cont = this.deep ? CONTINENT_DEEP : CONTINENT;
         this._mtn = this.wide ? WIDE : this.tall ? TALL : LOW;
         this._maxH = this.tall ? MAX_HEIGHT_TALL : MAX_HEIGHT;
         this._soft = this.tall ? PEAK_SOFT_TALL : PEAK_SOFT;
@@ -512,7 +526,8 @@ export class Geography {
         const FL = smooth(0.36, 0.22, T) * smooth(0.62, 0.3, e);
         const coastUp = FL > 0.001 ? FL * smooth(-0.02, 0.1, C) * (26 + 22 * (0.5 + n.coastUp.fbm2(x, z, 2, 1 / 500))) : 0;
 
-        let h = CONTINENT.at(C) + land * (high + hills + hm + mesa) + coastUp +
+        const cont = CONTINENT.at(C);
+        let h = cont + land * (high + hills + hm + mesa) + coastUp +
                 local * (0.35 + 0.65 * land) + micro * 1.4 + dune;
 
         // Islands and archipelagos in some stretches of sea.
@@ -527,6 +542,15 @@ export class Geography {
             }
         }
 
+        // Worlds of worldGen 8: the sea floor further down (CONTINENT_DEEP),
+        // under water already DEEP_FROM deep, fully past DEEP_FULL — so all the
+        // land, the shallows by it, the islands and everything worked out from
+        // them (the lie of the land the rivers drain by, the biomes) are what
+        // they were, and only the sea goes deeper.
+        if (this.deep && h < SEA - DEEP_FROM) {
+            const d = this._cont.at(C) - cont;
+            if (d < 0) h += d * smooth(SEA - DEEP_FROM, SEA - DEEP_FULL, h);
+        }
         A.h[i]   = h;
         A.C[i]   = C;
         A.T[i]   = T;
@@ -535,7 +559,7 @@ export class Geography {
         A.FL[i]  = FL;
         // The broad lie of the land a river's water follows (see RIVER_MARGIN):
         // without the local relief, the mesas and the mountains' ridges.
-        A.rs[i]  = CONTINENT.at(C) + land * (high + hills + 0.6 * massif) + coastUp;
+        A.rs[i]  = cont + land * (high + hills + 0.6 * massif) + coastUp;
         A.mt[i]  = mtn;
         // What a tall mountain's height is capped by (_shape): its share of h,
         // and the range and massif fields it rises from.
@@ -556,7 +580,7 @@ export class Geography {
         // The broad lie of the land a biome is chosen by (worldGen 7 on): the
         // continent, the high ground, the mountains, and only half the hills —
         // not the local relief, the mesas or the dunes.
-        A.el[i]  = CONTINENT.at(C) + land * (high + 0.5 * hills + hm) + coastUp;
+        A.el[i]  = cont + land * (high + 0.5 * hills + hm) + coastUp;
         // Cliffs: some coasts rise sheer from the water; fjord coasts always.
         const K = smooth(0.12, 0.34, n.cliff.fbm2(x, z, 2, 1 / 1500)) * (0.45 + 0.55 * (1 - e));
         A.K[i]   = K > FL ? K : FL;

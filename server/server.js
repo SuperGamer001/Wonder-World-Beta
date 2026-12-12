@@ -136,7 +136,8 @@ const GENTLE_RADIUS_MAX = 10;
 // 5: lake floors that only go down toward the middle (Geography lakeBowls).
 // 6: rivers and lakes of a drainage network: the water only runs down (Hydrology.js).
 // 7: bigger biomes and fewer, gentler mountains (Geography BIOME_SCALE, WIDE).
-const WORLD_GEN = 7;
+// 8: much deeper oceans (Geography CONTINENT_DEEP).
+const WORLD_GEN = 8;
 
 const gzip   = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
@@ -781,6 +782,9 @@ app.put('/api/worlds/:id/player-state', (req, res) => {
         return res.json({ ok: true });
     }
     if (state.position) meta.playerPos = state.position;
+    // Days played (the clock's day count: midnights passed, below zero if it was put back), for the list of worlds.
+    const days = state.atmosphere?.day?.day;
+    if (Number.isFinite(days)) meta.daysPlayed = Math.trunc(days);
     meta.lastPlayed = Date.now();
     writeMeta(req.params.id, meta);
     fs.writeFileSync(playerStatePath(req.params.id), JSON.stringify(state, null, 2));

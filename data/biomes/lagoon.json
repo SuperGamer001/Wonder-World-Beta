@@ -32,5 +32,16 @@
       }
     ]
   },
-  "structures": {}
+  "structures": {},
+  "tint": {
+    "water": [
+      0.14,
+      0.76,
+      0.72
+    ]
+  },
+  "weather": {
+    "haze": 0.2,
+    "wind": 0.5
+  }
 }
